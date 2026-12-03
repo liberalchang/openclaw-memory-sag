@@ -3,6 +3,8 @@ import { type VaultAccess } from "../access.js";
 import { type GitStatusSnapshot } from "./git-history.js";
 import { computeLifecycleImpact } from "./lifecycle.js";
 import { type AssertionOrigin, type ClaimKind, type LoadedRecord, type RecordKind, type VaultEvidence } from "./model.js";
+import { type MergeInput, type RecallInput, type SupersedeInput, type UnmergeInput, type VerifyInput, type VerifyOutput } from "./lifecycle-ops.js";
+export type { MergeInput, RecallInput, RecallSet, RecordFence, SupersedeInput, UnmergeInput, VerifyInput, VerifyOutput, VerifyRecordExpectation, } from "./lifecycle-ops.js";
 import { type ScanIssue } from "./scanner.js";
 /** Flexible caller access token compatible with `VaultAccess` (defaulting `readOnly` to `false`). */
 export type VaultStorageAccess = Omit<VaultAccess, "readOnly"> & {
@@ -34,7 +36,7 @@ export type VaultReceipt = {
     hash: string;
     at: string;
     message: string;
-    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw";
+    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall";
     items?: Array<{
         key: string;
         id: string;
@@ -55,6 +57,40 @@ export type VaultReceipt = {
     };
     gitToken?: string;
     budget?: PageBudgetRejection;
+};
+export type SupersedeReport = {
+    byId: string;
+    supersededIds: string[];
+    restoredIds?: string[];
+    impact: ReturnType<typeof computeLifecycleImpact>;
+};
+export type SupersedeOutput = {
+    ok: true;
+    action: "supersede";
+    receipt: VaultReceipt;
+    report: SupersedeReport;
+};
+export type MergeReport = {
+    survivorId: string;
+    absorbedId: string;
+    aliases: string[];
+    fieldConflicts: string[];
+    redirectedRecords: number;
+};
+export type MergeOutput = {
+    ok: true;
+    action: "merge" | "unmerge";
+    receipt: VaultReceipt;
+    report: MergeReport;
+};
+export type RecallOutput = {
+    ok: true;
+    action: "recall";
+    receipt: VaultReceipt;
+    report: {
+        id: string;
+        cleared: boolean;
+    };
 };
 export type SavePageInput = {
     requestId: string;
@@ -268,6 +304,19 @@ export declare class VaultStorage {
     correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;
     /** Irreversibly withdraw a record, writing a durable tombstone to block disk resurrection. */
     withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt>;
+    /**
+     * Supersede 1-25 active Claims with one existing Claim, or undo a supersession previously
+     * performed by this tool. The superseding Claim is never rewritten.
+     */
+    supersede(access: VaultStorageAccess, input: SupersedeInput): Promise<SupersedeOutput>;
+    /** Merge an absorbed page into a same-type survivor and redirect the absorbed ID. */
+    mergePages(access: VaultStorageAccess, input: MergeInput): Promise<MergeOutput>;
+    /** Restore a merged page, removing only what its merge added to the survivor. */
+    unmergePages(access: VaultStorageAccess, input: UnmergeInput): Promise<MergeOutput>;
+    /** Set or clear automatic-recall metadata on one active record. */
+    setRecall(access: VaultStorageAccess, input: RecallInput): Promise<RecallOutput>;
+    /** Read-only structural verification for up to 100 record expectations. */
+    verifyRecords(access: VaultStorageAccess, input: VerifyInput): Promise<VerifyOutput>;
     /** Inspect journal history, mutation receipts, and Git status (available even during conflicts). */
     history(access: VaultStorageAccess, input?: {
         offset?: number;

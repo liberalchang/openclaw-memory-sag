@@ -67,6 +67,8 @@ export declare function computeLifecycleImpact(records: LoadedRecord[], targetId
 };
 /** Persist irreversible withdrawal tombstones and supersession guards in `state.sqlite`. */
 export declare function observeWithdrawalsAndGuards(db: DatabaseSync, records: LoadedRecord[], binding: string): void;
+/** A successful journalled restore may lift supersession guards; withdrawal tombstones stay. */
+export declare function releaseSupersessionGuards(db: DatabaseSync, ids: readonly string[], binding: string): void;
 /** Read all durable withdrawal tombstone IDs for `binding`. */
 export declare function readWithdrawnIds(db: DatabaseSync, binding: string): Set<string>;
 /** Apply durable lifecycle guards and withdrawal tombstones onto scanned records in memory. */

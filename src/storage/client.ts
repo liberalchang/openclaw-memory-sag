@@ -9,12 +9,21 @@ import type {
   CorrectInput,
   EditBodyInput,
   EvidenceReadInput,
+  MergeInput,
+  MergeOutput,
+  RecallInput,
+  RecallOutput,
   RecordsQueryInput,
   RememberInput,
   RememberOutput,
   SavePageInput,
+  SupersedeInput,
+  SupersedeOutput,
+  UnmergeInput,
   VaultReceipt,
   VaultStorageAccess,
+  VerifyInput,
+  VerifyOutput,
   WithdrawInput,
 } from "../vault/storage.js";
 import type {
@@ -136,6 +145,26 @@ export class StorageClient implements StoreClientLike {
 
   withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt> {
     return this.callWithAccess("withdraw", access, { input });
+  }
+
+  supersede(access: VaultStorageAccess, input: SupersedeInput): Promise<SupersedeOutput> {
+    return this.callWithAccess("supersede", access, { input });
+  }
+
+  mergePages(access: VaultStorageAccess, input: MergeInput): Promise<MergeOutput> {
+    return this.callWithAccess("mergePages", access, { input });
+  }
+
+  unmergePages(access: VaultStorageAccess, input: UnmergeInput): Promise<MergeOutput> {
+    return this.callWithAccess("unmergePages", access, { input });
+  }
+
+  setRecall(access: VaultStorageAccess, input: RecallInput): Promise<RecallOutput> {
+    return this.callWithAccess("setRecall", access, { input });
+  }
+
+  verifyRecords(access: VaultStorageAccess, input: VerifyInput): Promise<VerifyOutput> {
+    return this.callWithAccess("verifyRecords", access, { input });
   }
 
   history(

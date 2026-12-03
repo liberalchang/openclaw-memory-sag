@@ -561,6 +561,20 @@ export function observeWithdrawalsAndGuards(
   }
 }
 
+/** A successful journalled restore may lift supersession guards; withdrawal tombstones stay. */
+export function releaseSupersessionGuards(
+  db: DatabaseSync,
+  ids: readonly string[],
+  binding: string,
+): void {
+  const release = db.prepare(
+    "DELETE FROM lifecycle_guards WHERE binding = ? AND id = ? AND lifecycle = 'superseded'",
+  );
+  for (const id of ids) {
+    release.run(binding, id);
+  }
+}
+
 /** Read all durable withdrawal tombstone IDs for `binding`. */
 export function readWithdrawnIds(db: DatabaseSync, binding: string): Set<string> {
   const rows = db

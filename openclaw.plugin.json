@@ -44,7 +44,8 @@
       "sag_timeline",
       "sag_chronicle_day",
       "sag_chronicle_since",
-      "sag_chronicle_last_seen"
+      "sag_chronicle_last_seen",
+      "sag_lifecycle"
     ]
   },
   "toolMetadata": {
@@ -191,6 +192,12 @@
         "coding"
       ],
       "sideEffecting": false
+    },
+    "sag_lifecycle": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
     }
   },
   "configSchema": {
@@ -537,9 +544,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/432c80aad0823dc18d33237dbb2f0b6d2439c1bd402c57dcc0a439cfd7d24b54/index.js",
+    "entry": "dist/control-ui/021d584bb2f075c30a5eb5b54b110f514c83d4c4857dfdded28bd510b13825a3/index.js",
     "styles": [
-      "dist/control-ui/432c80aad0823dc18d33237dbb2f0b6d2439c1bd402c57dcc0a439cfd7d24b54/index.css"
+      "dist/control-ui/021d584bb2f075c30a5eb5b54b110f514c83d4c4857dfdded28bd510b13825a3/index.css"
     ]
   }
 }

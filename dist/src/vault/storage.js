@@ -9,8 +9,9 @@ import { runImmediateTx } from "../host-compat/sqlite.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { ensureStateSchema } from "../storage/state-schema.js";
 import { GitHistory, buildGitCheckpointToken } from "./git-history.js";
-import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, mergeRedirects, observeWithdrawalsAndGuards, readWithdrawnIds, resolveBodyLinkIds, } from "./lifecycle.js";
+import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, mergeRedirects, observeWithdrawalsAndGuards, readWithdrawnIds, referenceIds, releaseSupersessionGuards, resolveBodyLinkIds, } from "./lifecycle.js";
 import { RECORD_FORMAT, canonicalJson, digest, hashMatches, parseMarkdownRecord, serializeMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
+import { applyRecall, assertRecordFence, planMerge, planSupersede, planUnmerge, verifyRecords as verifyRecordsPure, } from "./lifecycle-ops.js";
 import { expandTypes } from "./ontology.js";
 import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
@@ -89,6 +90,36 @@ function applyBodyEdit(previousBody, input) {
 }
 function sameJsonValue(a, b) {
     return canonicalJson(a) === canonicalJson(b);
+}
+/** Count active, valid records that still author a reference to `targetId`. */
+function countRedirectedReferences(records, targetId, exclude) {
+    let count = 0;
+    for (const record of records) {
+        if (exclude.has(record.id) || !record.valid || record.lifecycle !== "active") {
+            continue;
+        }
+        if (referenceIds(record.metadata).includes(targetId)) {
+            count += 1;
+        }
+    }
+    return count;
+}
+/** Reconstruct a merge/unmerge report from current records for an idempotent replay. */
+function replayMergeReport(records, survivorId, absorbedId) {
+    const survivor = records.find((record) => record.id === survivorId);
+    const absorbed = records.find((record) => record.id === absorbedId);
+    const entry = survivor?.metadata.merged_from?.find((candidate) => candidate.id === absorbedId);
+    const fieldConflicts = survivor && absorbed
+        ? Object.keys(absorbed.metadata.fields ?? {}).filter((key) => Object.hasOwn(survivor.metadata.fields ?? {}, key) &&
+            !sameJsonValue(survivor.metadata.fields[key], absorbed.metadata.fields[key]))
+        : [];
+    return {
+        survivorId,
+        absorbedId,
+        aliases: entry?.added.aliases ?? [],
+        fieldConflicts,
+        redirectedRecords: countRedirectedReferences(records, absorbedId, new Set([survivorId, absorbedId])),
+    };
 }
 /**
  * Structured Markdown Vault storage engine implementing ontology validation, two-level
@@ -1358,6 +1389,351 @@ export class VaultStorage {
             impact,
             ontologyFingerprint: scan.ontologyFingerprint,
         });
+    }
+    /**
+     * Supersede 1-25 active Claims with one existing Claim, or undo a supersession previously
+     * performed by this tool. The superseding Claim is never rewritten.
+     */
+    async supersede(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("supersede requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "supersede", input }));
+        const replay = await this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            const ids = input.superseded.map((fence) => fence.id);
+            return {
+                ok: true,
+                action: "supersede",
+                receipt: replay,
+                report: {
+                    byId: input.by.id,
+                    supersededIds: input.undo ? [] : ids,
+                    ...(input.undo ? { restoredIds: ids } : {}),
+                    impact: replay.impact ?? {
+                        items: [],
+                        total: 0,
+                        message: "No dependent records were affected.",
+                    },
+                },
+            };
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before superseding.");
+        }
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        const plan = planSupersede(scan.records, eligible, input, access.agentId);
+        const result = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "supersede",
+            primaryRecord: plan.changes[0].after,
+            allRecords: plan.changes.map((change) => change.after),
+            ops: plan.changes.map((change) => ({
+                path: `${scope}/${change.before.path}`,
+                before: change.before.raw,
+                after: change.after.raw,
+                role: "record",
+            })),
+            targetId: plan.by.id,
+            reason: input.reason,
+            impact: plan.impact,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+        if (input.undo && result.state === "published") {
+            // A journalled undo is the one write allowed to lift a supersession guard.
+            releaseSupersessionGuards(this.db, input.superseded.map((fence) => fence.id), this.bindingKey(access.scope));
+        }
+        return {
+            ok: true,
+            action: "supersede",
+            receipt: result,
+            report: {
+                byId: plan.by.id,
+                supersededIds: input.undo ? [] : input.superseded.map((fence) => fence.id),
+                ...(input.undo
+                    ? { restoredIds: input.superseded.map((fence) => fence.id) }
+                    : {}),
+                impact: plan.impact ?? {
+                    items: [],
+                    total: 0,
+                    message: "No dependent records were affected.",
+                },
+            },
+        };
+    }
+    /** Merge an absorbed page into a same-type survivor and redirect the absorbed ID. */
+    async mergePages(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("merge requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "merge", input }));
+        const replay = await this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            const scan = await this.scanPartition(access);
+            return {
+                ok: true,
+                action: "merge",
+                receipt: replay,
+                report: replayMergeReport(scan.records, input.survivor.id, input.absorbed.id),
+            };
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before merging.");
+        }
+        const survivor = assertRecordFence(scan.records, input.survivor, "Merge survivor", {
+            kind: "page",
+            requireActive: true,
+        });
+        const absorbed = assertRecordFence(scan.records, input.absorbed, "Merge absorbed page", {
+            kind: "page",
+            requireActive: true,
+        });
+        if (input.body !== undefined) {
+            const budget = checkPageBodyBudget(scan.records, survivor.id, input.body, this.hubPercentile);
+            if (!budget.ok) {
+                throw new Error(`Merged page body (${budget.actual} chars) exceeds budget (${budget.limit} chars).`);
+            }
+        }
+        const change = {
+            reason: input.reason,
+            requestId: input.requestId,
+            actor: access.agentId,
+            at: new Date().toISOString(),
+        };
+        const plan = planMerge(survivor, absorbed, input, change);
+        const redirectedRecords = countRedirectedReferences(scan.records, absorbed.id, new Set([survivor.id, absorbed.id]));
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [plan.survivor, plan.absorbed],
+            skipObserve: true,
+        });
+        for (const planned of [plan.survivor, plan.absorbed]) {
+            const checked = preview.records.find((record) => record.id === planned.id && record.path === planned.path);
+            if (!checked || !checked.valid) {
+                const issues = preview.issues
+                    .filter((issue) => issue.path === planned.path)
+                    .map((issue) => `${issue.code}: ${issue.message}`)
+                    .join("; ");
+                throw new Error(`Merged page validation failed: ${issues || planned.path}`);
+            }
+        }
+        const result = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "merge",
+            primaryRecord: plan.survivor,
+            allRecords: [plan.survivor, plan.absorbed],
+            ops: [
+                {
+                    path: `${scope}/${survivor.path}`,
+                    before: survivor.raw,
+                    after: plan.survivor.raw,
+                    role: "record",
+                },
+                {
+                    path: `${scope}/${absorbed.path}`,
+                    before: absorbed.raw,
+                    after: plan.absorbed.raw,
+                    role: "record",
+                },
+            ],
+            targetId: survivor.id,
+            replacementId: absorbed.id,
+            reason: input.reason,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+        return {
+            ok: true,
+            action: "merge",
+            receipt: result,
+            report: {
+                survivorId: survivor.id,
+                absorbedId: absorbed.id,
+                aliases: plan.aliases,
+                fieldConflicts: plan.fieldConflicts,
+                redirectedRecords,
+            },
+        };
+    }
+    /** Restore a merged page, removing only what its merge added to the survivor. */
+    async unmergePages(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("unmerge requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "unmerge", input }));
+        const replay = await this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            const scan = await this.scanPartition(access);
+            return {
+                ok: true,
+                action: "unmerge",
+                receipt: replay,
+                report: replayMergeReport(scan.records, input.survivor.id, input.merged.id),
+            };
+        }
+        const scan = await this.scanPartition(access);
+        const survivor = assertRecordFence(scan.records, input.survivor, "Unmerge survivor", {
+            kind: "page",
+            requireActive: true,
+        });
+        const merged = assertRecordFence(scan.records, input.merged, "Unmerge target", {
+            kind: "page",
+            lifecycle: "merged",
+        });
+        const change = {
+            reason: input.reason,
+            requestId: input.requestId,
+            actor: access.agentId,
+            at: new Date().toISOString(),
+        };
+        const plan = planUnmerge(survivor, merged, change);
+        const redirectedRecords = countRedirectedReferences(scan.records, merged.id, new Set([survivor.id, merged.id]));
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [plan.survivor, plan.absorbed],
+            skipObserve: true,
+        });
+        for (const planned of [plan.survivor, plan.absorbed]) {
+            const checked = preview.records.find((record) => record.id === planned.id && record.path === planned.path);
+            if (!checked || !checked.valid) {
+                const issues = preview.issues
+                    .filter((issue) => issue.path === planned.path)
+                    .map((issue) => `${issue.code}: ${issue.message}`)
+                    .join("; ");
+                throw new Error(`Unmerged page validation failed: ${issues || planned.path}`);
+            }
+        }
+        const result = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "unmerge",
+            primaryRecord: plan.survivor,
+            allRecords: [plan.survivor, plan.absorbed],
+            ops: [
+                {
+                    path: `${scope}/${survivor.path}`,
+                    before: survivor.raw,
+                    after: plan.survivor.raw,
+                    role: "record",
+                },
+                {
+                    path: `${scope}/${merged.path}`,
+                    before: merged.raw,
+                    after: plan.absorbed.raw,
+                    role: "record",
+                },
+            ],
+            targetId: survivor.id,
+            replacementId: merged.id,
+            reason: input.reason,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+        return {
+            ok: true,
+            action: "unmerge",
+            receipt: result,
+            report: {
+                survivorId: survivor.id,
+                absorbedId: merged.id,
+                aliases: plan.aliases,
+                fieldConflicts: [],
+                redirectedRecords,
+            },
+        };
+    }
+    /** Set or clear automatic-recall metadata on one active record. */
+    async setRecall(access, input) {
+        this.assertWritable(access);
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "recall", input }));
+        const replay = await this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return {
+                ok: true,
+                action: "recall",
+                receipt: replay,
+                report: { id: input.id, cleared: Boolean(input.clear) },
+            };
+        }
+        const scan = await this.scanPartition(access);
+        const target = assertRecordFence(scan.records, {
+            id: input.id,
+            expectedRevision: input.expectedRevision,
+            expectedHash: input.expectedHash,
+        }, "Recall target");
+        const updated = applyRecall(target, input, access.agentId);
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [updated],
+            skipObserve: true,
+        });
+        const checked = preview.records.find((record) => record.id === updated.id && record.path === updated.path);
+        if (!checked || !checked.valid) {
+            const issues = preview.issues
+                .filter((issue) => issue.path === updated.path)
+                .map((issue) => `${issue.code}: ${issue.message}`)
+                .join("; ");
+            throw new Error(`Recall metadata validation failed: ${issues || updated.path}`);
+        }
+        const result = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "recall",
+            primaryRecord: updated,
+            allRecords: [updated],
+            ops: [
+                {
+                    path: `${scope}/${target.path}`,
+                    before: target.raw,
+                    after: updated.raw,
+                    role: "record",
+                },
+            ],
+            targetId: target.id,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+        return {
+            ok: true,
+            action: "recall",
+            receipt: result,
+            report: { id: target.id, cleared: Boolean(input.clear) },
+        };
+    }
+    /** Read-only structural verification for up to 100 record expectations. */
+    async verifyRecords(access, input) {
+        access.assertCurrent();
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scan = await this.scanPartition(access);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        return verifyRecordsPure(scan.records, eligible, input);
     }
     /** Inspect journal history, mutation receipts, and Git status (available even during conflicts). */
     history(access, input = {}) {

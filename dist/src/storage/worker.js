@@ -42,6 +42,16 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.correct(access, args.input);
         case "withdraw":
             return activeHost.withdraw(access, args.input);
+        case "supersede":
+            return activeHost.supersede(access, args.input);
+        case "mergePages":
+            return activeHost.mergePages(access, args.input);
+        case "unmergePages":
+            return activeHost.unmergePages(access, args.input);
+        case "setRecall":
+            return activeHost.setRecall(access, args.input);
+        case "verifyRecords":
+            return activeHost.verifyRecords(access, args.input);
         case "history":
             return activeHost.history(access, args.input);
         case "mutation":

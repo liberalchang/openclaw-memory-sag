@@ -1164,6 +1164,61 @@ export function createMemorySagService(
       return maybeProject(context, "chronicle_last_seen", full);
     },
 
+    async lifecycle(input, context) {
+      if (input.action === "verify") {
+        const access = await resolveContextAccess(context, { write: false });
+        const initialized = await checkStoreExists(access.storeKey);
+        if (!initialized) {
+          return maybeProject(context, "lifecycle", {
+            ok: true as const,
+            action: "verify" as const,
+            checked: 0,
+            passed: 0,
+            failed: 0,
+            exceptions: [],
+            offset: Math.max(0, Math.floor(input.offset ?? 0)),
+            nextOffset: null,
+            snapshot: "0".repeat(64),
+          });
+        }
+        const full = await runOnStore(access, (client, pinned) =>
+          client.verifyRecords(pinned, input),
+        );
+        return maybeProject(context, "lifecycle", full);
+      }
+
+      const access = await resolveContextAccess(context, { write: true });
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        throw new Error(
+          "Store is not initialized; lifecycle writes require an existing Vault.",
+        );
+      }
+
+      if (input.action === "supersede") {
+        const res = await runOnStore(access, (client, pinned) =>
+          client.supersede(pinned, input),
+        );
+        return maybeProject(context, "lifecycle", res);
+      }
+      if (input.action === "merge") {
+        const res = await runOnStore(access, (client, pinned) =>
+          client.mergePages(pinned, input),
+        );
+        return maybeProject(context, "lifecycle", res);
+      }
+      if (input.action === "unmerge") {
+        const res = await runOnStore(access, (client, pinned) =>
+          client.unmergePages(pinned, input),
+        );
+        return maybeProject(context, "lifecycle", res);
+      }
+      const res = await runOnStore(access, (client, pinned) =>
+        client.setRecall(pinned, input),
+      );
+      return maybeProject(context, "lifecycle", res);
+    },
+
     // =========================================================================
     // 15 Control UI Operator Actions
     // =========================================================================

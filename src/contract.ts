@@ -162,6 +162,10 @@ const VaultReceiptSchema = Type.Object({
       Type.Literal("editBody"),
       Type.Literal("correct"),
       Type.Literal("withdraw"),
+      Type.Literal("supersede"),
+      Type.Literal("merge"),
+      Type.Literal("unmerge"),
+      Type.Literal("recall"),
     ]),
   ),
   items: Type.Optional(
@@ -513,8 +517,202 @@ const LastSeenOutputSchema = Type.Object({
   sources: Type.Optional(Type.Array(TemporalReferenceSchema, { maxItems: 100 })),
 });
 
+const RecordFenceSchema = Type.Object(
+  {
+    id: RecordIdSchema,
+    expectedRevision: Type.Integer({ minimum: 1 }),
+    expectedHash: Type.String({ pattern: "^[a-f0-9]{16,64}$" }),
+  },
+  { additionalProperties: false },
+);
+
+const LifecycleImpactSchema = Type.Object({
+  items: Type.Array(
+    Type.Object(
+      {
+        id: Type.String(),
+        title: Type.String(),
+        kind: Type.String(),
+        direct: Type.Boolean(),
+      },
+      { additionalProperties: false },
+    ),
+  ),
+  total: Type.Integer(),
+  message: Type.String(),
+});
+
+const MergeReportSchema = Type.Object(
+  {
+    survivorId: RecordIdSchema,
+    absorbedId: RecordIdSchema,
+    aliases: Type.Array(Type.String({ maxLength: 200 }), { maxItems: 100 }),
+    fieldConflicts: Type.Array(Type.String({ maxLength: 200 }), { maxItems: 100 }),
+    redirectedRecords: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
+const SupersedeLifecycleInputSchema = Type.Object(
+  {
+    action: Type.Literal("supersede"),
+    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+    expectedOntologyFingerprint: Type.Optional(Sha256Schema),
+    by: RecordFenceSchema,
+    superseded: Type.Array(RecordFenceSchema, { minItems: 1, maxItems: 25 }),
+    undo: Type.Optional(Type.Boolean()),
+    reason: Type.String({ minLength: 1, maxLength: 2000 }),
+  },
+  { additionalProperties: false },
+);
+
+const MergeLifecycleInputSchema = Type.Object(
+  {
+    action: Type.Literal("merge"),
+    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+    expectedOntologyFingerprint: Type.Optional(Sha256Schema),
+    survivor: RecordFenceSchema,
+    absorbed: RecordFenceSchema,
+    title: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+    body: Type.Optional(Type.String({ maxLength: 100_000 })),
+    evidence: Type.Optional(Type.Array(VaultEvidenceInputSchema, { minItems: 1, maxItems: 20 })),
+    reason: Type.String({ minLength: 1, maxLength: 2000 }),
+  },
+  { additionalProperties: false },
+);
+
+const UnmergeLifecycleInputSchema = Type.Object(
+  {
+    action: Type.Literal("unmerge"),
+    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+    merged: RecordFenceSchema,
+    survivor: RecordFenceSchema,
+    reason: Type.String({ minLength: 1, maxLength: 2000 }),
+  },
+  { additionalProperties: false },
+);
+
+const RecallSetSchema = Type.Object(
+  {
+    summary: Type.String({ minLength: 1, maxLength: 500 }),
+    triggers: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 100 }), { maxItems: 20 }),
+    ),
+    importance: Type.Optional(
+      Type.Union([Type.Literal("low"), Type.Literal("normal"), Type.Literal("high")]),
+    ),
+    projects: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 20 }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const RecallTargetFields = {
+  action: Type.Literal("recall"),
+  requestId: Type.String({ minLength: 8, maxLength: 128 }),
+  expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+  id: RecordIdSchema,
+  expectedRevision: Type.Integer({ minimum: 1 }),
+  expectedHash: Type.String({ pattern: "^[a-f0-9]{16,64}$" }),
+};
+
+const RecallLifecycleInputSchema = Type.Union([
+  Type.Object(
+    { ...RecallTargetFields, set: RecallSetSchema },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { ...RecallTargetFields, clear: Type.Literal(true) },
+    { additionalProperties: false },
+  ),
+]);
+
+const VerifyLifecycleInputSchema = Type.Object(
+  {
+    action: Type.Literal("verify"),
+    requestId: Type.Optional(Type.String({ minLength: 8, maxLength: 128 })),
+    expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+    records: Type.Array(
+      Type.Object(
+        {
+          id: RecordIdSchema,
+          expectedRevision: Type.Optional(Type.Integer({ minimum: 1 })),
+          expectedHash: Type.Optional(Type.String({ pattern: "^[a-f0-9]{16,64}$" })),
+          expectedLifecycle: Type.Optional(
+            Type.Union([
+              Type.Literal("active"),
+              Type.Literal("superseded"),
+              Type.Literal("withdrawn"),
+              Type.Literal("merged"),
+            ]),
+          ),
+          expectedOwner: Type.Optional(Type.Union([RecordIdSchema, Type.Null()])),
+          expectedOccurredAt: Type.Optional(Type.Union([Type.String({ maxLength: 40 }), Type.Null()])),
+          expectedSourcePage: Type.Optional(Type.Union([RecordIdSchema, Type.Null()])),
+          expectedFrom: Type.Optional(Type.Union([RecordIdSchema, Type.Null()])),
+          expectedTo: Type.Optional(Type.Union([RecordIdSchema, Type.Null()])),
+          expectedLabel: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
+          expectedEntities: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
+          expectedDependencies: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
+        },
+        { additionalProperties: false },
+      ),
+      { minItems: 1, maxItems: 100 },
+    ),
+    offset: Type.Optional(Type.Integer({ minimum: 0 })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+    snapshot: Type.Optional(Sha256Schema),
+  },
+  { additionalProperties: false },
+);
+
+const SupersedeLifecycleOutputSchema = Type.Object({
+  ok: Type.Literal(true),
+  action: Type.Literal("supersede"),
+  receipt: VaultReceiptSchema,
+  report: Type.Object({
+    byId: RecordIdSchema,
+    supersededIds: Type.Array(RecordIdSchema),
+    restoredIds: Type.Optional(Type.Array(RecordIdSchema)),
+    impact: LifecycleImpactSchema,
+  }),
+});
+
+const MergeLifecycleOutputSchema = Type.Object({
+  ok: Type.Literal(true),
+  action: Type.Union([Type.Literal("merge"), Type.Literal("unmerge")]),
+  receipt: VaultReceiptSchema,
+  report: MergeReportSchema,
+});
+
+const RecallLifecycleOutputSchema = Type.Object({
+  ok: Type.Literal(true),
+  action: Type.Literal("recall"),
+  receipt: VaultReceiptSchema,
+  report: Type.Object({ id: RecordIdSchema, cleared: Type.Boolean() }),
+});
+
+const VerifyLifecycleOutputSchema = Type.Object({
+  ok: Type.Literal(true),
+  action: Type.Literal("verify"),
+  checked: Type.Integer(),
+  passed: Type.Integer(),
+  failed: Type.Integer(),
+  exceptions: Type.Array(
+    Type.Object({ id: RecordIdSchema, issues: Type.Array(Type.String()) }),
+    { maxItems: 100 },
+  ),
+  offset: Type.Integer(),
+  nextOffset: Type.Union([Type.Integer(), Type.Null()]),
+  snapshot: Sha256Schema,
+});
+
 /**
- * Full TypeBox feature contract for `memory-sag` covering all 20 Phase 1 `sag_*`
+ * Full TypeBox feature contract for `memory-sag` covering all 25 `sag_*`
  * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.
  * Browser-safe (zero `node:*` imports).
  */
@@ -1434,6 +1632,32 @@ export const contract = defineContract({
       },
       input: ChronicleLastSeenInputSchema,
       output: LastSeenOutputSchema,
+    },
+
+    lifecycle: {
+      kind: "action",
+      description:
+        "Supersede, merge, unmerge, recall-tag, or structurally verify Vault records with revision/hash fences.",
+      tool: {
+        name: "sag_lifecycle",
+        description:
+          "Lifecycle actions: supersede claims, merge/unmerge pages, set recall metadata, or verify records.",
+        sideEffecting: true,
+        profiles: ["coding"],
+      },
+      input: Type.Union([
+        SupersedeLifecycleInputSchema,
+        MergeLifecycleInputSchema,
+        UnmergeLifecycleInputSchema,
+        RecallLifecycleInputSchema,
+        VerifyLifecycleInputSchema,
+      ]),
+      output: Type.Union([
+        SupersedeLifecycleOutputSchema,
+        MergeLifecycleOutputSchema,
+        RecallLifecycleOutputSchema,
+        VerifyLifecycleOutputSchema,
+      ]),
     },
 
     // =========================================================================

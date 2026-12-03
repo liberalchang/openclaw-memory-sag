@@ -16,7 +16,7 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     const sagTools = Object.values(contract.operations)
       .map((op) => op.tool?.name)
       .filter((name): name is string => Boolean(name));
-    expect(sagTools).toHaveLength(24);
+    expect(sagTools).toHaveLength(25);
     expect(sagTools.every((n) => n.startsWith("sag_"))).toBe(true);
     expect(entry.id).toBe("memory-sag");
     expect((entry as { reload?: { noopPrefixes?: readonly string[] } }).reload?.noopPrefixes).toEqual(

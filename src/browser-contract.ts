@@ -34,6 +34,7 @@ export const browserContract: FeatureClientContract<FullOutputContract> = {
     chronicle_day: { kind: "query" },
     chronicle_since: { kind: "query" },
     chronicle_last_seen: { kind: "query" },
+    lifecycle: { kind: "action" },
     recent: { kind: "query" },
     records_detail: { kind: "query" },
     record_detail: { kind: "query" },

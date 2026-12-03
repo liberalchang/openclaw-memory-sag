@@ -3,7 +3,7 @@ import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/ancho
 import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
-import { VaultStorage, type AttachFileInput, type AttachInput, type ConnectionsQueryInput, type CorrectInput, type EditBodyInput, type EvidenceReadInput, type RecordsQueryInput, type RememberInput, type SavePageInput, type VaultStorageAccess, type WithdrawInput } from "../vault/storage.js";
+import { VaultStorage, type AttachFileInput, type AttachInput, type ConnectionsQueryInput, type CorrectInput, type EditBodyInput, type EvidenceReadInput, type MergeInput, type MergeOutput, type RecallInput, type RecallOutput, type RecordsQueryInput, type RememberInput, type SavePageInput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
     storeKey: string;
@@ -128,6 +128,16 @@ export declare class StorageHost {
     correct(access: VaultStorageAccess, input: CorrectInput): Promise<import("../vault/storage.js").VaultReceipt>;
     /** Withdraw a record and prune it from FTS5, `history_fts`, and `evidence_anchors`. */
     withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<import("../vault/storage.js").VaultReceipt>;
+    /** Supersede claims and refresh derived indexes after a published change. */
+    supersede(access: VaultStorageAccess, input: SupersedeInput): Promise<SupersedeOutput>;
+    /** Merge pages and refresh derived indexes after a published change. */
+    mergePages(access: VaultStorageAccess, input: MergeInput): Promise<MergeOutput>;
+    /** Unmerge a page and refresh derived indexes after a published change. */
+    unmergePages(access: VaultStorageAccess, input: UnmergeInput): Promise<MergeOutput>;
+    /** Set or clear recall metadata and refresh derived indexes after a published change. */
+    setRecall(access: VaultStorageAccess, input: RecallInput): Promise<RecallOutput>;
+    /** Read-only structural record verification. */
+    verifyRecords(access: VaultStorageAccess, input: VerifyInput): Promise<VerifyOutput>;
     history(access: VaultStorageAccess, input?: {
         offset?: number;
         limit?: number;

@@ -235,6 +235,37 @@ export function projectLeanToolResult(operation, fullResult) {
                 ...(res.sources ? { sources: res.sources.map(trimTemporalReference) } : {}),
             };
         }
+        case "lifecycle": {
+            const res = fullResult;
+            if (res.action === "verify") {
+                return {
+                    ok: res.ok,
+                    action: res.action,
+                    checked: res.checked,
+                    passed: res.passed,
+                    failed: res.failed,
+                    exceptions: res.exceptions.map((exception) => ({
+                        id: exception.id,
+                        issues: exception.issues,
+                    })),
+                    offset: res.offset,
+                    nextOffset: res.nextOffset,
+                    snapshot: res.snapshot,
+                };
+            }
+            return {
+                ok: res.ok,
+                action: res.action,
+                receipt: {
+                    state: res.receipt.state,
+                    id: res.receipt.id,
+                    revision: res.receipt.revision,
+                    hash: res.receipt.hash,
+                    message: res.receipt.message,
+                },
+                report: res.report,
+            };
+        }
         default:
             return fullResult;
     }

@@ -10,9 +10,14 @@ import type {
   CorrectInput,
   EditBodyInput,
   EvidenceReadInput,
+  MergeInput,
+  RecallInput,
   RecordsQueryInput,
   RememberInput,
   SavePageInput,
+  SupersedeInput,
+  UnmergeInput,
+  VerifyInput,
   WithdrawInput,
 } from "../vault/storage.js";
 import type { StorageHost, VaultFtsSearchInput } from "./host.js";
@@ -88,6 +93,16 @@ async function dispatchRpc(
       return activeHost.correct(access!, args.input as CorrectInput);
     case "withdraw":
       return activeHost.withdraw(access!, args.input as WithdrawInput);
+    case "supersede":
+      return activeHost.supersede(access!, args.input as SupersedeInput);
+    case "mergePages":
+      return activeHost.mergePages(access!, args.input as MergeInput);
+    case "unmergePages":
+      return activeHost.unmergePages(access!, args.input as UnmergeInput);
+    case "setRecall":
+      return activeHost.setRecall(access!, args.input as RecallInput);
+    case "verifyRecords":
+      return activeHost.verifyRecords(access!, args.input as VerifyInput);
     case "history":
       return activeHost.history(
         access!,

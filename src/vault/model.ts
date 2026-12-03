@@ -167,6 +167,22 @@ export const MergedFromSchema = Type.Object(
 );
 export type MergedFrom = Static<typeof MergedFromSchema>;
 
+/** Recall metadata refreshed by an explicit, revision-fenced lifecycle action. */
+export const VaultRecallSchema = Type.Object(
+  {
+    summary: Type.String({ minLength: 1, maxLength: 500 }),
+    triggers: Type.Optional(Type.Array(TextSchema(100), { maxItems: 20 })),
+    importance: Type.Optional(
+      Type.Union([Type.Literal("low"), Type.Literal("normal"), Type.Literal("high")]),
+    ),
+    projects: Type.Optional(Type.Array(TextSchema(200), { maxItems: 20 })),
+    approved_at: TimestampSchema,
+    approved_by: TextSchema(100),
+  },
+  { additionalProperties: false },
+);
+export type VaultRecall = Static<typeof VaultRecallSchema>;
+
 export const RecordMetadataSchema = Type.Object(
   {
     ...RecordAnnotationsSchema.properties,
@@ -229,7 +245,7 @@ export const RecordMetadataSchema = Type.Object(
     attribution: Type.Optional(TextSchema(1000)),
     entities: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
     subject_hint: Type.Optional(TextSchema(200)),
-    recall: Type.Optional(Type.Unknown()),
+    recall: Type.Optional(VaultRecallSchema),
     from: Type.Optional(RecordIdSchema),
     to: Type.Optional(RecordIdSchema),
     label: Type.Optional(NameSchema),

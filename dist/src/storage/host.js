@@ -283,6 +283,77 @@ export class StorageHost {
         }
         return receipt;
     }
+    /** Supersede claims and refresh derived indexes after a published change. */
+    async supersede(access, input) {
+        const out = await this.vault.supersede(access, input);
+        if (out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "supersede", `Superseded ${input.superseded.length} claim(s) by ${input.by.id}`, {
+                byId: input.by.id,
+                supersededIds: out.report.supersededIds,
+                restoredIds: out.report.restoredIds,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "supersede", {
+                byId: input.by.id,
+                supersededIds: out.report.supersededIds,
+                restoredIds: out.report.restoredIds,
+            });
+        }
+        return out;
+    }
+    /** Merge pages and refresh derived indexes after a published change. */
+    async mergePages(access, input) {
+        const out = await this.vault.mergePages(access, input);
+        if (out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "merge", `Merged ${input.absorbed.id} into ${input.survivor.id}`, {
+                survivorId: input.survivor.id,
+                absorbedId: input.absorbed.id,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "merge", {
+                survivorId: input.survivor.id,
+                absorbedId: input.absorbed.id,
+            });
+        }
+        return out;
+    }
+    /** Unmerge a page and refresh derived indexes after a published change. */
+    async unmergePages(access, input) {
+        const out = await this.vault.unmergePages(access, input);
+        if (out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "unmerge", `Unmerged ${input.merged.id} from ${input.survivor.id}`, {
+                survivorId: input.survivor.id,
+                mergedId: input.merged.id,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "unmerge", {
+                survivorId: input.survivor.id,
+                mergedId: input.merged.id,
+            });
+        }
+        return out;
+    }
+    /** Set or clear recall metadata and refresh derived indexes after a published change. */
+    async setRecall(access, input) {
+        const out = await this.vault.setRecall(access, input);
+        if (out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "recall", `Updated recall metadata for ${input.id}`, {
+                id: input.id,
+                cleared: Boolean(input.clear),
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "recall", { id: input.id, cleared: Boolean(input.clear) });
+        }
+        return out;
+    }
+    /** Read-only structural record verification. */
+    verifyRecords(access, input) {
+        return this.vault.verifyRecords(access, input);
+    }
     history(access, input) {
         return this.vault.history(access, input);
     }

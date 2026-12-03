@@ -57,6 +57,21 @@ export class StorageClient {
     withdraw(access, input) {
         return this.callWithAccess("withdraw", access, { input });
     }
+    supersede(access, input) {
+        return this.callWithAccess("supersede", access, { input });
+    }
+    mergePages(access, input) {
+        return this.callWithAccess("mergePages", access, { input });
+    }
+    unmergePages(access, input) {
+        return this.callWithAccess("unmergePages", access, { input });
+    }
+    setRecall(access, input) {
+        return this.callWithAccess("setRecall", access, { input });
+    }
+    verifyRecords(access, input) {
+        return this.callWithAccess("verifyRecords", access, { input });
+    }
     history(access, input) {
         return this.callWithAccess("history", access, { input });
     }

@@ -1,7 +1,7 @@
 import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
-import type { AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, EditBodyInput, EvidenceReadInput, RecordsQueryInput, RememberInput, RememberOutput, SavePageInput, VaultReceipt, VaultStorageAccess, WithdrawInput } from "../vault/storage.js";
+import type { AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, EditBodyInput, EvidenceReadInput, MergeInput, MergeOutput, RecallInput, RecallOutput, RecordsQueryInput, RememberInput, RememberOutput, SavePageInput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
 import type { SessionActivityRow, StorageHost, VaultFtsSearchInput, VaultHydratedChunk } from "./host.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 export type StorageClientOptions = {
@@ -48,6 +48,11 @@ export declare class StorageClient implements StoreClientLike {
     editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
     correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;
     withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt>;
+    supersede(access: VaultStorageAccess, input: SupersedeInput): Promise<SupersedeOutput>;
+    mergePages(access: VaultStorageAccess, input: MergeInput): Promise<MergeOutput>;
+    unmergePages(access: VaultStorageAccess, input: UnmergeInput): Promise<MergeOutput>;
+    setRecall(access: VaultStorageAccess, input: RecallInput): Promise<RecallOutput>;
+    verifyRecords(access: VaultStorageAccess, input: VerifyInput): Promise<VerifyOutput>;
     history(access: VaultStorageAccess, input?: {
         offset?: number;
         limit?: number;

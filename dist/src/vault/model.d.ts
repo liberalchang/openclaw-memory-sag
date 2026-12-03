@@ -154,6 +154,16 @@ export declare const MergedFromSchema: Type.TObject<{
     }>;
 }>;
 export type MergedFrom = Static<typeof MergedFromSchema>;
+/** Recall metadata refreshed by an explicit, revision-fenced lifecycle action. */
+export declare const VaultRecallSchema: Type.TObject<{
+    summary: Type.TString;
+    triggers: Type.TOptional<Type.TArray<Type.TString>>;
+    importance: Type.TOptional<Type.TUnion<[Type.TLiteral<"low">, Type.TLiteral<"normal">, Type.TLiteral<"high">]>>;
+    projects: Type.TOptional<Type.TArray<Type.TString>>;
+    approved_at: Type.TString;
+    approved_by: Type.TString;
+}>;
+export type VaultRecall = Static<typeof VaultRecallSchema>;
 export declare const RecordMetadataSchema: Type.TObject<{
     format: Type.TLiteral<"memory-sag-record-v1">;
     id: Type.TString;
@@ -209,7 +219,14 @@ export declare const RecordMetadataSchema: Type.TObject<{
     attribution: Type.TOptional<Type.TString>;
     entities: Type.TOptional<Type.TArray<Type.TString>>;
     subject_hint: Type.TOptional<Type.TString>;
-    recall: Type.TOptional<Type.TUnknown>;
+    recall: Type.TOptional<Type.TObject<{
+        summary: Type.TString;
+        triggers: Type.TOptional<Type.TArray<Type.TString>>;
+        importance: Type.TOptional<Type.TUnion<[Type.TLiteral<"low">, Type.TLiteral<"normal">, Type.TLiteral<"high">]>>;
+        projects: Type.TOptional<Type.TArray<Type.TString>>;
+        approved_at: Type.TString;
+        approved_by: Type.TString;
+    }>>;
     from: Type.TOptional<Type.TString>;
     to: Type.TOptional<Type.TString>;
     label: Type.TOptional<Type.TString>;
