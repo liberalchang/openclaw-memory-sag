@@ -222,6 +222,9 @@ export function resolveFeaturePrincipal(input, extraOpts) {
     const assertCurrent = merged.assertCurrent ?? merged.tool?.assertMemoryAudienceCurrent;
     const agentId = requireNormalizedAgentId(merged.agentId ?? merged.tool?.agentId);
     if (merged.source === "tool") {
+        if (merged.requireAdmin) {
+            throw new AccessDeniedError("Administrative operations cannot be invoked from a tool context.");
+        }
         const rawAudience = merged.tool ? merged.tool.memoryAudience ?? merged.audience : merged.audience;
         const audience = parseAudience(rawAudience);
         return resolveSessionAudience({
@@ -255,6 +258,22 @@ export function resolveFeaturePrincipal(input, extraOpts) {
         throw new AccessDeniedError(`Unsupported feature invocation source "${String(merged.source)}".`);
     }
     // Trusted host callers: "cli" | "service" | "internal"
+    if (merged.requireAdmin) {
+        const extra = merged;
+        const client = extra.client ?? extra.action?.client;
+        const directScopes = Array.isArray(extra.scopes) ? extra.scopes : [];
+        const clientScopes = Array.isArray(client?.scopes) ? client.scopes : [];
+        const hasAdmin = directScopes.includes("operator.admin") || clientScopes.includes("operator.admin");
+        if (!hasAdmin) {
+            throw new AccessDeniedError(`Operation requires operator.admin scope (caller source "${merged.source}").`);
+        }
+        if (typeof client?.allowsAgent === "function" && !client.allowsAgent(agentId)) {
+            throw new AccessDeniedError(`Client is not allowed to access agent "${agentId}".`);
+        }
+        if (merged.audience && parseAudience(merged.audience).kind !== "owner-private") {
+            throw new AccessDeniedError("Administrative operations cannot run in a conversation audience.");
+        }
+    }
     if (merged.audience) {
         const audience = parseAudience(merged.audience);
         return resolveSessionAudience({

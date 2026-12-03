@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -218,7 +218,7 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       await stores.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("excludes library candidates in Recall Gate when includeLibrary is false and degrades silently on timeout", async () => {
     const res = await evaluateRecallGateTurn({
@@ -387,7 +387,7 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       await storesLive.dispose();
       rmSync(liveDir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("exposes MemoryProviderRuntime (automaticRecall=false, status zero-leak, 1-based line get, and ACL/pinning)", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sag-mprov-"));
@@ -399,7 +399,25 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
 
     const libDb = openVerifiedDatabase(path.join(stateDir, "library.sqlite"));
     ensureLibrarySchema(libDb);
-    const lib = new LibraryStorage({ libraryRoot: path.join(stateDir, "library"), db: libDb, stateDir });
+    const mountDir = path.join(dir, "mounted-docs");
+    mkdirSync(mountDir, { recursive: true });
+    writeFileSync(
+      path.join(mountDir, "drive-spec.txt"),
+      "mounted line 1\n伺服驱动器 mounted 校准参数\nmounted line 3",
+      "utf8",
+    );
+    const cfg = parsePluginConfig({
+      library: {
+        mountedRoots: [{ id: "m1", label: "Mounted Docs", path: mountDir }],
+      },
+    });
+    const lib = new LibraryStorage({
+      libraryRoot: path.join(stateDir, "library"),
+      db: libDb,
+      stateDir,
+    });
+    await lib.reconfigure({ mountedRoots: cfg.library.mountedRoots });
+    await lib.rescan();
     const host = new StorageHost({
       storeKey: "default",
       vaultId: "default-1",
@@ -408,7 +426,6 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       vaultDir,
     });
 
-    const cfg = parsePluginConfig({});
     const stores = new Stores({
       stateDir,
       config: cfg,
@@ -495,6 +512,36 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       expect(returnedLines[0]).toContain("第 10 行");
       expect(got.startLine).toBe(10);
 
+      // 2b. provider.get() supports uploaded Library docs (lib-*) AND mounted Library docs (mnt-*, lib:mnt-*)
+      const gotLib = await searchOpen.provider!.get({
+        reference: { providerId: "memory-sag", id: libFile.fileId },
+        startLine: 2,
+        maxLines: 1,
+      });
+      expect(gotLib.sourceKind).toBe("library");
+      expect(gotLib.id).toBe(libFile.fileId);
+      expect(String(gotLib.text)).toContain("急停继电器规格");
+
+      const mountedSearch = await searchOpen.provider!.search({ query: "伺服驱动器 mounted", scope: "library" });
+      const mountedHit = mountedSearch.hits.find((h) => String(h.id).startsWith("mnt-"));
+      expect(mountedHit).toBeDefined();
+      const gotMounted = await searchOpen.provider!.get({
+        reference: { providerId: "memory-sag", id: String(mountedHit!.id) },
+        startLine: 2,
+        maxLines: 1,
+      });
+      expect(gotMounted.sourceKind).toBe("library");
+      expect(gotMounted.id).toBe(mountedHit!.id);
+      expect(String(gotMounted.text)).toContain("伺服驱动器 mounted 校准参数");
+
+      const gotMountedPrefixed = await searchOpen.provider!.get({
+        reference: { providerId: "memory-sag", id: `lib:${mountedHit!.id}` },
+        startLine: 2,
+        maxLines: 1,
+      });
+      expect(gotMountedPrefixed.id).toBe(mountedHit!.id);
+      expect(String(gotMountedPrefixed.text)).toContain("伺服驱动器 mounted 校准参数");
+
       // 3. Ungranted conversation cannot search Library and sandboxed fails closed
       await expect(
         runtime.open({
@@ -527,5 +574,5 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       await stores.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });

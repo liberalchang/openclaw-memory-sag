@@ -9,6 +9,7 @@ import { contract } from "../src/contract.js";
 import { browserContract } from "../src/browser-contract.js";
 import { projectLeanToolResult } from "../src/tool-results.js";
 import { createMemorySagService } from "../src/service.js";
+import { AUTHORITY_REVOKED } from "../src/stores/protocol.js";
 
 describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
   it("declares memory-sag contract, 20 sag_* tools, manifest parity, browserContract purity, and all 3 hot-reload noopPrefixes", () => {
@@ -529,6 +530,250 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
       ).rejects.toThrow();
     } finally {
       await disposeCb?.();
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 25_000);
+
+  it("enforces evidence_read Library ACLs/AUTHORITY_REVOKED/offset parity and fail-closed requireAdmin across all caller sources", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-fix1-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+      },
+      runtime: { stateDir },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+
+    try {
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const privToolCtx = {
+        source: "tool" as const,
+        toolCallId: "tc-fix-1",
+        tool: {
+          agentId: "main",
+          sessionKey: "priv:main",
+          sandboxed: false,
+          memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+        },
+      };
+
+      // 1. Fail-closed requireAdmin across tool, internal, cli, and read-only session callers
+      const unprivInternalCtx = { source: "internal", agentId: "main" } as never;
+      const unprivCliCtx = { source: "cli", agentId: "main" } as never;
+      const readOnlyInternalCtx = {
+        source: "internal",
+        agentId: "main",
+        client: { scopes: ["operator.read"] },
+      } as never;
+
+      const adminCalls: Array<[string, (ctx: never) => Promise<unknown>]> = [
+        ["stores_change", (ctx) => service.handlers.stores_change({ stores: { default: { label: "D", agents: ["main"] } } }, ctx)],
+        ["stores_grant", (ctx) => service.handlers.stores_grant({ action: "set", sessionKey: "tg:g:1", access: "read" }, ctx)],
+        [
+          "library_upload",
+          (ctx) =>
+            service.handlers.library_upload(
+              {
+                requestId: "req-unauth-up",
+                filename: "x.txt",
+                offset: 0,
+                data: Buffer.from("x", "utf8").toString("base64"),
+                final: true,
+              },
+              ctx,
+            ),
+        ],
+        ["library_delete", (ctx) => service.handlers.library_delete({ fileId: "lib-nonexistent" }, ctx)],
+        ["library_rescan", (ctx) => service.handlers.library_rescan({}, ctx)],
+        ["settings_update", (ctx) => service.handlers.settings_update({ writesEnabled: true }, ctx)],
+        ["scorer_test", (ctx) => service.handlers.scorer_test({}, ctx)],
+        ["agent_action", (ctx) => service.handlers.agent_action({ agentId: "main", action: "sync_index" }, ctx)],
+      ];
+
+      for (const [_opName, fn] of adminCalls) {
+        await expect(fn(privToolCtx as never)).rejects.toThrow(AccessDeniedError);
+        await expect(fn(unprivInternalCtx)).rejects.toThrow(AccessDeniedError);
+        await expect(fn(unprivCliCtx)).rejects.toThrow(AccessDeniedError);
+        await expect(fn(readOnlyInternalCtx)).rejects.toThrow(AccessDeniedError);
+      }
+
+      // Explicit elevated internal/cli caller with operator.admin succeeds
+      const elevatedProbe = await service.handlers.scorer_test(
+        {},
+        { source: "internal", agentId: "main", client: { scopes: ["operator.admin"] } } as never,
+      );
+      expect(elevatedProbe.backend).toBe("bm25-only");
+
+      // 2. evidence_read Library pagination parity (offset + maxChars) and missing quote fallback parity
+      const liveUpload = await service.handlers.library_upload(
+        {
+          requestId: "req-ev-live-1",
+          filename: "ev-live.txt",
+          offset: 0,
+          data: Buffer.from("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", "utf8").toString("base64"),
+          final: true,
+        },
+        adminCtx,
+      );
+      const restrictedUpload = await service.handlers.library_upload(
+        {
+          requestId: "req-ev-restricted-1",
+          filename: "ev-team-only.txt",
+          offset: 0,
+          data: Buffer.from("CONFIDENTIAL_TEAM_LIVE_DATA", "utf8").toString("base64"),
+          stores: ["other-team-store"],
+          final: true,
+        },
+        adminCtx,
+      );
+
+      const pageLive = await service.handlers.save_page(
+        {
+          requestId: "req-ev-page-live",
+          type: "concept",
+          title: "Library Evidence Pagination Test",
+          body: "See attached evidence.",
+          evidence: [
+            {
+              sourceKind: "library",
+              fileId: liveUpload.file!.fileId,
+              path: liveUpload.file!.path,
+              sha256: liveUpload.file!.sha256,
+              startLine: 1,
+              endLine: 1,
+              quote: "STATIC_QUOTE_0123456789_FALLBACK",
+            },
+          ],
+        },
+        privToolCtx,
+      );
+
+      const paginatedLive = await service.handlers.evidence_read(
+        {
+          id: pageLive.id,
+          path: liveUpload.file!.path,
+          sha256: liveUpload.file!.sha256,
+          startLine: 1,
+          endLine: 1,
+          offset: 10,
+          maxChars: 12,
+        },
+        privToolCtx,
+      );
+      expect(paginatedLive.offset).toBe(10);
+      expect(paginatedLive.text).toBe("ABCDEFGHIJKL");
+
+      // Delete live file -> verify static quote fallback also applies offset & maxChars
+      await service.handlers.library_delete({ fileId: liveUpload.file!.fileId }, adminCtx);
+      const paginatedMissing = await service.handlers.evidence_read(
+        {
+          id: pageLive.id,
+          path: liveUpload.file!.path,
+          sha256: liveUpload.file!.sha256,
+          startLine: 1,
+          endLine: 1,
+          offset: 7,
+          maxChars: 10,
+        },
+        privToolCtx,
+      );
+      expect(paginatedMissing.verification.anchorState).toBe("missing");
+      expect(paginatedMissing.offset).toBe(7);
+      expect(paginatedMissing.text).toBe("QUOTE_0123");
+
+      // 3. AccessDeniedError (store-restricted Library file) must propagate instead of leaking ev.quote
+      const pageRestricted = await service.handlers.save_page(
+        {
+          requestId: "req-ev-page-restricted",
+          type: "concept",
+          title: "Restricted Library Citation",
+          body: "Ref restricted file.",
+          evidence: [
+            {
+              sourceKind: "library",
+              fileId: restrictedUpload.file!.fileId,
+              path: restrictedUpload.file!.path,
+              sha256: restrictedUpload.file!.sha256,
+              startLine: 1,
+              endLine: 1,
+              quote: "MUST_NOT_LEAK_STATIC_QUOTE",
+            },
+          ],
+        },
+        privToolCtx,
+      );
+      await expect(
+        service.handlers.evidence_read(
+          {
+            id: pageRestricted.id,
+            path: restrictedUpload.file!.path,
+            sha256: restrictedUpload.file!.sha256,
+          },
+          privToolCtx,
+        ),
+      ).rejects.toThrow(AccessDeniedError);
+
+      // 4. AUTHORITY_REVOKED during readFileWindow must propagate instead of leaking ev.quote
+      const secondUpload = await service.handlers.library_upload(
+        {
+          requestId: "req-ev-cutover-1",
+          filename: "ev-cutover.txt",
+          offset: 0,
+          data: Buffer.from("LIVE_BEFORE_CUTOVER", "utf8").toString("base64"),
+          final: true,
+        },
+        adminCtx,
+      );
+      const pageCutover = await service.handlers.save_page(
+        {
+          requestId: "req-ev-page-cutover",
+          type: "concept",
+          title: "Cutover Revocation Citation",
+          body: "Ref cutover file.",
+          evidence: [
+            {
+              sourceKind: "library",
+              fileId: secondUpload.file!.fileId,
+              path: secondUpload.file!.path,
+              sha256: secondUpload.file!.sha256,
+              startLine: 1,
+              endLine: 1,
+              quote: "MUST_NOT_LEAK_AFTER_REVOKE",
+            },
+          ],
+        },
+        privToolCtx,
+      );
+      vi.spyOn(service.libraryClient, "readFileWindow").mockImplementationOnce(async (_in, assertCurrent) => {
+        await service.stores.cutover({
+          stores: { "team-next": { label: "Team Next", agents: ["main"] } },
+          reason: "mid-evidence-read-cutover",
+        });
+        assertCurrent?.();
+        throw new Error("Expected assertCurrent to reject with AUTHORITY_REVOKED");
+      });
+      await expect(
+        service.handlers.evidence_read(
+          {
+            id: pageCutover.id,
+            path: secondUpload.file!.path,
+            sha256: secondUpload.file!.sha256,
+          },
+          privToolCtx,
+        ),
+      ).rejects.toThrow(AUTHORITY_REVOKED);
+    } finally {
       await service.dispose();
       rmSync(dir, { recursive: true, force: true });
     }

@@ -17,6 +17,7 @@ import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
 import { createScorer } from "./retrieval/scorer.js";
 import { StorageClient } from "./storage/client.js";
+import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import { Stores } from "./stores/stores.js";
 import { projectLeanToolResult } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
@@ -81,6 +82,31 @@ function extractSessionAgentId(sessionKey, fallback) {
         }
     }
     return fallback;
+}
+function sliceEvidenceText(rawText, offsetInput, maxCharsInput) {
+    const offset = Math.max(0, Math.floor(offsetInput ?? 0));
+    const maxChars = Math.max(1, Math.floor(maxCharsInput ?? 3000));
+    const sliced = offset > 0 ? rawText.slice(offset) : rawText;
+    return {
+        offset,
+        maxChars,
+        text: sliced.length > maxChars ? truncateUtf16Safe(sliced, maxChars) : sliced,
+    };
+}
+function rethrowIfAuthorizationError(err) {
+    if (err instanceof AccessDeniedError) {
+        throw err;
+    }
+    if (err instanceof Error && err.name === "AccessDeniedError") {
+        throw new AccessDeniedError(err.message);
+    }
+    if (err instanceof AuthorityRevokedError ||
+        (err instanceof Error &&
+            (err.name === "AuthorityRevokedError" ||
+                err.code === AUTHORITY_REVOKED ||
+                err.message.includes(AUTHORITY_REVOKED)))) {
+        throw err;
+    }
 }
 function toAnchorWarningBadges(recordId, anchors) {
     const badges = [];
@@ -234,6 +260,9 @@ export function createMemorySagService(api, events) {
     });
     const resolveContextAccess = async (context, opts = {}) => {
         if (context.source === "tool") {
+            if (opts.requireAdmin) {
+                throw new AccessDeniedError("Administrative operations cannot be invoked from a tool context.");
+            }
             const rawAudience = context.tool?.memoryAudience;
             const effectiveSessionKey = rawAudience?.sessionKey ?? context.tool?.sessionKey;
             if (rawAudience?.kind === "conversation" && effectiveSessionKey) {
@@ -242,6 +271,7 @@ export function createMemorySagService(api, events) {
             const agentId = normalizeAgentId(context.tool?.agentId ?? "");
             return resolveFeaturePrincipal(context, {
                 write: opts.write ?? false,
+                requireAdmin: opts.requireAdmin ?? false,
                 writesEnabled: currentConfig.writesEnabled,
                 operatorRead: currentConfig.operatorRead,
                 grantLookup: (key) => stores.getCachedGrant(key),
@@ -265,6 +295,7 @@ export function createMemorySagService(api, events) {
         return resolveFeaturePrincipal(context, {
             agentId: fallbackAgent,
             write: opts.write ?? false,
+            requireAdmin: opts.requireAdmin ?? false,
             writesEnabled: currentConfig.writesEnabled,
             operatorRead: currentConfig.operatorRead,
             storeKey: stores.resolveStore(fallbackAgent),
@@ -726,7 +757,7 @@ export function createMemorySagService(api, events) {
         },
         async evidence_read(input, context) {
             const access = await resolveContextAccess(context, { write: false });
-            const res = await runOnStore(access, async (client, pinned) => {
+            const prep = await runOnStore(access, async (client, pinned) => {
                 const recRes = await client.record(pinned, { id: input.id });
                 const ev = recRes.record?.metadata.evidence?.find((e) => e.path === input.path && e.sha256 === input.sha256);
                 const evSourceKind = ev?.sourceKind ?? ev?.source_kind ?? "vault";
@@ -736,70 +767,90 @@ export function createMemorySagService(api, events) {
                     const anchor = anchors.find((a) => a.sourceKind === "library" && a.path === input.path && a.sha256 === input.sha256);
                     const fileId = ev.fileId ?? ev.file_id ?? anchor?.sourceId ?? "";
                     if (fileId) {
-                        try {
-                            const win = await libraryClient.readFileWindow({
-                                fileId,
-                                startLine: input.startLine ?? ev.startLine ?? ev.start_line ?? 1,
-                                endLine: input.endLine ?? ev.endLine ?? ev.end_line,
-                                maxChars: input.maxChars,
-                                storeKey: pinned.storeKey,
-                                agentId: pinned.agentId,
-                                canReadLibrary: true,
-                            }, pinned.assertCurrent);
-                            const hashMatches = win.sha256 === ev.sha256;
-                            const offset = Math.max(0, input.offset ?? 0);
-                            const maxChars = input.maxChars ?? 3000;
-                            const sliced = offset > 0 ? win.text.slice(offset) : win.text;
-                            const boundedText = sliced.length > maxChars ? truncateUtf16Safe(sliced, maxChars) : sliced;
-                            return {
-                                record: {
-                                    id: recRes.record.id,
-                                    revision: recRes.record.revision,
-                                    hash: recRes.record.hash,
-                                },
-                                source: { filename: win.filename, sha256: win.sha256, sourceKind: "library" },
-                                range: { startLine: win.startLine, endLine: win.endLine },
-                                text: boundedText,
-                                offset,
-                                verification: {
-                                    hashMatches,
-                                    rangeValid: true,
-                                    anchorState: anchor?.state ?? (hashMatches ? "intact" : "changed"),
-                                    ...(!hashMatches ? { warning: "外部证据文件已变更，建议核对锚点。" } : {}),
-                                },
-                            };
-                        }
-                        catch {
-                            return {
-                                record: {
-                                    id: recRes.record.id,
-                                    revision: recRes.record.revision,
-                                    hash: recRes.record.hash,
-                                },
-                                source: {
-                                    filename: ev.filename ?? path.basename(ev.path),
-                                    sha256: ev.sha256,
-                                    sourceKind: "library",
-                                },
-                                range: {
-                                    startLine: input.startLine ?? ev.startLine ?? ev.start_line ?? 1,
-                                    endLine: input.endLine ?? ev.endLine ?? ev.end_line ?? 1,
-                                },
-                                text: ev.quote ?? "",
-                                offset: input.offset ?? 0,
-                                verification: {
-                                    hashMatches: false,
-                                    rangeValid: false,
-                                    anchorState: anchor?.state ?? "missing",
-                                    warning: "外部证据文件已缺失或不可达，保留写入时静态摘录。",
-                                },
-                            };
-                        }
+                        return {
+                            kind: "library",
+                            pinned,
+                            record: recRes.record,
+                            ev,
+                            anchor,
+                            fileId,
+                        };
                     }
+                    const staticRes = await client.evidenceRead(pinned, input);
+                    return { kind: "static-library", staticRes };
                 }
-                return client.evidenceRead(pinned, input);
+                const vaultRes = await client.evidenceRead(pinned, input);
+                return { kind: "vault", vaultRes };
             });
-            return res;
+            if (prep.kind === "vault") {
+                return prep.vaultRes;
+            }
+            if (prep.kind === "static-library") {
+                const slicedStatic = sliceEvidenceText(prep.staticRes.text, input.offset, input.maxChars);
+                return { ...prep.staticRes, text: slicedStatic.text, offset: slicedStatic.offset };
+            }
+            prep.pinned.assertCurrent();
+            const offset = Math.max(0, Math.floor(input.offset ?? 0));
+            const maxChars = Math.max(1, Math.floor(input.maxChars ?? 3000));
+            try {
+                const win = await libraryClient.readFileWindow({
+                    fileId: prep.fileId,
+                    startLine: input.startLine ?? prep.ev.startLine ?? prep.ev.start_line ?? 1,
+                    endLine: input.endLine ?? prep.ev.endLine ?? prep.ev.end_line,
+                    maxChars: Math.min(10_000_000, offset + maxChars),
+                    storeKey: prep.pinned.storeKey,
+                    agentId: prep.pinned.agentId,
+                    canReadLibrary: true,
+                }, prep.pinned.assertCurrent);
+                prep.pinned.assertCurrent();
+                const hashMatches = win.sha256 === prep.ev.sha256;
+                const sliced = sliceEvidenceText(win.text, offset, maxChars);
+                return {
+                    record: {
+                        id: prep.record.id,
+                        revision: prep.record.revision,
+                        hash: prep.record.hash,
+                    },
+                    source: { filename: win.filename, sha256: win.sha256, sourceKind: "library" },
+                    range: { startLine: win.startLine, endLine: win.endLine },
+                    text: sliced.text,
+                    offset: sliced.offset,
+                    verification: {
+                        hashMatches,
+                        rangeValid: true,
+                        anchorState: prep.anchor?.state ?? (hashMatches ? "intact" : "changed"),
+                        ...(!hashMatches ? { warning: "外部证据文件已变更，建议核对锚点。" } : {}),
+                    },
+                };
+            }
+            catch (err) {
+                rethrowIfAuthorizationError(err);
+                const sliced = sliceEvidenceText(prep.ev.quote ?? "", offset, maxChars);
+                return {
+                    record: {
+                        id: prep.record.id,
+                        revision: prep.record.revision,
+                        hash: prep.record.hash,
+                    },
+                    source: {
+                        filename: prep.ev.filename ?? path.basename(prep.ev.path),
+                        sha256: prep.ev.sha256,
+                        sourceKind: "library",
+                    },
+                    range: {
+                        startLine: input.startLine ?? prep.ev.startLine ?? prep.ev.start_line ?? 1,
+                        endLine: input.endLine ?? prep.ev.endLine ?? prep.ev.end_line ?? 1,
+                    },
+                    text: sliced.text,
+                    offset: sliced.offset,
+                    verification: {
+                        hashMatches: false,
+                        rangeValid: false,
+                        anchorState: prep.anchor?.state === "unverified" ? "unverified" : "missing",
+                        warning: "外部证据文件已缺失或不可达，保留写入时静态摘录。",
+                    },
+                };
+            }
         },
         async correct(input, context) {
             const access = await resolveContextAccess(context, { write: true });

@@ -192,11 +192,14 @@ export function createMemorySagProviderRuntime(
             const startLine = Math.max(1, Math.floor(req.startLine ?? 1));
 
             const libClient = stores.libraryClient as LibraryClient | undefined;
-            if (refId.startsWith("lib:") || refId.startsWith("lib-")) {
+            if (refId.startsWith("lib:") || refId.startsWith("lib-") || refId.startsWith("mnt-")) {
               if (!access.canReadLibrary || !libClient || typeof libClient.readFileWindow !== "function") {
                 throw new AccessDeniedError("Library read denied or LibraryClient unavailable.");
               }
               const fileId = refId.startsWith("lib:") ? refId.slice(4) : refId;
+              if (!fileId) {
+                throw new Error(`Library file not found: "${refId}"`);
+              }
               const win = await libClient.readFileWindow(
                 {
                   fileId,
