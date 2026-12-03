@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
+import { canonicalJson, parseMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
 /** Map the agent-facing claim shape to the existing single-item `remember` payload. */
 export function toRememberInput(input) {
     const claim = input.claim;
@@ -56,8 +56,14 @@ export function mergeEvidence(existing, additions) {
 }
 /** Add/remove aliases case-insensitively, preserving the original spelling of survivors. */
 export function applyAliasChanges(existing, changes) {
-    const removed = new Set((changes.remove ?? []).map(normalize));
-    const aliases = existing.filter((alias) => !removed.has(normalize(alias)));
+    const addKeys = new Set((changes.add ?? []).map(normalize).filter(Boolean));
+    const removeKeys = new Set((changes.remove ?? []).map(normalize).filter(Boolean));
+    for (const key of addKeys) {
+        if (removeKeys.has(key)) {
+            throw new Error(`Alias "${key}" cannot be added and removed in the same request.`);
+        }
+    }
+    const aliases = existing.filter((alias) => !removeKeys.has(normalize(alias)));
     const present = new Set(aliases.map(normalize));
     for (const alias of changes.add ?? []) {
         const key = normalize(alias);
@@ -112,10 +118,57 @@ export function buildAnnotationRevision(previous, changes, now = new Date().toIS
     const raw = updateFrontmatterYaml(previous.raw, updates, removals, previous.body);
     return { record: parseMarkdownRecord(raw, previous.path), raw };
 }
+const canonicalValue = (value) => value === undefined ? "undefined" : canonicalJson(value);
+/** True when the requested annotation change would alter at least one stored field. */
+export function hasEffectiveAnnotationChanges(previous, changes) {
+    if (changes.annotations) {
+        for (const [key, value] of Object.entries(changes.annotations)) {
+            if (value !== undefined &&
+                canonicalValue(previous.metadata[key]) !== canonicalValue(value)) {
+                return true;
+            }
+        }
+    }
+    if (changes.entities !== undefined &&
+        canonicalValue(previous.metadata.entities ?? []) !== canonicalValue(changes.entities)) {
+        return true;
+    }
+    if (changes.addEvidence?.length &&
+        mergeEvidence(previous.metadata.evidence ?? [], changes.addEvidence).length >
+            (previous.metadata.evidence ?? []).length) {
+        return true;
+    }
+    if (changes.aliases) {
+        const aliases = applyAliasChanges(previous.metadata.aliases ?? [], changes.aliases);
+        if (canonicalValue(aliases) !== canonicalValue(previous.metadata.aliases ?? [])) {
+            return true;
+        }
+    }
+    return false;
+}
 function pageNameKey(page) {
     return [page.id, page.title, ...(page.metadata.aliases ?? [])]
         .map((name) => normalize(name))
         .filter((name) => name.length > 0);
+}
+/**
+ * Capitalized role and business terms that are not names, so a bare mention of
+ * "AI" or "HR" never links a claim to a same-named page.
+ */
+const ROLE_AND_TERM_TOKENS = new Set([
+    "ceo", "cfo", "cto", "coo", "cmo", "cpo", "cro", "vp", "svp", "evp", "gm", "pm",
+    "hr", "qa", "ops", "api", "sdk", "ai", "ml", "mvp", "kpi", "okr", "okrs", "arr",
+    "mrr", "ipo", "loi", "nda", "saas", "b2b", "b2c", "pr", "ui", "ux", "q1", "q2",
+    "q3", "q4", "h1", "h2", "fy", "eod", "eow", "asap", "faq", "tbd", "n/a",
+]);
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+/** Names that are safe to look for: at least two characters and not a bare role term. */
+function isMentionName(name) {
+    return name.length >= 2 && (/\s/u.test(name) || !ROLE_AND_TERM_TOKENS.has(name));
+}
+/** Token-boundary match so "AI" never matches "email" and "Al" never matches "also". */
+function mentionsName(text, name) {
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(name)}(?![\\p{L}\\p{N}_])`, "u").test(text);
 }
 function matchHint(activePages, hint) {
     const needle = normalize(hint);
@@ -134,8 +187,8 @@ function matchedEntityMentions(entityPages, body) {
     for (const page of entityPages) {
         const names = [page.title, ...(page.metadata.aliases ?? [])]
             .map((name) => normalize(name))
-            .filter((name) => name.length >= 2);
-        if (names.some((name) => text.includes(name))) {
+            .filter(isMentionName);
+        if (names.some((name) => mentionsName(text, name))) {
             matches.set(page.id, page);
         }
     }
@@ -154,15 +207,14 @@ export function planRelink(record, activePages, entityPages) {
             return { record, outcome: "linked", tier: "page", subject: source };
         }
     }
+    let hintAmbiguous = false;
     const hint = record.metadata.subject_hint;
     if (hint) {
         const matched = matchHint(activePages, hint);
         if (matched.page) {
             return { record, outcome: "linked", tier: "hint", subject: matched.page };
         }
-        if (matched.ambiguous) {
-            return { record, outcome: "ambiguous", reason: "ambiguous_hint" };
-        }
+        hintAmbiguous = matched.ambiguous;
     }
     const mentions = matchedEntityMentions(entityPages, record.body);
     if (mentions.length === 1) {
@@ -170,6 +222,9 @@ export function planRelink(record, activePages, entityPages) {
     }
     if (mentions.length > 1) {
         return { record, outcome: "ambiguous", reason: "ambiguous_mention" };
+    }
+    if (hintAmbiguous) {
+        return { record, outcome: "ambiguous", reason: "ambiguous_hint" };
     }
     return { record, outcome: "no_subject", reason: "no_page" };
 }

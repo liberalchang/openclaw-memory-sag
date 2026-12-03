@@ -7,8 +7,9 @@ import { Check } from "typebox/value";
 import { AccessDeniedError } from "../src/access.js";
 import { contract } from "../src/contract.js";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
+import { createMemorySagService } from "../src/service.js";
 import { bundledOntologyView } from "../src/ontology/view.js";
-import { toRememberInput } from "../src/vault/structured-ops.js";
+import { relinkRequestId, toRememberInput } from "../src/vault/structured-ops.js";
 import { VaultStorage, type VaultStorageAccess } from "../src/vault/storage.js";
 
 const rid = () => randomUUID();
@@ -21,10 +22,14 @@ const LIB = (name: string) => ({
   endLine: 2,
 });
 
-function setup() {
+function setup(hook?: (stage: string) => void) {
   const dir = mkdtempSync(path.join(tmpdir(), "sag-structured-"));
   const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
-  const vault = new VaultStorage({ vaultRoot: path.join(dir, "vault"), db });
+  const vault = new VaultStorage({
+    vaultRoot: path.join(dir, "vault"),
+    db,
+    ...(hook ? { hook } : {}),
+  });
   const access: VaultStorageAccess = {
     agentId: "main",
     storeKey: "default",
@@ -61,6 +66,50 @@ async function fenceOf(vault: VaultStorage, access: VaultStorageAccess, id: stri
     throw new Error(`record ${id} missing`);
   }
   return { revision: res.record.revision, hash: res.record.hash, record: res.record };
+}
+
+function serviceHarness() {
+  const dir = mkdtempSync(path.join(tmpdir(), "sag-structured-svc-"));
+  const stateDir = path.join(dir, "state");
+  const mockApi = {
+    id: "memory-sag",
+    pluginConfig: { operatorRead: true, writesEnabled: true },
+    runtime: { stateDir },
+    lifecycle: { onDispose: () => {} },
+    registerTool: () => {},
+    registerMemoryCapability: () => {},
+    registerLearnContribution: () => {},
+    registerService: () => {},
+    on: () => {},
+  };
+  const service = createMemorySagService(mockApi as never);
+  const privCtx = {
+    source: "tool" as const,
+    toolCallId: "tc-priv",
+    tool: {
+      agentId: "main",
+      sessionKey: "priv:main",
+      workspaceDir: dir,
+      sandboxed: false,
+      memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+    },
+  };
+  const convCtx = {
+    source: "tool" as const,
+    toolCallId: "tc-conv",
+    tool: {
+      agentId: "main",
+      sessionKey: "tg:group:99",
+      workspaceDir: dir,
+      sandboxed: false,
+      memoryAudience: {
+        kind: "conversation",
+        sessionId: "conv-99",
+        sessionKey: "tg:group:99",
+      },
+    },
+  };
+  return { dir, service, privCtx, convCtx };
 }
 
 describe("sag_create_claim", () => {
@@ -180,6 +229,32 @@ describe("sag_create_relationship", () => {
       });
       expect(replay.id).toBe(out.id);
       expect((await vault.records(access, { kind: "relationship" })).total).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a stale ontology fingerprint before acceptance", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const alice = await savePage(vault, access, { type: "person", title: "Alice", body: "p" });
+      const project = await savePage(vault, access, { type: "project", title: "AGV", body: "p" });
+      await expect(
+        vault.createRelationship(access, {
+          requestId: rid(),
+          expectedOntologyFingerprint: "b".repeat(64),
+          relationship: {
+            type: "Alice leads AGV",
+            label: "leads",
+            from: alice.id!,
+            to: project.id!,
+            attribution: "Org chart",
+            evidence: [LIB("edge-stale")],
+          },
+        }),
+      ).rejects.toThrow(/ontology/i);
+      expect((await vault.records(access, { kind: "relationship" })).total).toBe(0);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -424,6 +499,147 @@ describe("sag_annotate", () => {
     }
   });
 
+  it("rejects dangling or wrong-kind annotation references and overlapping alias edits", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const alice = await savePage(vault, access, {
+        type: "person",
+        title: "Alice",
+        body: "a",
+        aliases: ["Al"],
+      });
+      const claimId = (
+        await rememberClaim(vault, access, [{ kind: "fact", text: "Alice note" }])
+      ).recordIds[0]!;
+      const claimFence = await fenceOf(vault, access, claimId);
+      const pageFence = await fenceOf(vault, access, alice.id!);
+
+      await expect(
+        vault.annotate(access, {
+          requestId: rid(),
+          id: claimId,
+          expectedRevision: claimFence.revision,
+          expectedHash: claimFence.hash,
+          reason: "wrong kind",
+          annotations: {
+            continuity: [
+              {
+                id: alice.id!,
+                relation: "updates",
+                basis: "page is not a claim",
+                evidence: [LIB("continuity")],
+              },
+            ],
+          },
+        }),
+      ).rejects.toThrow(/Invalid continuity annotation reference/i);
+
+      await expect(
+        vault.annotate(access, {
+          requestId: rid(),
+          id: alice.id!,
+          expectedRevision: pageFence.revision,
+          expectedHash: pageFence.hash,
+          reason: "self candidate",
+          annotations: {
+            identity: {
+              status: "partial",
+              context: "self",
+              candidates: [
+                { id: alice.id!, basis: "self", evidence: [LIB("identity")] },
+              ],
+            },
+          },
+        }),
+      ).rejects.toThrow(/Invalid (page|identity candidate) annotation reference/i);
+
+      await expect(
+        vault.annotate(access, {
+          requestId: rid(),
+          id: alice.id!,
+          expectedRevision: pageFence.revision,
+          expectedHash: pageFence.hash,
+          reason: "resolved candidate",
+          annotations: {
+            identity: {
+              status: "resolved",
+              context: "resolved",
+              candidates: [
+                { id: alice.id!, basis: "self", evidence: [LIB("identity")] },
+              ],
+            },
+          },
+        }),
+      ).rejects.toThrow(/Resolved identity/i);
+
+      await expect(
+        vault.annotate(access, {
+          requestId: rid(),
+          id: alice.id!,
+          expectedRevision: pageFence.revision,
+          expectedHash: pageFence.hash,
+          reason: "kind mismatch",
+          entities: [],
+        }),
+      ).rejects.toThrow(/entities may only annotate a claim/i);
+
+      await expect(
+        vault.annotate(access, {
+          requestId: rid(),
+          id: claimId,
+          expectedRevision: claimFence.revision,
+          expectedHash: claimFence.hash,
+          reason: "kind mismatch",
+          aliases: { add: ["alias"] },
+        }),
+      ).rejects.toThrow(/aliases may only annotate a page/i);
+
+      await expect(
+        vault.annotate(access, {
+          requestId: rid(),
+          id: alice.id!,
+          expectedRevision: pageFence.revision,
+          expectedHash: pageFence.hash,
+          reason: "overlap",
+          aliases: { add: ["AL"], remove: ["al"] },
+        }),
+      ).rejects.toThrow(/added and removed/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not bump the revision for a no-op annotation", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const page = await savePage(vault, access, {
+        type: "person",
+        title: "Alice",
+        body: "b",
+        aliases: ["Al"],
+      });
+      const fence = await fenceOf(vault, access, page.id!);
+      const out = await vault.annotate(access, {
+        requestId: rid(),
+        id: page.id!,
+        expectedRevision: fence.revision,
+        expectedHash: fence.hash,
+        reason: "noop",
+        aliases: { add: ["al"] },
+      });
+      expect(out.ok).toBe(true);
+      expect(out.receipt.state).toBe("published");
+      expect(out.receipt.revision).toBe(fence.revision);
+      const after = (await vault.record(access, { id: page.id! })).record!;
+      expect(after.revision).toBe(fence.revision);
+      expect(after.hash).toBe(fence.hash);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("requires write access", async () => {
     const { dir, db, vault, access } = setup();
     try {
@@ -634,6 +850,79 @@ describe("sag_relink", () => {
     }
   });
 
+  it("uses token boundaries and skips role terms so short names never link substrings", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      await savePage(vault, access, { type: "person", title: "AI", body: "p" });
+      await savePage(vault, access, { type: "person", title: "HR", body: "p" });
+      await savePage(vault, access, {
+        type: "person",
+        title: "Alice",
+        body: "p",
+        aliases: ["Al"],
+      });
+      await rememberClaim(vault, access, [
+        { kind: "fact", text: "email thread also", infer_subject: false },
+      ]);
+      await rememberClaim(vault, access, [
+        { kind: "fact", text: "AI strategy", infer_subject: false },
+      ]);
+      const out = await vault.relink(access, { dryRun: true, limit: 100 });
+      expect(out.scanned).toBe(2);
+      expect(out.linked).toBe(0);
+      expect(out.noSubject).toBe(2);
+      expect(out.examples.every((e) => e.outcome !== "linked")).toBe(true);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts a failed publication, omits it from linked examples, and links it on retry", async () => {
+    let armed = false;
+    let failures = 0;
+    const { dir, db, vault, access } = setup((stage) => {
+      if (armed && stage === "before-accept" && failures > 0) {
+        failures -= 1;
+        throw new Error("injected crash");
+      }
+    });
+    try {
+      const seeded = await seedRelink(vault, access);
+      armed = true;
+      failures = 1;
+
+      const first = await vault.relink(access, { dryRun: false, limit: 100 });
+      expect(first.failed).toBe(1);
+      expect(first.linked).toBe(2);
+      expect(first.examples.filter((example) => example.outcome === "linked")).toHaveLength(2);
+
+      const retry = await vault.relink(access, { dryRun: false, limit: 100 });
+      expect(retry.failed).toBe(0);
+      expect(retry.linked).toBe(1);
+      const subjects = await Promise.all(
+        [seeded.pageClaim, seeded.hintClaim, seeded.mentionClaim].map(async (id) => {
+          const record = (await vault.record(access, { id })).record!;
+          return record.metadata.entities?.[0];
+        }),
+      );
+      expect(subjects).toEqual([seeded.meeting.id, seeded.alice.id, seeded.agv.id]);
+
+      // Stable deterministic request IDs make a per-record retry replay, not duplicate.
+      const requestId = relinkRequestId({ id: "claim-x", revision: 1 }, "subject-x");
+      expect(relinkRequestId({ id: "claim-x", revision: 1 }, "subject-x")).toBe(requestId);
+      expect(relinkRequestId({ id: "claim-x", revision: 2 }, "subject-x")).not.toBe(requestId);
+
+      const after = await vault.relink(access, { dryRun: false, limit: 100 });
+      expect(after.linked).toBe(0);
+      expect(after.failed).toBe(0);
+      expect(after.scanned).toBe(2);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("paginates with a stable id cursor", async () => {
     const { dir, db, vault, access } = setup();
     try {
@@ -651,6 +940,75 @@ describe("sag_relink", () => {
       expect(ids.size).toBe(4);
     } finally {
       db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("structured ops service ACL and storeless reads", () => {
+  it("serves bundled ontology and an empty relink without provisioning, then enforces write ACLs", async () => {
+    const { dir, service, privCtx, convCtx } = serviceHarness();
+    try {
+      const catalog = await service.handlers.ontology({ view: "catalog" }, privCtx as never);
+      expect(catalog.view).toBe("catalog");
+      if (catalog.view !== "catalog") throw new Error("expected catalog");
+      expect(catalog.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+      const empty = await service.handlers.relink({ dryRun: true }, privCtx as never);
+      expect(empty).toMatchObject({ dryRun: true, scanned: 0, linked: 0, failed: 0 });
+
+      const readOnly = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.read"] } },
+      };
+      const snapshot = await service.handlers.stores_snapshot({}, readOnly as never);
+      expect(snapshot.stores).toHaveLength(0);
+
+      await expect(
+        service.handlers.create_claim(
+          {
+            requestId: rid(),
+            expectedOntologyFingerprint: catalog.fingerprint,
+            claim: { kind: "fact", text: "denied" },
+          },
+          readOnly as never,
+        ),
+      ).rejects.toThrow(AccessDeniedError);
+      await expect(
+        service.handlers.annotate(
+          {
+            requestId: rid(),
+            id: "record-x",
+            expectedRevision: 1,
+            expectedHash: "a".repeat(64),
+            reason: "denied",
+            annotations: { record_class: "production" },
+          },
+          readOnly as never,
+        ),
+      ).rejects.toThrow(AccessDeniedError);
+
+      const page = await service.handlers.save_page(
+        { requestId: rid(), type: "person", title: "Private", body: "x" },
+        privCtx as never,
+      );
+      const read = await service.handlers.record({ id: page.id }, privCtx as never);
+      if (!read.record) throw new Error("expected saved page");
+      await expect(
+        service.handlers.annotate(
+          {
+            requestId: rid(),
+            id: page.id,
+            expectedRevision: read.record.revision,
+            expectedHash: read.record.hash,
+            reason: "ungranted conversation",
+            annotations: { record_class: "production" },
+          },
+          convCtx as never,
+        ),
+      ).rejects.toThrow(/unavailable|inactive|invalid|denied/i);
+    } finally {
+      await service.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   });

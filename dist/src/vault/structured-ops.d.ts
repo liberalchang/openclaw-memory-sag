@@ -76,6 +76,8 @@ export declare function buildAnnotationRevision(previous: LoadedRecord, changes:
     record: LoadedRecord;
     raw: string;
 };
+/** True when the requested annotation change would alter at least one stored field. */
+export declare function hasEffectiveAnnotationChanges(previous: LoadedRecord, changes: AnnotationChanges): boolean;
 export type RelinkOutcome = "linked" | "ambiguous" | "no_subject";
 export type RelinkTier = "page" | "hint" | "mention";
 export type RelinkPlan = {

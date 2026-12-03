@@ -13,7 +13,7 @@ import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, comp
 import { RECORD_FORMAT, canonicalJson, digest, hashMatches, parseMarkdownRecord, serializeMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
 import { applyRecall, assertLifecycleRequestId, assertRecordFence, planMerge, planSupersede, planUnmerge, verifyRecords as verifyRecordsPure, } from "./lifecycle-ops.js";
 import { collectPartitionOntologySources, expandTypes, resolveOntologySources, } from "./ontology.js";
-import { buildAnnotationRevision, isIdentityAlias, planRelink, relinkRequestId, } from "./structured-ops.js";
+import { buildAnnotationRevision, hasEffectiveAnnotationChanges, isIdentityAlias, planRelink, relinkRequestId, } from "./structured-ops.js";
 import { projectOntologyView, } from "../ontology/view.js";
 import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
@@ -1381,12 +1381,14 @@ export class VaultStorage {
             input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
             throw new Error("Ontology changed; inspect effective ontology before creating a relationship.");
         }
-        const from = scan.records.find((r) => r.id === rel.from);
-        const to = scan.records.find((r) => r.id === rel.to);
-        if (!from || from.kind !== "page" || from.lifecycle !== "active" || !from.valid) {
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligibleEndpoints = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        const from = eligibleEndpoints.find((r) => r.id === rel.from && r.kind === "page");
+        const to = eligibleEndpoints.find((r) => r.id === rel.to && r.kind === "page");
+        if (!from) {
             throw new Error(`Relationship from endpoint "${rel.from}" is not an active page in scope.`);
         }
-        if (!to || to.kind !== "page" || to.lifecycle !== "active" || !to.valid) {
+        if (!to) {
             throw new Error(`Relationship to endpoint "${rel.to}" is not an active page in scope.`);
         }
         if (from.id === to.id) {
@@ -1480,8 +1482,20 @@ export class VaultStorage {
         if (!target || target.lifecycle !== "active" || !target.valid) {
             throw new Error(`Annotation target "${input.id}" is unavailable, inactive, or invalid.`);
         }
-        const activePages = scan.records.filter((r) => r.kind === "page" && r.lifecycle === "active" && r.valid);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligibleRecords = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        const activePages = eligibleRecords.filter((r) => r.kind === "page");
         const annotations = input.annotations ?? {};
+        const byId = new Map();
+        for (const record of scan.records) {
+            byId.set(record.id, [...(byId.get(record.id) ?? []), record]);
+        }
+        const reference = (id, kind, label) => {
+            const found = byId.get(id) ?? [];
+            if (id === target.id || found.length !== 1 || found[0].kind !== kind) {
+                throw new Error(`Invalid ${label} annotation reference: ${id}`);
+            }
+        };
         if (input.entities !== undefined) {
             if (target.kind !== "claim") {
                 throw new Error("entities may only annotate a claim.");
@@ -1495,8 +1509,16 @@ export class VaultStorage {
         if (input.aliases !== undefined && target.kind !== "page") {
             throw new Error("aliases may only annotate a page.");
         }
-        if (annotations.source_page && !activePages.some((page) => page.id === annotations.source_page)) {
-            throw new Error(`source_page "${annotations.source_page}" is not an active page in scope.`);
+        if (input.aliases?.add?.length && input.aliases?.remove?.length) {
+            const removeKeys = new Set(input.aliases.remove.map(normalizeQueryText));
+            for (const alias of input.aliases.add) {
+                if (removeKeys.has(normalizeQueryText(alias))) {
+                    throw new Error(`Alias "${alias}" cannot be added and removed in the same request.`);
+                }
+            }
+        }
+        if (annotations.source_page) {
+            reference(annotations.source_page, "page", "source_page");
         }
         if (annotations.source_event &&
             (target.kind !== "claim" ||
@@ -1504,11 +1526,24 @@ export class VaultStorage {
                 !(annotations.source_page ?? target.metadata.source_page))) {
             throw new Error("source_event requires an event claim and its source page.");
         }
-        if (annotations.identity && target.kind !== "page") {
-            throw new Error("Identity annotations require a page.");
+        if (annotations.identity) {
+            if (target.kind !== "page") {
+                throw new Error("Identity annotations require a page.");
+            }
+            if (annotations.identity.status === "resolved" && annotations.identity.candidates?.length) {
+                throw new Error("Resolved identity cannot have unresolved candidates.");
+            }
+            for (const candidate of annotations.identity.candidates ?? []) {
+                reference(candidate.id, "page", "identity candidate");
+            }
         }
-        if (annotations.continuity?.length && target.kind !== "claim") {
-            throw new Error("Assertion continuity requires a claim.");
+        if (annotations.continuity?.length) {
+            if (target.kind !== "claim") {
+                throw new Error("Assertion continuity requires a claim.");
+            }
+            for (const link of annotations.continuity) {
+                reference(link.id, "claim", "continuity");
+            }
         }
         if (input.aliases?.add?.length && target.kind === "page") {
             for (const alias of input.aliases.add) {
@@ -1549,6 +1584,25 @@ export class VaultStorage {
                     displacedRaw: target.raw,
                     reason: "Stale expectedRevision/expectedHash on annotation target.",
                 }),
+                id: target.id,
+            };
+        }
+        if (!hasEffectiveAnnotationChanges(target, changes)) {
+            return {
+                ok: true,
+                receipt: {
+                    requestId: input.requestId,
+                    state: "published",
+                    id: target.id,
+                    path: target.path,
+                    revision: target.revision,
+                    hash: target.hash,
+                    at: now,
+                    message: "No annotation changes were applied; revision is unchanged.",
+                    operation: "annotate",
+                    indexed: false,
+                    ontologyFingerprint: scan.ontologyFingerprint,
+                },
                 id: target.id,
             };
         }
@@ -1608,7 +1662,7 @@ export class VaultStorage {
             .filter((definition) => definition.kind === "page" && definition.primitive === "entity")
             .map((definition) => definition.name));
         const entityPages = activePages.filter((page) => entityTypes.has(page.type));
-        const rememberedExcerpt = /^artifacts\/[^/]+\/excerpt\.txt$/;
+        const rememberedExcerpt = /^artifacts\/[a-f0-9-]{36}\/excerpt\.txt$/;
         const candidates = eligible
             .filter((r) => r.kind === "claim" &&
             r.lifecycle === "active" &&
@@ -1625,6 +1679,7 @@ export class VaultStorage {
         const plans = batch.map((record) => planRelink(record, activePages, entityPages));
         let linked = 0;
         let failed = 0;
+        const publishedIds = new Set();
         const scope = partitionKey(access.scope);
         if (dryRun) {
             linked = plans.filter((plan) => plan.outcome === "linked").length;
@@ -1662,6 +1717,7 @@ export class VaultStorage {
                     });
                     if (receipt.state === "published") {
                         linked += 1;
+                        publishedIds.add(plan.record.id);
                     }
                     else {
                         failed += 1;
@@ -1674,12 +1730,17 @@ export class VaultStorage {
         }
         const ambiguous = plans.filter((plan) => plan.outcome === "ambiguous").length;
         const noSubject = plans.filter((plan) => plan.outcome === "no_subject").length;
-        const examples = plans.slice(0, 40).map((plan) => ({
+        const examples = plans
+            .filter((plan) => dryRun || plan.outcome !== "linked" || publishedIds.has(plan.record.id))
+            .slice(0, 40)
+            .map((plan) => ({
             id: plan.record.id,
             title: plan.record.title,
             outcome: plan.outcome,
             ...(plan.tier ? { tier: plan.tier } : {}),
-            ...(plan.subject ? { subject: { id: plan.subject.id, title: plan.subject.title } } : {}),
+            ...(plan.subject
+                ? { subject: { id: plan.subject.id, title: plan.subject.title } }
+                : {}),
             ...(plan.reason ? { reason: plan.reason } : {}),
         }));
         const message = dryRun
@@ -1706,7 +1767,8 @@ export class VaultStorage {
         let sources;
         let records = [];
         if (fs.existsSync(partitionDir)) {
-            const scan = await this.scanner.scan(partitionDir, { expectedScope: access.scope });
+            // Use the standard read fence: identity check plus pending/conflict blocking.
+            const scan = await this.scanPartition(access);
             ontology = scan.ontology;
             sources = scan.sources ?? [];
             issues.push(...scan.issues);
