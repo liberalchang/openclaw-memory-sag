@@ -1607,6 +1607,14 @@ export const contract = defineContract({
         {
           sessionKey: Type.String({ minLength: 1, maxLength: 512, pattern: "^\\S+$" }),
           through: Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 }),
+          listedAt: Type.Optional(
+            Type.Integer({
+              minimum: 0,
+              maximum: Number.MAX_SAFE_INTEGER,
+              description:
+                "Timestamp of the listed activity this window was read from. Omit for cursor-only planning.",
+            }),
+          ),
           lessons: Type.Array(ScribeLessonInputSchema, { maxItems: 24 }),
         },
         { additionalProperties: false },

@@ -25,6 +25,10 @@ export function assertFinishConversationInput(input, agentId) {
     if (!Number.isSafeInteger(input.through) || input.through < 0) {
         throw new Error("Conversation finish requires a non-negative integer through timestamp.");
     }
+    if (input.listedAt !== undefined &&
+        (!Number.isSafeInteger(input.listedAt) || input.listedAt < 0)) {
+        throw new Error("Conversation finish listedAt must be a non-negative integer timestamp.");
+    }
     if (!Array.isArray(input.lessons) || input.lessons.length > FINISH_LESSONS_MAX) {
         throw new Error(`Conversation finish accepts at most ${FINISH_LESSONS_MAX} lessons.`);
     }

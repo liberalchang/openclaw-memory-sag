@@ -373,6 +373,131 @@ describe("conversation scribe storage", () => {
     expect((await vault.records(access, {})).records).toHaveLength(0);
   });
 
+  it("writes nothing when a lesson references an inactive page during planning", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "sess-bad-entity",
+        through: 1_000,
+        lessons: [
+          {
+            kind: "fact",
+            text: "References a missing page",
+            excerpt: "excerpt",
+            entities: ["missing-page"],
+          },
+        ],
+      }),
+    ).rejects.toThrow(/not an active page/i);
+    expect(rowCount(db, "mutations")).toBe(0);
+    expect(rowCount(db, "conversation_checkpoints_v1")).toBe(0);
+    expect((await vault.records(access, {})).records).toHaveLength(0);
+  });
+
+  it("replays an older published window after a newer window advanced the checkpoint", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    const older = {
+      sessionKey: "sess-stale",
+      through: 1_000,
+      lessons: [lesson("Older claim", "Older excerpt")],
+    };
+    const first = await vault.finishConversation(access, older);
+    await vault.finishConversation(access, {
+      sessionKey: "sess-stale",
+      through: 2_000,
+      lessons: [lesson("Newer claim", "Newer excerpt")],
+    });
+    const mutationsBefore = rowCount(db, "mutations");
+
+    const stale = await vault.finishConversation(access, older);
+    expect(stale.alreadyPublished).toBe(true);
+    expect(stale.receipt.requestId).toBe(first.receipt.requestId);
+    expect(rowCount(db, "mutations")).toBe(mutationsBefore);
+    expect(checkpointRow(db, "sess-stale")?.through).toBe(2_000);
+
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "sess-stale",
+        through: 1_000,
+        lessons: [lesson("Tampered older claim", "Tampered excerpt")],
+      }),
+    ).rejects.toThrow(/different payload/i);
+  });
+
+  it("records an optional listedAt and plans exact listing coverage", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    await vault.finishConversation(access, {
+      sessionKey: "sess-listed",
+      through: 5_000,
+      listedAt: 9_000,
+      lessons: [],
+    });
+    expect(checkpointRow(db, "sess-listed")?.listed_at).toBe(9_000);
+
+    const covered = await vault.planConversations(access, {
+      sources: [{ sessionKey: "sess-listed", updatedAt: 9_000 }],
+    });
+    expect(covered.covered).toEqual([
+      {
+        sessionKey: "sess-listed",
+        through: 5_000,
+        updatedAt: 9_000,
+        requestId: conversationWindowRequestId(vault.vaultId, "main", "sess-listed", 5_000),
+      },
+    ]);
+
+    const pending = await vault.planConversations(access, {
+      sources: [{ sessionKey: "sess-listed", updatedAt: 9_500 }],
+    });
+    expect(pending.pending).toEqual(["sess-listed"]);
+    expect(pending.previousCursors).toEqual([{ sessionKey: "sess-listed", through: 5_000 }]);
+  });
+
+  it("isolates checkpoints by vault binding in one database", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-bind-"));
+    const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
+    cleanups.push(() => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const access = privateAccess();
+    const vaultA = new VaultStorage({
+      vaultRoot: path.join(dir, "vault-a"),
+      db,
+      vaultId: "vault-a",
+    });
+    const vaultB = new VaultStorage({
+      vaultRoot: path.join(dir, "vault-b"),
+      db,
+      vaultId: "vault-b",
+    });
+
+    await vaultA.finishConversation(access, { sessionKey: "shared", through: 1_000, lessons: [] });
+    await vaultB.finishConversation(access, { sessionKey: "shared", through: 1_000, lessons: [] });
+
+    const statusA = await vaultA.scribeStatus(access);
+    const statusB = await vaultB.scribeStatus(access);
+    expect(statusA.checkpoints).toHaveLength(1);
+    expect(statusB.checkpoints).toHaveLength(1);
+    expect(statusA.checkpoints[0]!.requestId).not.toBe(statusB.checkpoints[0]!.requestId);
+
+    const bindings = (
+      db
+        .prepare("SELECT binding FROM conversation_checkpoints_v1 ORDER BY binding")
+        .all() as Array<{ binding: string }>
+    ).map((row) => row.binding);
+    expect(bindings).toEqual(["vault-a:private", "vault-b:private"]);
+
+    expect(
+      await vaultA.planConversations(access, {
+        sources: [{ sessionKey: "other-only", updatedAt: 1 }],
+      }),
+    ).toEqual({ pending: ["other-only"], covered: [] });
+  });
+
   it("rejects other-agent session keys and non-private scopes", async () => {
     const { vault, db } = setupInTest();
     const access = privateAccess();
@@ -416,10 +541,15 @@ describe("conversation scribe storage", () => {
 });
 
 describe("conversation scribe service boundary", () => {
-  function makeService(stateDir: string) {
+  function makeService(stateDir: string, pluginConfig: Record<string, unknown> = {}) {
     return createMemorySagService({
       id: "memory-sag",
-      pluginConfig: { operatorRead: true, writesEnabled: true, scoring: { provider: "bm25-only" } },
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+        ...pluginConfig,
+      },
       runtime: { stateDir },
     } as never);
   }
@@ -464,6 +594,13 @@ describe("conversation scribe service boundary", () => {
         privateToolContext(),
       ),
     ).toEqual({ pending: ["agent:main:sess"], covered: [] });
+    // Storeless finish requires an existing Vault and never provisions one.
+    await expect(
+      service.handlers.scribe_finish_conversation(
+        { sessionKey: "agent:main:sess", through: 1, lessons: [] },
+        privateToolContext(),
+      ),
+    ).rejects.toThrow(/not initialized/i);
     // Neither read created a Store.
     const snap = await service.handlers.stores_snapshot({}, privateToolContext() as never);
     expect(snap.stores).toHaveLength(0);
@@ -483,6 +620,64 @@ describe("conversation scribe service boundary", () => {
         conversationToolContext(),
       ),
     ).rejects.toThrow(AccessDeniedError);
+  });
+
+  it("rejects writes-disabled finish at the service layer and provisions no store", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-noswrite-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const service = makeService(dir, { writesEnabled: false });
+    try {
+      await expect(
+        service.handlers.scribe_finish_conversation(
+          { sessionKey: "agent:main:sess", through: 1, lessons: [] },
+          privateToolContext(),
+        ),
+      ).rejects.toThrow(AccessDeniedError);
+      const snap = await service.handlers.stores_snapshot({}, privateToolContext() as never);
+      expect(snap.stores).toHaveLength(0);
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("serializes concurrent non-empty windows and keeps the newest checkpoint", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-svc-race-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const service = makeService(dir);
+    const ctx = privateToolContext();
+    try {
+      await service.handlers.save_page(
+        { requestId: "req-conv-race-seed", type: "note", title: "Race seed", body: "seed" },
+        ctx,
+      );
+      const [older, newer] = await Promise.all([
+        service.handlers.scribe_finish_conversation(
+          {
+            sessionKey: "agent:main:race",
+            through: 1_000,
+            lessons: [lesson("Race older", "Older excerpt")],
+          },
+          ctx,
+        ),
+        service.handlers.scribe_finish_conversation(
+          {
+            sessionKey: "agent:main:race",
+            through: 2_000,
+            lessons: [lesson("Race newer", "Newer excerpt")],
+          },
+          ctx,
+        ),
+      ]);
+      expect(older.ok).toBe(true);
+      expect(newer.ok).toBe(true);
+      const status = await service.handlers.scribe_status({}, ctx);
+      const checkpoint = status.checkpoints.find((c) => c.sessionKey === "agent:main:race");
+      expect(checkpoint?.through).toBe(2_000);
+      const records = await service.handlers.records({ limit: 100 }, ctx);
+      expect(records.total).toBe(3);
+    } finally {
+      await service.dispose();
+    }
   });
 
   it("finishes a window through the service after a Store exists", async () => {

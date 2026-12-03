@@ -1044,7 +1044,8 @@ export class VaultStorage {
            listed_at = excluded.listed_at,
            request_id = excluded.request_id,
            receipt_json = excluded.receipt_json,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at
+         WHERE excluded.through > conversation_checkpoints_v1.through`,
       )
       .run(
         checkpoint.binding,
@@ -2348,6 +2349,26 @@ export class VaultStorage {
           through: input.through,
         };
       }
+      // An older published window still replays from its original mutation receipt
+      // after a newer window has advanced the checkpoint cursor.
+      const stalePrior = this.findMutationRow(scope, requestId);
+      if (stalePrior) {
+        if (stalePrior.intent !== intent) {
+          throw new Error(
+            `Request ID "${requestId}" already belongs to a different payload.`,
+          );
+        }
+        if (stalePrior.state === "published") {
+          const receipt = JSON.parse(stalePrior.receipt) as VaultReceipt;
+          return {
+            ok: receipt.state === "published",
+            receipt,
+            alreadyPublished: true,
+            sessionKey: input.sessionKey,
+            through: input.through,
+          };
+        }
+      }
       if (existing.through >= input.through) {
         throw new Error("The conversation checkpoint already covers a newer source window.");
       }
@@ -2366,6 +2387,7 @@ export class VaultStorage {
         binding,
         sessionKey: input.sessionKey,
         through: input.through,
+        ...(input.listedAt !== undefined ? { listedAt: input.listedAt } : {}),
         message: "Read the conversation window; no new lessons were learned.",
       });
       return {
@@ -2419,6 +2441,7 @@ export class VaultStorage {
           binding,
           sessionKey: input.sessionKey,
           through: input.through,
+          ...(input.listedAt !== undefined ? { listedAt: input.listedAt } : {}),
           requestId,
         },
       },

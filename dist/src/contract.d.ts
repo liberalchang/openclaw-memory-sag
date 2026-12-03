@@ -850,6 +850,7 @@ export declare const contract: {
             input: Type.TObject<{
                 sessionKey: Type.TString;
                 through: Type.TInteger;
+                listedAt: Type.TOptional<Type.TInteger>;
                 lessons: Type.TArray<Type.TObject<{
                     kind: Type.TUnion<[Type.TLiteral<"fact">, Type.TLiteral<"preference">, Type.TLiteral<"decision">, Type.TLiteral<"commitment">, Type.TLiteral<"event">, Type.TLiteral<"belief">]>;
                     text: Type.TString;

@@ -26,6 +26,12 @@ export type FinishLessonInput = {
 export type FinishConversationInput = {
     sessionKey: string;
     through: number;
+    /**
+     * Timestamp of the listed activity this window was read from. When present,
+     * planning treats the window as covered only if a later listing matches it
+     * exactly; omit it for cursor-only (`through >= updatedAt`) planning.
+     */
+    listedAt?: number;
     lessons: FinishLessonInput[];
 };
 /** One persisted conversation checkpoint cursor. */
