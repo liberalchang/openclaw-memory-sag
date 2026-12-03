@@ -9,6 +9,7 @@
 export const EXPLORE_MAX_NEIGHBORS = 5;
 export const EXPLORE_MAX_TERMS = 16;
 export const EXPLORE_POSTING_LIMIT = 101;
+export const EXPLORE_CANDIDATE_LIMIT = 100;
 export const EXPLORE_DEFAULT_MIN_SCORE = 0.05;
 function compareIds(a, b) {
     return a < b ? -1 : a > b ? 1 : 0;
@@ -34,6 +35,7 @@ export function buildExploreGraph(inputs, options = {}) {
     const maxNeighbors = Math.max(1, Math.floor(options.maxNeighbors ?? EXPLORE_MAX_NEIGHBORS));
     const maxTerms = Math.max(1, Math.floor(options.maxTerms ?? EXPLORE_MAX_TERMS));
     const postingLimit = Math.max(1, Math.floor(options.postingLimit ?? EXPLORE_POSTING_LIMIT));
+    const candidateLimit = Math.max(1, Math.floor(options.candidateLimit ?? EXPLORE_CANDIDATE_LIMIT));
     const docCount = inputs.length;
     if (docCount === 0) {
         return { nodes: [], edges: [], neighborsById: new Map() };
@@ -93,45 +95,64 @@ export function buildExploreGraph(inputs, options = {}) {
             postings.length = postingLimit;
         }
     }
-    // Accumulate undirected candidate pairs restricted to co-occurring postings.
+    // Pass 1: accumulate undirected candidate pair scores only.
     const pairScores = new Map();
-    const pairShared = new Map();
-    for (const [term, postings] of inverted) {
-        for (let i = 0; i < postings.length; i += 1) {
-            const left = postings[i];
-            for (let j = i + 1; j < postings.length; j += 1) {
-                const right = postings[j];
-                const product = left.weight * right.weight;
-                if (product <= 0) {
-                    continue;
+    const forEachCoPostingPair = (visit) => {
+        for (const [term, postings] of inverted) {
+            for (let i = 0; i < postings.length; i += 1) {
+                const left = postings[i];
+                for (let j = i + 1; j < postings.length; j += 1) {
+                    const right = postings[j];
+                    const product = left.weight * right.weight;
+                    if (product <= 0) {
+                        continue;
+                    }
+                    const lo = Math.min(left.docIndex, right.docIndex);
+                    const hi = Math.max(left.docIndex, right.docIndex);
+                    visit(`${lo}|${hi}`, term, left, right, product);
                 }
-                const lo = Math.min(left.docIndex, right.docIndex);
-                const hi = Math.max(left.docIndex, right.docIndex);
-                const key = `${lo}|${hi}`;
-                pairScores.set(key, (pairScores.get(key) ?? 0) + product);
-                let shared = pairShared.get(key);
-                if (!shared) {
-                    shared = new Map();
-                    pairShared.set(key, shared);
-                }
-                shared.set(term, product);
             }
         }
-    }
+    };
+    forEachCoPostingPair((key, _term, _left, _right, product) => {
+        pairScores.set(key, (pairScores.get(key) ?? 0) + product);
+    });
     const incident = docs.map(() => []);
     for (const [key, score] of pairScores) {
         const [loRaw, hiRaw] = key.split("|");
         const lo = Number(loRaw);
         const hi = Number(hiRaw);
-        const shared = pairShared.get(key);
-        incident[lo].push({ other: hi, score, shared });
-        incident[hi].push({ other: lo, score, shared });
+        incident[lo].push({ other: hi, score });
+        incident[hi].push({ other: lo, score });
     }
-    // Every node keeps its own Top-5 edges; the undirected union is retained.
-    const retained = new Set();
+    // Cap each node's candidate list at 100 score-sorted neighbours before
+    // materialising shared-term maps (reference implementation's budget).
+    const survivors = new Set();
     incident.forEach((candidates, docIndex) => {
         candidates.sort((a, b) => b.score - a.score ||
             compareIds(docs[a.other].input.id, docs[b.other].input.id));
+        for (const candidate of candidates.slice(0, candidateLimit)) {
+            const lo = Math.min(docIndex, candidate.other);
+            const hi = Math.max(docIndex, candidate.other);
+            survivors.add(`${lo}|${hi}`);
+        }
+    });
+    // Pass 2: build shared-term maps only for surviving candidate pairs.
+    const pairShared = new Map();
+    forEachCoPostingPair((key, term, _left, _right, product) => {
+        if (!survivors.has(key)) {
+            return;
+        }
+        let shared = pairShared.get(key);
+        if (!shared) {
+            shared = new Map();
+            pairShared.set(key, shared);
+        }
+        shared.set(term, product);
+    });
+    // Every node keeps its own Top-5 edges; the undirected union is retained.
+    const retained = new Set();
+    incident.forEach((candidates, docIndex) => {
         for (const candidate of candidates.slice(0, maxNeighbors)) {
             const lo = Math.min(docIndex, candidate.other);
             const hi = Math.max(docIndex, candidate.other);
@@ -153,15 +174,25 @@ export function buildExploreGraph(inputs, options = {}) {
         const sharedEntries = [...(pairShared.get(key) ?? new Map())]
             .filter(([, product]) => product > 0)
             .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        // Design §6.3(6): drop substring-redundant terms before the 16-term cap.
+        const selected = [];
+        for (const entry of sharedEntries) {
+            if (selected.length >= maxTerms) {
+                break;
+            }
+            const candidate = entry[0];
+            if (selected.some(([kept]) => kept.includes(candidate) || candidate.includes(kept))) {
+                continue;
+            }
+            selected.push(entry);
+        }
         let terms;
-        if (sharedEntries.length === 1 && sharedEntries[0][0].length < 4) {
+        if (selected.length === 1 && selected[0][0].length < 4) {
             // A lone token shorter than 4 characters is not explanatory; keep the edge.
             terms = [];
         }
         else {
-            terms = sharedEntries
-                .slice(0, maxTerms)
-                .map(([term, termScore]) => ({ term, score: termScore }));
+            terms = selected.map(([term, termScore]) => ({ term, score: termScore }));
         }
         edges.push({ from, to, score, terms });
     }

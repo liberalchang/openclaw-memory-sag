@@ -50,10 +50,12 @@ export type BuildExploreGraphOptions = {
     maxNeighbors?: number;
     maxTerms?: number;
     postingLimit?: number;
+    candidateLimit?: number;
 };
 export declare const EXPLORE_MAX_NEIGHBORS = 5;
 export declare const EXPLORE_MAX_TERMS = 16;
 export declare const EXPLORE_POSTING_LIMIT = 101;
+export declare const EXPLORE_CANDIDATE_LIMIT = 100;
 export declare const EXPLORE_DEFAULT_MIN_SCORE = 0.05;
 /**
  * Build the Explore graph. Input order is irrelevant: nodes are returned sorted

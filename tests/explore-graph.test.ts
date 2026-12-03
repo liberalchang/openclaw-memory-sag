@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,6 +38,49 @@ function node(
 
 function edgeKey(from: string, to: string): string {
   return from < to ? `${from}|${to}` : `${to}|${from}`;
+}
+
+function makeService(stateDir: string) {
+  return createMemorySagService({
+    id: "memory-sag",
+    pluginConfig: {
+      operatorRead: true,
+      writesEnabled: true,
+      scoring: { provider: "bm25-only" },
+    },
+    runtime: { stateDir },
+  } as never);
+}
+
+function privateToolContext(workspaceDir?: string) {
+  return {
+    source: "tool" as const,
+    toolCallId: "tc-explore-private",
+    tool: {
+      agentId: "main",
+      sessionKey: "priv:main",
+      ...(workspaceDir ? { workspaceDir } : {}),
+      sandboxed: false,
+      memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+    },
+  };
+}
+
+function conversationToolContext(sessionKey = "tg:group:explore") {
+  return {
+    source: "tool" as const,
+    toolCallId: "tc-explore-conversation",
+    tool: {
+      agentId: "main",
+      sessionKey,
+      sandboxed: false,
+      memoryAudience: {
+        kind: "conversation",
+        sessionId: "conv-explore",
+        sessionKey,
+      },
+    },
+  };
 }
 
 describe("Explore pure TF-IDF graph", () => {
@@ -153,6 +196,64 @@ describe("Explore pure TF-IDF graph", () => {
       expect(neighbors[i - 1]!.score).toBeGreaterThanOrEqual(neighbors[i]!.score);
     }
     expect(getExploreNeighbors(graph, "missing")).toEqual([]);
+  });
+
+  it("removes substring-redundant shared terms before the 16-term cap", () => {
+    const graph = buildExploreGraph(
+      [
+        node("a", { navigation: 5, nav: 4, calibration: 3 }),
+        node("b", { navigation: 2, nav: 1, calibration: 3 }),
+      ],
+      { minScore: 0 },
+    );
+    const terms = graph.edges[0]!.terms.map((term) => term.term);
+    expect(terms).toContain("navigation");
+    expect(terms).not.toContain("nav");
+    expect(terms).toContain("calibration");
+  });
+
+  it("caps shared terms at 16 when many non-redundant terms are shared", () => {
+    const weights = Object.fromEntries(
+      Array.from({ length: 20 }, (_, index) => [`tok${String(index + 1).padStart(2, "0")}`, 1]),
+    );
+    const graph = buildExploreGraph([node("a", weights), node("b", weights)], {
+      minScore: 0,
+    });
+    expect(graph.edges[0]!.terms).toHaveLength(16);
+    expect(graph.edges[0]!.terms[0]!.term).toBe("tok01");
+    expect(graph.edges[0]!.terms[15]!.term).toBe("tok16");
+  });
+
+  it("keeps an edge whose score equals minScore and drops it just above", () => {
+    const nodes = [node("x", { alpha: 1 }), node("y", { alpha: 1, beta: 4 })];
+    const baseline = buildExploreGraph(nodes, { minScore: 0 });
+    const score = baseline.edges[0]!.score;
+    expect(score).toBeGreaterThan(0);
+    expect(buildExploreGraph(nodes, { minScore: score }).edges).toHaveLength(1);
+    expect(buildExploreGraph(nodes, { minScore: score + 1e-12 }).edges).toHaveLength(0);
+  });
+
+  it("handles a large corpus with truncated common terms and a mid-frequency term", () => {
+    const nodes: ExploreNodeInput[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      const weights: Record<string, number> = { common: 1, [`uniq${i}`]: 1 };
+      if (i < 60) {
+        weights.mid = 1;
+      }
+      nodes.push(node(`n${String(i).padStart(3, "0")}`, weights));
+    }
+
+    const graph = buildExploreGraph(nodes, { minScore: 0 });
+    expect(graph.edges.length).toBeGreaterThan(0);
+    const first = graph.nodes.find((n) => n.id === "n000")!;
+    expect(first.degree).toBeGreaterThan(0);
+    expect(getExploreNeighbors(graph, "n000").length).toBeLessThanOrEqual(5);
+    // "n200" is outside the truncated 101-posting window of `common`.
+    expect(graph.nodes.find((n) => n.id === "n200")!.degree).toBe(0);
+    // Mid-frequency nodes still connect through `mid`.
+    expect(
+      graph.edges.some((edge) => edge.from === "n000" && edge.to < "n060"),
+    ).toBe(true);
   });
 
   it("handles empty, single-node, and fully-disjoint graphs without throwing", () => {
@@ -418,6 +519,261 @@ describe("Explore storage evidence and partition visibility", () => {
       ).rejects.toThrow(/denied|canReadLibrary/i);
     } finally {
       await lib.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
+describe("sag_explore service graph pagination", () => {
+  it("paginates by degree/id and restricts edges to the visible page", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-page-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const service = makeService(stateDir);
+    const ctx = privateToolContext();
+
+    try {
+      const a = await service.handlers.save_page(
+        {
+          requestId: "req-page-001",
+          type: "concept",
+          title: "Graph Alpha",
+          body: "sharedgraph alpha content",
+        },
+        ctx,
+      );
+      const b = await service.handlers.save_page(
+        {
+          requestId: "req-page-002",
+          type: "concept",
+          title: "Graph Beta",
+          body: "sharedgraph beta content",
+        },
+        ctx,
+      );
+      const c = await service.handlers.save_page(
+        {
+          requestId: "req-page-003",
+          type: "concept",
+          title: "Unique Subject",
+          body: "uniquegamma onlyword",
+        },
+        ctx,
+      );
+
+      const page1 = (await service.handlers.explore(
+        { scope: "vault", limit: 2, offset: 0, minScore: 0 },
+        ctx,
+      )) as { nodes: Array<{ id: string }>; edges: Array<{ from: string; to: string }>; total: number; nextOffset: number | null };
+      expect(page1.total).toBe(3);
+      expect(page1.nodes).toHaveLength(2);
+      expect(page1.nextOffset).toBe(2);
+      const pageIds = new Set(page1.nodes.map((node) => node.id));
+      expect(pageIds.has(a.id!)).toBe(true);
+      expect(pageIds.has(b.id!)).toBe(true);
+      expect(page1.edges.length).toBe(1);
+      for (const edge of page1.edges) {
+        expect(pageIds.has(edge.from)).toBe(true);
+        expect(pageIds.has(edge.to)).toBe(true);
+      }
+
+      const page2 = (await service.handlers.explore(
+        { scope: "vault", limit: 2, offset: 2, minScore: 0 },
+        ctx,
+      )) as { nodes: Array<{ id: string }>; edges: unknown[]; nextOffset: number | null };
+      expect(page2.nodes.map((node) => node.id)).toEqual([c.id]);
+      expect(page2.edges).toEqual([]);
+      expect(page2.nextOffset).toBeNull();
+
+      const pageSize1 = (await service.handlers.explore(
+        { scope: "vault", limit: 1, offset: 0, minScore: 0 },
+        ctx,
+      )) as { nodes: unknown[]; nextOffset: number | null };
+      expect(pageSize1.nodes).toHaveLength(1);
+      expect(pageSize1.nextOffset).toBe(1);
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
+describe("sag_explore_evidence service edge validation", () => {
+  it("supports mixed Vault+Library evidence, limits, and explicit pair errors", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-evidence-"));
+    const stateDir = path.join(dir, "state");
+    const workspaceDir = path.join(dir, "workspace");
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(
+      path.join(workspaceDir, "cross.md"),
+      "sharedtopic library otherphrase",
+      "utf8",
+    );
+    const service = makeService(stateDir);
+    const ctx = privateToolContext(workspaceDir);
+
+    try {
+      const vaultPage = await service.handlers.save_page(
+        {
+          requestId: "req-evidence-001",
+          type: "concept",
+          title: "Vault Topic",
+          body: "sharedtopic vault uniquephrase",
+        },
+        ctx,
+      );
+      const libraryFile = await service.handlers.library_attach_file(
+        { filePath: "cross.md" },
+        ctx,
+      );
+      await service.handlers.save_page(
+        {
+          requestId: "req-evidence-002",
+          type: "concept",
+          title: "Filler",
+          body: "fillerbody uniqueterm",
+        },
+        ctx,
+      );
+      const shortA = await service.handlers.save_page(
+        {
+          requestId: "req-evidence-003",
+          type: "concept",
+          title: "Zeta",
+          body: `${"ab ".repeat(10)}oneword`,
+        },
+        ctx,
+      );
+      const shortB = await service.handlers.save_page(
+        {
+          requestId: "req-evidence-004",
+          type: "concept",
+          title: "Omega",
+          body: `${"ab ".repeat(10)}twoword`,
+        },
+        ctx,
+      );
+
+      const graph = (await service.handlers.explore({ scope: "all", minScore: 0 }, ctx)) as {
+        nodes: Array<{ id: string; sourceKind: "vault" | "library" }>;
+      };
+      expect(
+        graph.nodes.some((node) => node.id === vaultPage.id && node.sourceKind === "vault"),
+      ).toBe(true);
+      expect(
+        graph.nodes.some(
+          (node) => node.id === libraryFile.fileId && node.sourceKind === "library",
+        ),
+      ).toBe(true);
+
+      const evidence = await service.handlers.explore_evidence(
+        { fromId: vaultPage.id!, toId: libraryFile.fileId, limit: 1 },
+        ctx,
+      );
+      expect(evidence.term).toBe("sharedtopic");
+      expect(evidence.from).toHaveLength(1);
+      expect(evidence.to).toHaveLength(1);
+      expect(evidence.from[0]!.text).toContain("sharedtopic");
+      expect(evidence.to[0]!.text).toContain("sharedtopic");
+      expect(evidence.from[0]!.path.length).toBeGreaterThan(0);
+
+      await expect(
+        service.handlers.explore_evidence(
+          { fromId: vaultPage.id!, toId: vaultPage.id! },
+          ctx,
+        ),
+      ).rejects.toThrow(/distinct/i);
+      await expect(
+        service.handlers.explore_evidence(
+          { fromId: vaultPage.id!, toId: "missing-node" },
+          ctx,
+        ),
+      ).rejects.toThrow(/not found/i);
+      await expect(
+        service.handlers.explore_evidence(
+          { fromId: vaultPage.id!, toId: libraryFile.fileId, term: "notsharedterm" },
+          ctx,
+        ),
+      ).rejects.toThrow(/not shared/i);
+
+      // A lone short shared term yields a valid edge with no explanatory term.
+      const shortEvidence = await service.handlers.explore_evidence(
+        { fromId: shortA.id!, toId: shortB.id! },
+        ctx,
+      );
+      expect(shortEvidence).toEqual({ term: "", from: [], to: [] });
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("returns conversation Vault snippets while never exposing Library snippets", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-conv-"));
+    const stateDir = path.join(dir, "state");
+    const workspaceDir = path.join(dir, "workspace");
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(path.join(workspaceDir, "conv.md"), "convotopic library otherphrase", "utf8");
+    const service = makeService(stateDir);
+    const privateCtx = privateToolContext(workspaceDir);
+    const convCtx = conversationToolContext();
+
+    try {
+      const libraryFile = await service.handlers.library_attach_file(
+        { filePath: "conv.md" },
+        privateCtx,
+      );
+      const convA = await service.handlers.save_page(
+        {
+          requestId: "req-conv-001",
+          type: "concept",
+          title: "Convo One",
+          body: "convotopic conversation alpha",
+        },
+        convCtx,
+      );
+      const convB = await service.handlers.save_page(
+        {
+          requestId: "req-conv-002",
+          type: "concept",
+          title: "Convo Two",
+          body: "convotopic conversation beta",
+        },
+        convCtx,
+      );
+
+      const convGraph = (await service.handlers.explore(
+        { scope: "vault", minScore: 0 },
+        convCtx,
+      )) as { nodes: Array<{ id: string }> };
+      expect(convGraph.nodes.map((node) => node.id).sort()).toEqual(
+        [convA.id!, convB.id!].sort(),
+      );
+
+      const evidence = await service.handlers.explore_evidence(
+        { fromId: convA.id!, toId: convB.id! },
+        convCtx,
+      );
+      expect(evidence.term.length).toBeGreaterThan(0);
+      expect(evidence.from.length).toBeGreaterThan(0);
+      expect(evidence.to.length).toBeGreaterThan(0);
+      expect(evidence.from[0]!.text).toContain("convotopic");
+      expect(evidence.to[0]!.text).toContain("convotopic");
+      for (const snippet of [...evidence.from, ...evidence.to]) {
+        expect(snippet.path).not.toContain("library");
+      }
+
+      // Conversation scope cannot resolve (or expose snippets from) a Library node.
+      await expect(
+        service.handlers.explore_evidence(
+          { fromId: convA.id!, toId: libraryFile.fileId },
+          convCtx,
+        ),
+      ).rejects.toThrow(/not found/i);
+    } finally {
+      await service.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);

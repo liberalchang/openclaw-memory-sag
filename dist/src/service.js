@@ -6,7 +6,7 @@ import { validateOutboundUrl } from "./client/network-policy.js";
 import { emptyChronicle, emptyLastSeen, lastSeenOutput } from "./chronicle/chronicle.js";
 import { PLUGIN_ID } from "./config/defaults.js";
 import { parsePluginConfig, redactConfigSecrets, } from "./config/schema.js";
-import { evidenceSnippet, resolveEvidenceTerm, sharedExploreTerms } from "./explore/evidence.js";
+import { evidenceSnippet, resolveEvidenceTerm } from "./explore/evidence.js";
 import { buildExploreGraph, getExploreNeighbors, } from "./explore/graph.js";
 import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
@@ -1065,16 +1065,29 @@ export function createMemorySagService(api, events, options) {
                 }
             }
             const byId = new Map(nodes.map((node) => [node.id, node]));
-            const fromNode = byId.get(input.fromId);
-            const toNode = byId.get(input.toId);
-            if (!fromNode || !toNode) {
-                return { term: input.term ?? "", from: [], to: [] };
+            if (input.fromId === input.toId) {
+                throw new Error("Explore evidence requires two distinct nodes; fromId and toId must differ.");
             }
-            const shared = sharedExploreTerms(fromNode.terms, toNode.terms);
-            const term = resolveEvidenceTerm(shared, input.term);
+            if (!byId.has(input.fromId)) {
+                throw new Error(`Explore node not found: "${input.fromId}".`);
+            }
+            if (!byId.has(input.toId)) {
+                throw new Error(`Explore node not found: "${input.toId}".`);
+            }
+            // Validate against retained edges irrespective of the display threshold;
+            // the graph's idf-weighted terms are the single source of truth here.
+            const graph = buildExploreGraph(nodes, { minScore: 0 });
+            const edge = graph.edges.find((candidate) => (candidate.from === input.fromId && candidate.to === input.toId) ||
+                (candidate.from === input.toId && candidate.to === input.fromId));
+            if (!edge) {
+                throw new Error(`Explore relation not found between "${input.fromId}" and "${input.toId}".`);
+            }
+            const term = resolveEvidenceTerm(edge.terms, input.term);
             if (!term) {
                 return { term: "", from: [], to: [] };
             }
+            const fromNode = byId.get(input.fromId);
+            const toNode = byId.get(input.toId);
             const fetchSnippets = async (node) => {
                 if (node.sourceKind === "vault") {
                     const chunks = await runOnStore(access, (client, pinned) => client.exploreSnippets(pinned, node.id, term, limit));
