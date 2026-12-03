@@ -1,0 +1,264 @@
+import type { DatabaseSync } from "node:sqlite";
+import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/anchor.js";
+import { buildExploreSummary } from "../text/tokenizer.js";
+import { type LoadedRecord } from "../vault/model.js";
+import { VaultStorage, type AttachFileInput, type AttachInput, type ConnectionsQueryInput, type CorrectInput, type EditBodyInput, type EvidenceReadInput, type RecordsQueryInput, type RememberInput, type SavePageInput, type VaultStorageAccess, type WithdrawInput } from "../vault/storage.js";
+import { type FtsMatchMode } from "./fts-utils.js";
+export type StorageHostOptions = {
+    storeKey: string;
+    vaultId: string;
+    storeDir: string;
+    stateDbPath: string;
+    vaultDir: string;
+    writesEnabled?: boolean;
+    hubPercentile?: number;
+    chunkChars?: number;
+    overlapChars?: number;
+    gitExecutable?: string;
+    onChanged?: (event: {
+        storeKey: string;
+        scope?: string;
+        reason?: string;
+        payload?: unknown;
+    }) => void;
+};
+export type VaultFtsSearchInput = {
+    query: string;
+    mode?: FtsMatchMode;
+    kind?: string;
+    type?: string;
+    tag?: string;
+    assertionOrigin?: string;
+    updatedAfterMs?: number;
+    updatedBeforeMs?: number;
+    groupBySourceId?: boolean;
+    includeHistory?: boolean;
+    limit?: number;
+    offset?: number;
+};
+export type VaultHydratedChunk = {
+    chunkId: string;
+    sourceKind: "vault";
+    sourceId: string;
+    title: string;
+    heading: string;
+    path: string;
+    startLine: number;
+    endLine: number;
+    startByte: number;
+    endByte: number;
+    sourceHash: string;
+    text: string;
+    score?: number;
+    bm25?: number;
+    supersededBy?: string;
+};
+export type SessionActivityRow = {
+    id: number;
+    partition: string;
+    agentId: string;
+    sessionId?: string;
+    sessionKey?: string;
+    source: string;
+    action: string;
+    summary: string;
+    detail?: unknown;
+    createdAt: string;
+};
+/**
+ * Worker-side Store coordinator wrapping `VaultStorage`, lazy per-partition Contentless FTS5
+ * indexing, `evidence_anchors`, `session_activity`, and 150ms coalesced `LiveState` watching.
+ */
+export declare class StorageHost {
+    readonly storeKey: string;
+    readonly vaultId: string;
+    readonly db: DatabaseSync;
+    readonly vault: VaultStorage;
+    private readonly vaultDir;
+    private readonly chunkChars;
+    private readonly overlapChars;
+    private readonly liveState;
+    private readonly onChanged?;
+    private readonly dirtyPartitions;
+    private readonly syncedPartitions;
+    private readonly scanner;
+    constructor(options: StorageHostOptions);
+    private emitChanged;
+    private recordActivityRow;
+    private syncIfNeeded;
+    /** Incrementally sync Contentless FTS5, vocab, DF, explore, and `evidence_anchors` for `access.scope`. */
+    syncIndex(access: VaultStorageAccess): Promise<{
+        indexedRecords: number;
+        removedRecords: number;
+    }>;
+    /** Forward `VaultStorage.status()`. */
+    status(access: VaultStorageAccess): Promise<{
+        vaultId: string;
+        scope: string;
+        writesEnabled: boolean;
+        pendingMutations: number;
+        conflictMutations: number;
+        ontologyFingerprint: string;
+        git: import("../vault/git-history.js").GitStatusSnapshot;
+        recordCounts: {
+            total: number;
+            active: number;
+        };
+        issues: import("../vault/scanner.js").ScanIssue[];
+    }>;
+    /** Publish a page and update FTS5, `evidence_anchors`, and `session_activity`. */
+    savePage(access: VaultStorageAccess, input: SavePageInput): Promise<import("../vault/storage.js").VaultReceipt>;
+    /** Remember claims and update FTS5, `evidence_anchors`, and `session_activity`. */
+    remember(access: VaultStorageAccess, input: RememberInput): Promise<import("../vault/storage.js").RememberOutput>;
+    /** Edit page body and update FTS5, `evidence_anchors`, and `session_activity`. */
+    editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<import("../vault/storage.js").VaultReceipt>;
+    /** Correct a claim/relationship and update FTS5, `history_fts`, `evidence_anchors`, and activity. */
+    correct(access: VaultStorageAccess, input: CorrectInput): Promise<import("../vault/storage.js").VaultReceipt>;
+    /** Withdraw a record and prune it from FTS5, `history_fts`, and `evidence_anchors`. */
+    withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<import("../vault/storage.js").VaultReceipt>;
+    history(access: VaultStorageAccess, input?: {
+        offset?: number;
+        limit?: number;
+        id?: string;
+    }): {
+        git: import("../vault/git-history.js").GitStatusSnapshot;
+        entries: Array<{
+            sequence: number;
+            id: string;
+            provenance: string;
+            at: string;
+            path: string;
+            revision: number;
+            hash: string;
+        }>;
+        mutations: import("../vault/storage.js").VaultReceipt[];
+        nextOffset: number | null;
+    };
+    mutation(access: VaultStorageAccess, requestId: string): {
+        receipt: import("../vault/storage.js").VaultReceipt | null;
+        files: Array<{
+            path: string;
+            before: string | null;
+            proposed: string;
+            displaced: string | null;
+        }>;
+    };
+    record(access: VaultStorageAccess, input: {
+        id: string;
+        historical?: boolean;
+    }): Promise<{
+        record: LoadedRecord | null;
+        issues: import("../vault/scanner.js").ScanIssue[];
+    }>;
+    records(access: VaultStorageAccess, input?: RecordsQueryInput): Promise<{
+        records: LoadedRecord[];
+        total: number;
+        offset: number;
+        nextOffset: number | null;
+        facets: {
+            kinds: Record<string, number>;
+            origins: Record<string, number>;
+        };
+        issues: import("../vault/scanner.js").ScanIssue[];
+    }>;
+    connections(access: VaultStorageAccess, input: ConnectionsQueryInput): Promise<{
+        connections: Array<{
+            direction: string;
+            id: string;
+            kind: import("../vault/model.js").RecordKind;
+            type: string;
+            title: string;
+            label?: string;
+        }>;
+        total: number;
+        offset: number;
+        nextOffset: number | null;
+    }>;
+    attach(access: VaultStorageAccess, input: AttachInput): Promise<import("../vault/storage.js").AttachOutput>;
+    attachFile(access: VaultStorageAccess, input: AttachFileInput): Promise<import("../vault/storage.js").AttachOutput>;
+    evidenceRead(access: VaultStorageAccess, input: EvidenceReadInput): Promise<{
+        record: {
+            id: string;
+            revision: number;
+            hash: string;
+        };
+        source: {
+            filename: string;
+            sha256: string;
+            sourceKind: "vault" | "library";
+        };
+        range: {
+            startLine: number;
+            endLine: number;
+        };
+        text: string;
+        offset: number;
+        verification: {
+            hashMatches: boolean;
+            rangeValid: boolean;
+        };
+    }>;
+    readRawFile(access: VaultStorageAccess, relPath: string): Promise<string>;
+    /** Hydrate Vault chunks after verifying current disk SHA-256; skips stale hits and marks dirty. */
+    hydrateChunks(access: VaultStorageAccess, items: ReadonlyArray<{
+        chunkId: string;
+        expectedHash?: string;
+    }>): VaultHydratedChunk[];
+    /** Search per-partition Contentless FTS5 with optional subset temp-table BM25 and SHA-256 hydration. */
+    searchFts(access: VaultStorageAccess, input: VaultFtsSearchInput): Promise<VaultHydratedChunk[]>;
+    /** Return partition-scoped `retrieval_vocabulary` and DF statistics. */
+    getVocabulary(access: VaultStorageAccess, opts?: {
+        prefix?: string;
+        folded?: string;
+        limit?: number;
+    }): Promise<Array<{
+        term: string;
+        foldedTerm: string;
+        df: number;
+    }>>;
+    /** Return Top-64 weighted Explore summaries for records in the authorized partition. */
+    getExploreSummaries(access: VaultStorageAccess): Promise<Array<{
+        sourceId: string;
+        title: string;
+        terms: Array<{
+            term: string;
+            weight: number;
+        }>;
+    }>>;
+    /** Return authorized readable Vault Markdown files for exact/regex `match` search. */
+    listReadableTargets(access: VaultStorageAccess): Promise<Array<{
+        id: string;
+        sourceKind: "vault";
+        path: string;
+        relPath: string;
+        title: string;
+    }>>;
+    /** List `evidence_anchors` rows in the caller's authorized partition. */
+    listEvidenceAnchors(access: VaultStorageAccess, opts?: {
+        recordId?: string;
+    }): EvidenceAnchorRow[];
+    /** Insert or update `evidence_anchors` rows in `state.sqlite` for `access.scope`. */
+    upsertEvidenceAnchors(access: VaultStorageAccess, anchors: ReadonlyArray<EvidenceAnchorRow>): void;
+    /**
+     * Reconcile `evidence_anchors` for `access.scope`, reading `"vault"` artifacts directly
+     * from `<vaultDir>/<partition>/` and applying `libraryTargets` for `"library"` anchors.
+     */
+    reconcileAnchors(access: VaultStorageAccess, libraryTargets?: Record<string, AnchorTargetInfo>, opts?: {
+        recordId?: string;
+    }): Promise<EvidenceAnchorRow[]>;
+    /** Append a `session_activity` audit row in `state.sqlite`. */
+    logActivity(access: VaultStorageAccess, input: {
+        action: string;
+        summary: string;
+        detail?: unknown;
+    }): void;
+    /** Query `session_activity` rows strictly within `access.scope`. */
+    listActivity(access: VaultStorageAccess, opts?: {
+        limit?: number;
+        offset?: number;
+    }): SessionActivityRow[];
+    /** Close `LiveState` watchers and SQLite handle cleanly. */
+    close(): Promise<void>;
+}
+export { buildExploreSummary };
+//# sourceMappingURL=host.d.ts.map

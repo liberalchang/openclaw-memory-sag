@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ensureDatabaseSchema, tableExists } from "../host-compat/sqlite.js";
 const V1_CORE_TABLES = [
     "identities",
@@ -11,9 +12,57 @@ const V1_CORE_TABLES = [
     "lifecycle_guards",
     "withdrawals",
 ];
+const V2_CORE_TABLES = [
+    "chunks",
+    "retrieval_vocabulary",
+    "partition_term_df",
+    "explore_summaries",
+    "evidence_anchors",
+    "session_activity",
+    "vault_indexed_records",
+    "history_fts_entries",
+    "metadata",
+];
+/** Derive a deterministic SQL-identifier-safe 16-hex partition hash for FTS5 isolation. */
+export function partitionHash(partition) {
+    return createHash("sha256").update(partition, "utf8").digest("hex").slice(0, 16);
+}
+/** Return the per-partition Contentless FTS5, vocabulary, and history FTS table names. */
+export function vaultFtsTableNames(partition) {
+    const hash = partitionHash(partition);
+    return {
+        partitionHash: hash,
+        chunkFts: `chunk_fts_vault_${hash}`,
+        chunkVocab: `chunk_vocab_vault_${hash}`,
+        historyFts: `history_fts_${hash}`,
+    };
+}
+/** Strip combining diacritic marks after NFD decomposition for alias/vocabulary repair. */
+export function stripDiacritics(value) {
+    return value
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .normalize("NFKC")
+        .toLowerCase();
+}
+/** Ensure per-partition Contentless FTS5 + `fts5vocab` + `history_fts` virtual tables exist. */
+export function ensureVaultPartitionFts(db, partition) {
+    const names = vaultFtsTableNames(partition);
+    if (!tableExists(db, names.chunkFts)) {
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS "${names.chunkFts}" USING fts5(title, aliases, heading, body, content='', contentless_delete=1, tokenize='unicode61');`);
+    }
+    if (!tableExists(db, names.chunkVocab)) {
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS "${names.chunkVocab}" USING fts5vocab("${names.chunkFts}", row);`);
+    }
+    if (!tableExists(db, names.historyFts)) {
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS "${names.historyFts}" USING fts5(title, aliases, heading, body, content='', contentless_delete=1, tokenize='unicode61');`);
+    }
+    return names;
+}
 /**
  * Per-Store operational `state.sqlite` schema definition (`sag_schema`, store `"state"`).
- * v1 installs core Vault operational, journal, Git outbox, attachment, and tombstone tables.
+ * - `v1`: core Vault operational, journal, Git outbox, attachment, and tombstone tables.
+ * - `v2`: chunks, per-partition Contentless FTS5 tables, vocabulary, DF, explore, anchors, activity, metadata.
  */
 export const STATE_SCHEMA = {
     store: "state",
@@ -25,6 +74,9 @@ export const STATE_SCHEMA = {
             return 0;
         }
         if (V1_CORE_TABLES.every((name) => tableExists(db, name))) {
+            if (V2_CORE_TABLES.every((name) => tableExists(db, name))) {
+                return 2;
+            }
             return 1;
         }
         return undefined;
@@ -132,9 +184,144 @@ export const STATE_SCHEMA = {
         `);
             },
         },
+        {
+            version: 2,
+            apply(db) {
+                db.exec(`
+          CREATE TABLE IF NOT EXISTS chunks (
+            chunk_id TEXT PRIMARY KEY,
+            partition TEXT NOT NULL,
+            source_kind TEXT NOT NULL DEFAULT 'vault',
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            aliases TEXT NOT NULL DEFAULT '',
+            heading TEXT NOT NULL DEFAULT '',
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            spans_json TEXT NOT NULL DEFAULT '{}',
+            source_hash TEXT NOT NULL,
+            updated_ms INTEGER NOT NULL
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_chunks_partition_source
+            ON chunks(partition, source_id);
+
+          CREATE TABLE IF NOT EXISTS retrieval_vocabulary (
+            partition TEXT NOT NULL,
+            term TEXT NOT NULL,
+            folded_term TEXT NOT NULL,
+            df INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (partition, term)
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_retrieval_vocabulary_folded
+            ON retrieval_vocabulary(partition, folded_term);
+
+          CREATE TABLE IF NOT EXISTS partition_term_df (
+            partition TEXT NOT NULL,
+            term TEXT NOT NULL,
+            df INTEGER NOT NULL,
+            PRIMARY KEY (partition, term)
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS explore_summaries (
+            partition TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            updated_ms INTEGER NOT NULL,
+            PRIMARY KEY (partition, source_id)
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS evidence_anchors (
+            anchor_id TEXT PRIMARY KEY,
+            partition TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            source_kind TEXT NOT NULL CHECK (source_kind IN ('vault', 'library')),
+            source_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            start_byte INTEGER NOT NULL,
+            end_byte INTEGER NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            quote TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'unverified' CHECK (state IN ('intact', 'moved', 'changed', 'missing', 'unverified')),
+            similarity REAL,
+            relocated_start_byte INTEGER,
+            relocated_end_byte INTEGER,
+            relocated_start_line INTEGER,
+            relocated_end_line INTEGER,
+            checked_at TEXT,
+            updated_at TEXT NOT NULL
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_evidence_anchors_partition_record
+            ON evidence_anchors(partition, record_id);
+          CREATE INDEX IF NOT EXISTS idx_evidence_anchors_source
+            ON evidence_anchors(source_kind, source_id);
+
+          CREATE TABLE IF NOT EXISTS session_activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            partition TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            session_id TEXT,
+            session_key TEXT,
+            source TEXT NOT NULL,
+            action TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            detail_json TEXT,
+            created_at TEXT NOT NULL
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_session_activity_partition_created
+            ON session_activity(partition, created_at DESC, id DESC);
+
+          CREATE TABLE IF NOT EXISTS vault_indexed_records (
+            partition TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            record_type TEXT NOT NULL,
+            lifecycle TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (partition, record_id)
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS history_fts_entries (
+            entry_id TEXT PRIMARY KEY,
+            partition TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            superseded_by TEXT,
+            title TEXT NOT NULL,
+            aliases TEXT NOT NULL DEFAULT '',
+            heading TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            path TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            source_hash TEXT NOT NULL,
+            updated_ms INTEGER NOT NULL
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_history_fts_partition_record
+            ON history_fts_entries(partition, record_id);
+
+          CREATE TABLE IF NOT EXISTS metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          ) STRICT;
+
+          INSERT INTO metadata (key, value)
+          VALUES ('version', '2')
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+        `);
+            },
+        },
     ],
 };
-/** Ensure `state.sqlite` is migrated to the latest schema version (`v1` core Vault tables). */
+/** Ensure `state.sqlite` is migrated to the latest schema version (`v2`). */
 export function ensureStateSchema(db) {
     ensureDatabaseSchema(db, STATE_SCHEMA);
 }

@@ -1,0 +1,98 @@
+import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
+import type { LibraryClientLike } from "../stores/stores.js";
+import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
+import type { AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, EditBodyInput, EvidenceReadInput, RecordsQueryInput, RememberInput, RememberOutput, SavePageInput, VaultReceipt, VaultStorageAccess, WithdrawInput } from "../vault/storage.js";
+import type { SessionActivityRow, StorageHost, VaultFtsSearchInput, VaultHydratedChunk } from "./host.js";
+export type StorageClientOptions = {
+    storeKey: string;
+    vaultId: string;
+    storeDir: string;
+    stateDbPath: string;
+    vaultDir: string;
+    writesEnabled?: boolean;
+    hubPercentile?: number;
+    chunkChars?: number;
+    overlapChars?: number;
+    gitExecutable?: string;
+    idleTimeoutMs?: number;
+    sdkUrls?: Record<string, string>;
+};
+export type LibraryAnchorResolverLike = Pick<LibraryClientLike, "dispose"> & {
+    checkAnchorTarget?(input: {
+        sourceKind?: "vault" | "library";
+        sourceId: string;
+        path?: string;
+        sha256?: string;
+    }): Promise<AnchorTargetInfo> | AnchorTargetInfo;
+};
+/**
+ * Main-thread RPC client for a Store's dedicated `Storage Worker`, bridging `VaultStorage`,
+ * per-partition Contentless FTS5, `evidence_anchors`, `session_activity`, and `LiveState`.
+ */
+export declare class StorageClient implements StoreClientLike {
+    [key: string]: unknown;
+    readonly storeKey: string;
+    readonly vaultId: string;
+    private readonly transport;
+    constructor(options: StorageClientOptions);
+    /** Subscribe to worker `changed` notifications. */
+    onChanged(listener: (event: StoreChangedEvent) => void): () => void;
+    private callWithAccess;
+    status(access: VaultStorageAccess): ReturnType<StorageHost["status"]>;
+    savePage(access: VaultStorageAccess, input: SavePageInput): Promise<VaultReceipt>;
+    remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput>;
+    editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
+    correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;
+    withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt>;
+    history(access: VaultStorageAccess, input?: {
+        offset?: number;
+        limit?: number;
+        id?: string;
+    }): Promise<ReturnType<StorageHost["history"]>>;
+    mutation(access: VaultStorageAccess, requestId: string): Promise<ReturnType<StorageHost["mutation"]>>;
+    record(access: VaultStorageAccess, input: {
+        id: string;
+        historical?: boolean;
+    }): ReturnType<StorageHost["record"]>;
+    records(access: VaultStorageAccess, input?: RecordsQueryInput): ReturnType<StorageHost["records"]>;
+    connections(access: VaultStorageAccess, input: ConnectionsQueryInput): ReturnType<StorageHost["connections"]>;
+    attach(access: VaultStorageAccess, input: AttachInput): Promise<AttachOutput>;
+    attachFile(access: VaultStorageAccess, input: AttachFileInput): Promise<AttachOutput>;
+    evidenceRead(access: VaultStorageAccess, input: EvidenceReadInput): ReturnType<StorageHost["evidenceRead"]>;
+    readRawFile(access: VaultStorageAccess, relPath: string): Promise<string>;
+    syncIndex(access: VaultStorageAccess): ReturnType<StorageHost["syncIndex"]>;
+    searchFts(access: VaultStorageAccess, input: VaultFtsSearchInput): Promise<VaultHydratedChunk[]>;
+    hydrateChunks(access: VaultStorageAccess, items: ReadonlyArray<{
+        chunkId: string;
+        expectedHash?: string;
+    }>): Promise<VaultHydratedChunk[]>;
+    getVocabulary(access: VaultStorageAccess, opts?: {
+        prefix?: string;
+        folded?: string;
+        limit?: number;
+    }): ReturnType<StorageHost["getVocabulary"]>;
+    getExploreSummaries(access: VaultStorageAccess): ReturnType<StorageHost["getExploreSummaries"]>;
+    listReadableTargets(access: VaultStorageAccess): ReturnType<StorageHost["listReadableTargets"]>;
+    listEvidenceAnchors(access: VaultStorageAccess, opts?: {
+        recordId?: string;
+    }): Promise<EvidenceAnchorRow[]>;
+    upsertEvidenceAnchors(access: VaultStorageAccess, anchors: ReadonlyArray<EvidenceAnchorRow>): Promise<void>;
+    /**
+     * Reconcile `evidence_anchors` in `state.sqlite`, resolving any `"library"` citations
+     * through `libraryClient` (deduplicated per source) while `"vault"` anchors resolve in worker.
+     */
+    reconcileAnchors(access: VaultStorageAccess, libraryClient?: LibraryAnchorResolverLike | ((anchor: EvidenceAnchorRow) => Promise<AnchorTargetInfo> | AnchorTargetInfo), opts?: {
+        recordId?: string;
+    }): Promise<EvidenceAnchorRow[]>;
+    logActivity(access: VaultStorageAccess, input: {
+        action: string;
+        summary: string;
+        detail?: unknown;
+    }): Promise<void>;
+    listActivity(access: VaultStorageAccess, opts?: {
+        limit?: number;
+        offset?: number;
+    }): Promise<SessionActivityRow[]>;
+    dispose(): Promise<void>;
+}
+//# sourceMappingURL=client.d.ts.map

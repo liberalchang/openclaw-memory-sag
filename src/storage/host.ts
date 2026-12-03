@@ -1,0 +1,1037 @@
+import { lstatSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { partitionKey } from "../access.js";
+import {
+  reconcileStoreAnchors,
+  type AnchorTargetInfo,
+  type EvidenceAnchorRow,
+} from "../evidence/anchor.js";
+import { openVerifiedDatabase, runImmediateTx } from "../host-compat/sqlite.js";
+import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
+import {
+  computeEligibleVaultRecords,
+  readWithdrawnIds,
+} from "../vault/lifecycle.js";
+import { digest, parseMarkdownRecord, type LoadedRecord } from "../vault/model.js";
+import { PublicationFiles } from "../vault/publication-files.js";
+import { VaultScanner } from "../vault/scanner.js";
+import {
+  VaultStorage,
+  type AttachFileInput,
+  type AttachInput,
+  type ConnectionsQueryInput,
+  type CorrectInput,
+  type EditBodyInput,
+  type EvidenceReadInput,
+  type RecordsQueryInput,
+  type RememberInput,
+  type SavePageInput,
+  type VaultStorageAccess,
+  type WithdrawInput,
+} from "../vault/storage.js";
+import { syncVaultPartitionIndex } from "./fts-sync.js";
+import {
+  buildFtsMatchExpr,
+  queryFilteredTempFtsBm25,
+  queryWeightedFtsBm25,
+  resolveQueryTerms,
+  type FtsMatchMode,
+} from "./fts-utils.js";
+import { LiveState } from "./live-state.js";
+import { ensureStateSchema, vaultFtsTableNames } from "./state-schema.js";
+
+export type StorageHostOptions = {
+  storeKey: string;
+  vaultId: string;
+  storeDir: string;
+  stateDbPath: string;
+  vaultDir: string;
+  writesEnabled?: boolean;
+  hubPercentile?: number;
+  chunkChars?: number;
+  overlapChars?: number;
+  gitExecutable?: string;
+  onChanged?: (event: { storeKey: string; scope?: string; reason?: string; payload?: unknown }) => void;
+};
+
+export type VaultFtsSearchInput = {
+  query: string;
+  mode?: FtsMatchMode;
+  kind?: string;
+  type?: string;
+  tag?: string;
+  assertionOrigin?: string;
+  updatedAfterMs?: number;
+  updatedBeforeMs?: number;
+  groupBySourceId?: boolean;
+  includeHistory?: boolean;
+  limit?: number;
+  offset?: number;
+};
+
+export type VaultHydratedChunk = {
+  chunkId: string;
+  sourceKind: "vault";
+  sourceId: string;
+  title: string;
+  heading: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  startByte: number;
+  endByte: number;
+  sourceHash: string;
+  text: string;
+  score?: number;
+  bm25?: number;
+  supersededBy?: string;
+};
+
+export type SessionActivityRow = {
+  id: number;
+  partition: string;
+  agentId: string;
+  sessionId?: string;
+  sessionKey?: string;
+  source: string;
+  action: string;
+  summary: string;
+  detail?: unknown;
+  createdAt: string;
+};
+
+type ChunkSpanMeta = {
+  startByte?: number;
+  endByte?: number;
+  startLine?: number;
+  endLine?: number;
+  kind?: string;
+  type?: string;
+  tags?: string[];
+  assertionOrigin?: string;
+  path?: string;
+  syntheticTitleOnly?: boolean;
+};
+
+function parseSpanMeta(spansJson: string): ChunkSpanMeta {
+  try {
+    return JSON.parse(spansJson) as ChunkSpanMeta;
+  } catch {
+    return {};
+  }
+}
+
+function resolvePartitionFromWatchPath(vaultDir: string, changedPath: string): string | undefined {
+  const rel = path.relative(vaultDir, changedPath).replace(/\\/g, "/");
+  if (!rel || rel.startsWith("..")) {
+    return undefined;
+  }
+  if (rel === "private" || rel.startsWith("private/")) {
+    return "private";
+  }
+  const convMatch = /^(conversations\/[^/]+)(?:\/|$)/.exec(rel);
+  return convMatch ? convMatch[1] : undefined;
+}
+
+/**
+ * Worker-side Store coordinator wrapping `VaultStorage`, lazy per-partition Contentless FTS5
+ * indexing, `evidence_anchors`, `session_activity`, and 150ms coalesced `LiveState` watching.
+ */
+export class StorageHost {
+  readonly storeKey: string;
+  readonly vaultId: string;
+  readonly db: DatabaseSync;
+  readonly vault: VaultStorage;
+
+  private readonly vaultDir: string;
+  private readonly chunkChars: number | undefined;
+  private readonly overlapChars: number | undefined;
+  private readonly liveState: LiveState;
+  private readonly onChanged?: StorageHostOptions["onChanged"];
+  private readonly dirtyPartitions = new Set<string>();
+  private readonly syncedPartitions = new Set<string>();
+  private readonly scanner = new VaultScanner();
+
+  constructor(options: StorageHostOptions) {
+    this.storeKey = options.storeKey;
+    this.vaultId = options.vaultId;
+    this.vaultDir = options.vaultDir;
+    this.chunkChars = options.chunkChars;
+    this.overlapChars = options.overlapChars;
+    this.onChanged = options.onChanged;
+
+    this.db = openVerifiedDatabase(options.stateDbPath);
+    ensureStateSchema(this.db);
+
+    this.vault = new VaultStorage({
+      vaultRoot: options.vaultDir,
+      db: this.db,
+      vaultId: options.vaultId,
+      writesEnabled: options.writesEnabled,
+      hubPercentile: options.hubPercentile,
+      gitExecutable: options.gitExecutable,
+    });
+
+    this.liveState = new LiveState({ coalesceMs: 150 });
+    this.liveState.onFlush((batch) => {
+      const affected = new Set<string>();
+      for (const p of batch.paths) {
+        const part = resolvePartitionFromWatchPath(this.vaultDir, p);
+        if (part) {
+          this.dirtyPartitions.add(part);
+          affected.add(part);
+        }
+      }
+      if (affected.size === 0) {
+        for (const p of this.syncedPartitions) {
+          this.dirtyPartitions.add(p);
+        }
+      }
+      this.onChanged?.({
+        storeKey: this.storeKey,
+        reason: "live-watch",
+        payload: { scopes: [...affected], paths: batch.paths },
+      });
+    });
+    void this.liveState.setRoots([{ id: this.vaultId, path: this.vaultDir }]);
+  }
+
+  private emitChanged(scope: string, reason: string, payload?: unknown): void {
+    this.onChanged?.({
+      storeKey: this.storeKey,
+      scope,
+      reason,
+      payload,
+    });
+  }
+
+  private recordActivityRow(
+    access: VaultStorageAccess,
+    action: string,
+    summary: string,
+    detail?: unknown,
+  ): void {
+    const partition = partitionKey(access.scope);
+    const activity = access.activity;
+    this.db
+      .prepare(
+        `INSERT INTO session_activity (
+          partition, agent_id, session_id, session_key, source, action, summary, detail_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        partition,
+        activity?.agentId ?? access.agentId,
+        activity?.sessionId ?? access.sessionId ?? null,
+        activity?.sessionKey ?? access.sessionKey ?? null,
+        activity?.source ?? "internal",
+        action,
+        summary.slice(0, 500),
+        detail !== undefined ? JSON.stringify(detail) : null,
+        new Date().toISOString(),
+      );
+  }
+
+  private async syncIfNeeded(access: VaultStorageAccess): Promise<void> {
+    const partition = partitionKey(access.scope);
+    if (!this.syncedPartitions.has(partition) || this.dirtyPartitions.has(partition)) {
+      await this.syncIndex(access);
+    }
+  }
+
+  /** Incrementally sync Contentless FTS5, vocab, DF, explore, and `evidence_anchors` for `access.scope`. */
+  async syncIndex(access: VaultStorageAccess): Promise<{ indexedRecords: number; removedRecords: number }> {
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    const partDir = path.join(this.vaultDir, partition);
+
+    // Ensure VaultStorage observation & lifecycle guards are current.
+    await this.vault.records(access, { limit: 1 });
+    const scan = await this.scanner.scan(partDir, { expectedScope: access.scope });
+    const withdrawn = readWithdrawnIds(this.db, `${this.vault.vaultId}:${partition}`);
+    const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
+    const superseded = scan.records.filter(
+      (r) => r.valid && !withdrawn.has(r.id) && r.lifecycle === "superseded",
+    );
+
+    const res = await syncVaultPartitionIndex({
+      db: this.db,
+      partition,
+      eligibleRecords: eligible,
+      supersededRecords: superseded,
+      withdrawnIds: withdrawn,
+      chunkChars: this.chunkChars,
+      overlapChars: this.overlapChars,
+    });
+
+    this.dirtyPartitions.delete(partition);
+    this.syncedPartitions.add(partition);
+    return res;
+  }
+
+  /** Forward `VaultStorage.status()`. */
+  status(access: VaultStorageAccess) {
+    return this.vault.status(access);
+  }
+
+  /** Publish a page and update FTS5, `evidence_anchors`, and `session_activity`. */
+  async savePage(access: VaultStorageAccess, input: SavePageInput) {
+    const receipt = await this.vault.savePage(access, input);
+    if (receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "savePage", `Saved page ${receipt.id}: ${input.title}`, {
+        id: receipt.id,
+        revision: receipt.revision,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "savePage", { id: receipt.id, revision: receipt.revision });
+    }
+    return receipt;
+  }
+
+  /** Remember claims and update FTS5, `evidence_anchors`, and `session_activity`. */
+  async remember(access: VaultStorageAccess, input: RememberInput) {
+    const out = await this.vault.remember(access, input);
+    if (out.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "remember", `Remembered ${out.recordIds.length} claim(s)`, {
+        recordIds: out.recordIds,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "remember", { recordIds: out.recordIds });
+    }
+    return out;
+  }
+
+  /** Edit page body and update FTS5, `evidence_anchors`, and `session_activity`. */
+  async editBody(access: VaultStorageAccess, input: EditBodyInput) {
+    const receipt = await this.vault.editBody(access, input);
+    if (receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "editBody", `Edited body of ${receipt.id}`, {
+        id: receipt.id,
+        revision: receipt.revision,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "editBody", { id: receipt.id, revision: receipt.revision });
+    }
+    return receipt;
+  }
+
+  /** Correct a claim/relationship and update FTS5, `history_fts`, `evidence_anchors`, and activity. */
+  async correct(access: VaultStorageAccess, input: CorrectInput) {
+    const receipt = await this.vault.correct(access, input);
+    if (receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(
+        access,
+        "correct",
+        `Corrected ${input.id} -> ${receipt.replacementId ?? receipt.id}`,
+        { targetId: input.id, replacementId: receipt.replacementId },
+      );
+      await this.syncIndex(access);
+      this.emitChanged(scope, "correct", {
+        targetId: input.id,
+        replacementId: receipt.replacementId,
+      });
+    }
+    return receipt;
+  }
+
+  /** Withdraw a record and prune it from FTS5, `history_fts`, and `evidence_anchors`. */
+  async withdraw(access: VaultStorageAccess, input: WithdrawInput) {
+    const receipt = await this.vault.withdraw(access, input);
+    if (receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "withdraw", `Withdrew record ${input.id}`, {
+        id: input.id,
+        reason: input.reason,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "withdraw", { id: input.id });
+    }
+    return receipt;
+  }
+
+  history(access: VaultStorageAccess, input?: { offset?: number; limit?: number; id?: string }) {
+    return this.vault.history(access, input);
+  }
+
+  mutation(access: VaultStorageAccess, requestId: string) {
+    return this.vault.mutation(access, requestId);
+  }
+
+  record(access: VaultStorageAccess, input: { id: string; historical?: boolean }) {
+    return this.vault.record(access, input);
+  }
+
+  records(access: VaultStorageAccess, input?: RecordsQueryInput) {
+    return this.vault.records(access, input);
+  }
+
+  connections(access: VaultStorageAccess, input: ConnectionsQueryInput) {
+    return this.vault.connections(access, input);
+  }
+
+  async attach(access: VaultStorageAccess, input: AttachInput) {
+    const out = await this.vault.attach(access, input);
+    if (out.state === "completed") {
+      this.recordActivityRow(access, "attach", `Attached Vault artifact ${input.filename}`, {
+        requestId: input.requestId,
+        path: out.evidence?.path,
+      });
+    }
+    return out;
+  }
+
+  async attachFile(access: VaultStorageAccess, input: AttachFileInput) {
+    const out = await this.vault.attachFile(access, input);
+    if (out.state === "completed") {
+      this.recordActivityRow(access, "attachFile", `Attached workspace file ${input.filePath}`, {
+        requestId: input.requestId,
+        path: out.evidence?.path,
+      });
+    }
+    return out;
+  }
+
+  evidenceRead(access: VaultStorageAccess, input: EvidenceReadInput) {
+    return this.vault.evidenceRead(access, input);
+  }
+
+  readRawFile(access: VaultStorageAccess, relPath: string) {
+    return this.vault.readRawFile(access, relPath);
+  }
+
+  /** Hydrate Vault chunks after verifying current disk SHA-256; skips stale hits and marks dirty. */
+  hydrateChunks(
+    access: VaultStorageAccess,
+    items: ReadonlyArray<{ chunkId: string; expectedHash?: string }>,
+  ): VaultHydratedChunk[] {
+    access.assertCurrent();
+    if (items.length === 0) {
+      return [];
+    }
+
+    const partition = partitionKey(access.scope);
+    const files = new PublicationFiles(this.vault.vaultRoot);
+    const selectChunk = this.db.prepare(
+      `SELECT chunk_id, source_id, title, heading, start_line, end_line, spans_json, source_hash
+       FROM chunks WHERE chunk_id = ? AND partition = ?`,
+    );
+
+    const parsedCache = new Map<string, LoadedRecord | null>();
+    const out: VaultHydratedChunk[] = [];
+
+    for (const item of items) {
+      access.assertCurrent();
+      const row = selectChunk.get(item.chunkId, partition) as
+        | {
+            chunk_id: string;
+            source_id: string;
+            title: string;
+            heading: string;
+            start_line: number;
+            end_line: number;
+            spans_json: string;
+            source_hash: string;
+          }
+        | undefined;
+      if (!row) {
+        continue;
+      }
+
+      const meta = parseSpanMeta(row.spans_json);
+      const relPath = meta.path;
+      if (!relPath) {
+        continue;
+      }
+      const expectedHash = item.expectedHash ?? row.source_hash;
+      const cacheKey = `${relPath}|${expectedHash}`;
+      let loaded = parsedCache.get(cacheKey);
+      if (loaded === undefined) {
+        const raw = files.read(`${partition}/${relPath}`, false, "record");
+        if (raw === null || digest(raw) !== expectedHash) {
+          this.dirtyPartitions.add(partition);
+          parsedCache.set(cacheKey, null);
+          continue;
+        }
+        try {
+          loaded = parseMarkdownRecord(raw, relPath);
+        } catch {
+          this.dirtyPartitions.add(partition);
+          parsedCache.set(cacheKey, null);
+          continue;
+        }
+        parsedCache.set(cacheKey, loaded);
+      }
+      if (!loaded) {
+        continue;
+      }
+
+      const startByte = meta.startByte ?? 0;
+      const endByte = meta.endByte ?? 0;
+      let text: string;
+      if (meta.syntheticTitleOnly) {
+        text = loaded.title;
+      } else {
+        const bodyBuf = Buffer.from(loaded.body, "utf8");
+        const safeStart = Math.max(0, Math.min(startByte, bodyBuf.length));
+        const safeEnd = Math.max(safeStart, Math.min(endByte, bodyBuf.length));
+        text = bodyBuf.subarray(safeStart, safeEnd).toString("utf8");
+      }
+
+      out.push({
+        chunkId: row.chunk_id,
+        sourceKind: "vault",
+        sourceId: row.source_id,
+        title: row.title,
+        heading: row.heading,
+        path: relPath,
+        startLine: row.start_line,
+        endLine: row.end_line,
+        startByte,
+        endByte,
+        sourceHash: row.source_hash,
+        text,
+      });
+    }
+
+    return out;
+  }
+
+  /** Search per-partition Contentless FTS5 with optional subset temp-table BM25 and SHA-256 hydration. */
+  async searchFts(
+    access: VaultStorageAccess,
+    input: VaultFtsSearchInput,
+  ): Promise<VaultHydratedChunk[]> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+
+    const partition = partitionKey(access.scope);
+    const fts = vaultFtsTableNames(partition);
+    const limit = Math.max(1, Math.floor(input.limit ?? 20));
+    const offset = Math.max(0, Math.floor(input.offset ?? 0));
+    const groupBySourceId = input.groupBySourceId ?? true;
+
+    const hasFilters = Boolean(
+      input.kind ||
+        input.type ||
+        input.tag ||
+        input.assertionOrigin ||
+        input.updatedAfterMs !== undefined ||
+        input.updatedBeforeMs !== undefined,
+    );
+
+    let rawHits;
+    if (!hasFilters) {
+      const res = await queryWeightedFtsBm25(this.db, {
+        ftsTable: fts.chunkFts,
+        chunksTable: "chunks",
+        partition,
+        query: input.query,
+        mode: input.mode,
+        limit: groupBySourceId ? limit * 4 : limit,
+        offset: groupBySourceId ? 0 : offset,
+      });
+      rawHits = res.hits;
+    } else {
+      const allChunks = this.db
+        .prepare(
+          `SELECT rowid, chunk_id, source_kind, source_id, title, aliases, heading,
+                  start_line, end_line, spans_json, source_hash, updated_ms
+           FROM chunks WHERE partition = ?`,
+        )
+        .all(partition) as Array<{
+        rowid: number;
+        chunk_id: string;
+        source_kind: "vault" | "library";
+        source_id: string;
+        title: string;
+        aliases: string;
+        heading: string;
+        start_line: number;
+        end_line: number;
+        spans_json: string;
+        source_hash: string;
+        updated_ms: number;
+      }>;
+
+      const filteredRows = allChunks.filter((c) => {
+        const meta = parseSpanMeta(c.spans_json);
+        if (input.kind && meta.kind !== input.kind) return false;
+        if (input.type && meta.type !== input.type) return false;
+        if (input.tag && !(meta.tags ?? []).includes(input.tag)) return false;
+        if (input.assertionOrigin && meta.assertionOrigin !== input.assertionOrigin) return false;
+        if (input.updatedAfterMs !== undefined && c.updated_ms < input.updatedAfterMs) return false;
+        if (input.updatedBeforeMs !== undefined && c.updated_ms > input.updatedBeforeMs) return false;
+        return true;
+      });
+
+      const hydratedForTemp = this.hydrateChunks(
+        access,
+        filteredRows.map((r) => ({ chunkId: r.chunk_id, expectedHash: r.source_hash })),
+      );
+      const hydratedMap = new Map(hydratedForTemp.map((h) => [h.chunkId, h]));
+      const tempInput = [];
+      for (const row of filteredRows) {
+        const h = hydratedMap.get(row.chunk_id);
+        if (!h) {
+          continue;
+        }
+        tempInput.push({
+          rowid: row.rowid,
+          chunkId: row.chunk_id,
+          sourceKind: row.source_kind,
+          sourceId: row.source_id,
+          title: row.title,
+          aliases: row.aliases,
+          heading: row.heading,
+          startLine: row.start_line,
+          endLine: row.end_line,
+          spansJson: row.spans_json,
+          sourceHash: row.source_hash,
+          updatedMs: row.updated_ms,
+          titleTok: await tokenizeForIndex(row.title),
+          aliasesTok: await tokenizeForIndex(row.aliases),
+          headingTok: await tokenizeForIndex(row.heading),
+          bodyTok: await tokenizeForIndex(h.text),
+        });
+      }
+
+      const res = await queryFilteredTempFtsBm25(this.db, {
+        rows: tempInput,
+        query: input.query,
+        mode: input.mode,
+        limit: groupBySourceId ? limit * 4 : limit,
+        offset: groupBySourceId ? 0 : offset,
+      });
+      rawHits = res.hits;
+    }
+
+    const hydrated = this.hydrateChunks(
+      access,
+      rawHits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })),
+    );
+    const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
+
+    const results: VaultHydratedChunk[] = [];
+    const seenSources = new Set<string>();
+    for (const hit of rawHits) {
+      const body = hydratedMap.get(hit.chunkId);
+      if (!body) {
+        continue;
+      }
+      if (groupBySourceId) {
+        if (seenSources.has(hit.sourceId)) {
+          continue;
+        }
+        seenSources.add(hit.sourceId);
+      }
+      results.push({
+        ...body,
+        score: hit.score,
+        bm25: hit.bm25,
+      });
+    }
+
+    const baseResults = groupBySourceId ? results.slice(offset, offset + limit) : results;
+
+    if (!input.includeHistory) {
+      return baseResults;
+    }
+
+    const terms = await resolveQueryTerms(input.query);
+    if (terms.length === 0) {
+      return baseResults;
+    }
+    const expr = buildFtsMatchExpr(terms, input.mode ?? "any");
+    if (!expr) {
+      return baseResults;
+    }
+
+    const histRows = this.db
+      .prepare(
+        `SELECT e.entry_id, e.record_id, e.superseded_by, e.title, e.heading, e.body, e.path, e.source_hash,
+                bm25("${fts.historyFts}", 8.0, 6.0, 3.0, 1.0) AS bm25
+         FROM "${fts.historyFts}" AS hf
+         JOIN history_fts_entries AS e ON e.rowid = hf.rowid
+         WHERE "${fts.historyFts}" MATCH ? AND e.partition = ?
+         ORDER BY bm25 ASC
+         LIMIT ?`,
+      )
+      .all(expr, partition, limit) as Array<{
+      entry_id: string;
+      record_id: string;
+      superseded_by: string | null;
+      title: string;
+      heading: string;
+      body: string;
+      path: string;
+      source_hash: string;
+      bm25: number;
+    }>;
+
+    const histHits: VaultHydratedChunk[] = histRows
+      .filter((h) => !seenSources.has(h.record_id))
+      .map((h) => {
+        const mag = Math.max(0, -Number(h.bm25));
+        return {
+          chunkId: h.entry_id,
+          sourceKind: "vault",
+          sourceId: h.record_id,
+          title: h.title,
+          heading: h.heading,
+          path: h.path,
+          startLine: 1,
+          endLine: Math.max(1, h.body.split("\n").length),
+          startByte: 0,
+          endByte: Buffer.byteLength(h.body, "utf8"),
+          sourceHash: h.source_hash,
+          text: h.body,
+          bm25: Number(h.bm25),
+          score: mag / (1 + mag),
+          ...(h.superseded_by ? { supersededBy: h.superseded_by } : {}),
+        };
+      });
+
+    return [...baseResults, ...histHits].slice(0, limit);
+  }
+
+  /** Return partition-scoped `retrieval_vocabulary` and DF statistics. */
+  async getVocabulary(
+    access: VaultStorageAccess,
+    opts?: { prefix?: string; folded?: string; limit?: number },
+  ): Promise<Array<{ term: string; foldedTerm: string; df: number }>> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    const partition = partitionKey(access.scope);
+    const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 500)));
+
+    if (opts?.folded) {
+      return this.db
+        .prepare(
+          `SELECT term, folded_term AS foldedTerm, df
+           FROM retrieval_vocabulary
+           WHERE partition = ? AND folded_term = ?
+           ORDER BY df DESC, term ASC LIMIT ?`,
+        )
+        .all(partition, opts.folded, limit) as Array<{
+        term: string;
+        foldedTerm: string;
+        df: number;
+      }>;
+    }
+    if (opts?.prefix) {
+      const escaped = opts.prefix.replace(/[%_]/g, "");
+      return this.db
+        .prepare(
+          `SELECT term, folded_term AS foldedTerm, df
+           FROM retrieval_vocabulary
+           WHERE partition = ? AND (term LIKE ? OR folded_term LIKE ?)
+           ORDER BY df DESC, term ASC LIMIT ?`,
+        )
+        .all(partition, `${escaped}%`, `${escaped}%`, limit) as Array<{
+        term: string;
+        foldedTerm: string;
+        df: number;
+      }>;
+    }
+    return this.db
+      .prepare(
+        `SELECT term, folded_term AS foldedTerm, df
+         FROM retrieval_vocabulary
+         WHERE partition = ?
+         ORDER BY df DESC, term ASC LIMIT ?`,
+      )
+      .all(partition, limit) as Array<{ term: string; foldedTerm: string; df: number }>;
+  }
+
+  /** Return Top-64 weighted Explore summaries for records in the authorized partition. */
+  async getExploreSummaries(
+    access: VaultStorageAccess,
+  ): Promise<Array<{ sourceId: string; title: string; terms: Array<{ term: string; weight: number }> }>> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    const partition = partitionKey(access.scope);
+    const rows = this.db
+      .prepare("SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?")
+      .all(partition) as Array<{ source_id: string; title: string; summary_json: string }>;
+    return rows.map((r) => ({
+      sourceId: r.source_id,
+      title: r.title,
+      terms: JSON.parse(r.summary_json) as Array<{ term: string; weight: number }>,
+    }));
+  }
+
+  /** Return authorized readable Vault Markdown files for exact/regex `match` search. */
+  async listReadableTargets(
+    access: VaultStorageAccess,
+  ): Promise<Array<{ id: string; sourceKind: "vault"; path: string; relPath: string; title: string }>> {
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    const res = await this.vault.records(access, { limit: 10_000 });
+    return res.records.map((rec) => ({
+      id: rec.id,
+      sourceKind: "vault" as const,
+      path: path.join(this.vaultDir, partition, rec.path),
+      relPath: rec.path,
+      title: rec.title,
+    }));
+  }
+
+  /** List `evidence_anchors` rows in the caller's authorized partition. */
+  listEvidenceAnchors(
+    access: VaultStorageAccess,
+    opts?: { recordId?: string },
+  ): EvidenceAnchorRow[] {
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    const rows = (
+      opts?.recordId
+        ? this.db
+            .prepare(
+              `SELECT anchor_id, partition, record_id, source_kind, source_id, path, sha256,
+                      start_byte, end_byte, start_line, end_line, quote, state, similarity,
+                      relocated_start_byte, relocated_end_byte, relocated_start_line, relocated_end_line, checked_at
+               FROM evidence_anchors WHERE partition = ? AND record_id = ? ORDER BY anchor_id`,
+            )
+            .all(partition, opts.recordId)
+        : this.db
+            .prepare(
+              `SELECT anchor_id, partition, record_id, source_kind, source_id, path, sha256,
+                      start_byte, end_byte, start_line, end_line, quote, state, similarity,
+                      relocated_start_byte, relocated_end_byte, relocated_start_line, relocated_end_line, checked_at
+               FROM evidence_anchors WHERE partition = ? ORDER BY record_id, anchor_id`,
+            )
+            .all(partition)
+    ) as Array<{
+      anchor_id: string;
+      partition: string;
+      record_id: string;
+      source_kind: "vault" | "library";
+      source_id: string;
+      path: string;
+      sha256: string;
+      start_byte: number;
+      end_byte: number;
+      start_line: number;
+      end_line: number;
+      quote: string;
+      state: EvidenceAnchorRow["state"];
+      similarity: number | null;
+      relocated_start_byte: number | null;
+      relocated_end_byte: number | null;
+      relocated_start_line: number | null;
+      relocated_end_line: number | null;
+      checked_at: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      anchorId: r.anchor_id,
+      partition: r.partition,
+      recordId: r.record_id,
+      sourceKind: r.source_kind,
+      sourceId: r.source_id,
+      path: r.path,
+      sha256: r.sha256,
+      startByte: r.start_byte,
+      endByte: r.end_byte,
+      startLine: r.start_line,
+      endLine: r.end_line,
+      quote: r.quote,
+      state: r.state,
+      similarity: r.similarity,
+      relocatedStartByte: r.relocated_start_byte,
+      relocatedEndByte: r.relocated_end_byte,
+      relocatedStartLine: r.relocated_start_line,
+      relocatedEndLine: r.relocated_end_line,
+      checkedAt: r.checked_at,
+    }));
+  }
+
+  /** Insert or update `evidence_anchors` rows in `state.sqlite` for `access.scope`. */
+  upsertEvidenceAnchors(
+    access: VaultStorageAccess,
+    anchors: ReadonlyArray<EvidenceAnchorRow>,
+  ): void {
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    const now = new Date().toISOString();
+    runImmediateTx(this.db, () => {
+      const stmt = this.db.prepare(
+        `INSERT INTO evidence_anchors (
+          anchor_id, partition, record_id, source_kind, source_id, path, sha256,
+          start_byte, end_byte, start_line, end_line, quote, state,
+          similarity, relocated_start_byte, relocated_end_byte, relocated_start_line, relocated_end_line,
+          checked_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anchor_id) DO UPDATE SET
+          record_id = excluded.record_id,
+          source_kind = excluded.source_kind,
+          source_id = excluded.source_id,
+          path = excluded.path,
+          sha256 = excluded.sha256,
+          start_byte = excluded.start_byte,
+          end_byte = excluded.end_byte,
+          start_line = excluded.start_line,
+          end_line = excluded.end_line,
+          quote = excluded.quote,
+          state = excluded.state,
+          similarity = excluded.similarity,
+          relocated_start_byte = excluded.relocated_start_byte,
+          relocated_end_byte = excluded.relocated_end_byte,
+          relocated_start_line = excluded.relocated_start_line,
+          relocated_end_line = excluded.relocated_end_line,
+          checked_at = excluded.checked_at,
+          updated_at = excluded.updated_at`,
+      );
+      for (const a of anchors) {
+        stmt.run(
+          a.anchorId,
+          partition,
+          a.recordId ?? "",
+          a.sourceKind,
+          a.sourceId,
+          a.path,
+          a.sha256,
+          a.startByte,
+          a.endByte,
+          a.startLine,
+          a.endLine,
+          a.quote,
+          a.state ?? "unverified",
+          a.similarity ?? null,
+          a.relocatedStartByte ?? null,
+          a.relocatedEndByte ?? null,
+          a.relocatedStartLine ?? null,
+          a.relocatedEndLine ?? null,
+          a.checkedAt ?? null,
+          now,
+        );
+      }
+    });
+  }
+
+  /**
+   * Reconcile `evidence_anchors` for `access.scope`, reading `"vault"` artifacts directly
+   * from `<vaultDir>/<partition>/` and applying `libraryTargets` for `"library"` anchors.
+   */
+  async reconcileAnchors(
+    access: VaultStorageAccess,
+    libraryTargets: Record<string, AnchorTargetInfo> = {},
+    opts?: { recordId?: string },
+  ): Promise<EvidenceAnchorRow[]> {
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    const partDir = path.resolve(this.vaultDir, partition);
+
+    const updated = await reconcileStoreAnchors(
+      this.db,
+      (anchor): AnchorTargetInfo => {
+        if (anchor.sourceKind === "library") {
+          const byId = libraryTargets[anchor.anchorId];
+          if (byId) {
+            return byId;
+          }
+          const byKey = libraryTargets[`${anchor.sourceId}|${anchor.path}`];
+          if (byKey) {
+            return byKey;
+          }
+          return { reachable: false, exists: false, text: null, sha256: null };
+        }
+
+        const absPath = path.resolve(partDir, anchor.path);
+        const rel = path.relative(partDir, absPath);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+          return { reachable: true, exists: false, text: null, sha256: null };
+        }
+        try {
+          const st = lstatSync(absPath);
+          if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) {
+            return { reachable: true, exists: false, text: null, sha256: null };
+          }
+          const rawBuf = readFileSync(absPath);
+          return {
+            reachable: true,
+            exists: true,
+            text: rawBuf.toString("utf8").replace(/\r\n?/g, "\n"),
+            sha256: digest(rawBuf),
+          };
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+            return { reachable: true, exists: false, text: null, sha256: null };
+          }
+          return { reachable: false, exists: false, text: null, sha256: null };
+        }
+      },
+      { partition, recordId: opts?.recordId },
+    );
+
+    if (updated.length > 0) {
+      this.emitChanged(partition, "anchors-reconciled", { count: updated.length });
+    }
+    return updated;
+  }
+
+  /** Append a `session_activity` audit row in `state.sqlite`. */
+  logActivity(
+    access: VaultStorageAccess,
+    input: { action: string; summary: string; detail?: unknown },
+  ): void {
+    access.assertCurrent();
+    this.recordActivityRow(access, input.action, input.summary, input.detail);
+  }
+
+  /** Query `session_activity` rows strictly within `access.scope`. */
+  listActivity(
+    access: VaultStorageAccess,
+    opts?: { limit?: number; offset?: number },
+  ): SessionActivityRow[] {
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    const limit = Math.max(1, Math.min(500, Math.floor(opts?.limit ?? 50)));
+    const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+    const rows = this.db
+      .prepare(
+        `SELECT id, partition, agent_id, session_id, session_key, source, action, summary, detail_json, created_at
+         FROM session_activity
+         WHERE partition = ?
+         ORDER BY id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(partition, limit, offset) as Array<{
+      id: number;
+      partition: string;
+      agent_id: string;
+      session_id: string | null;
+      session_key: string | null;
+      source: string;
+      action: string;
+      summary: string;
+      detail_json: string | null;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      partition: r.partition,
+      agentId: r.agent_id,
+      ...(r.session_id ? { sessionId: r.session_id } : {}),
+      ...(r.session_key ? { sessionKey: r.session_key } : {}),
+      source: r.source,
+      action: r.action,
+      summary: r.summary,
+      ...(r.detail_json ? { detail: JSON.parse(r.detail_json) as unknown } : {}),
+      createdAt: r.created_at,
+    }));
+  }
+
+  /** Close `LiveState` watchers and SQLite handle cleanly. */
+  async close(): Promise<void> {
+    await this.liveState.close();
+    this.db.close();
+  }
+}
+
+export { buildExploreSummary };

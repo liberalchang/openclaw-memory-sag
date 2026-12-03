@@ -1,0 +1,194 @@
+import type { DatabaseSync } from "node:sqlite";
+import { ensureDatabaseSchema, tableExists, type SchemaDefinition } from "../host-compat/sqlite.js";
+
+const V1_LIBRARY_TABLES = [
+  "library_files",
+  "library_chunks",
+  "chunk_fts_library",
+  "chunk_vocab_library",
+  "library_retrieval_vocabulary",
+  "library_term_df",
+  "library_extracted_texts",
+  "library_explore_summaries",
+  "library_upload_sessions",
+  "library_upload_chunks",
+  "library_mounted_roots",
+  "metadata",
+] as const;
+
+/**
+ * Shared user-level `library.sqlite` schema definition (`sag_schema`, store `"library"`).
+ * Stores registered uploads & `mountedRoots`, chunks, Contentless FTS5 + `fts5vocab`,
+ * vocabulary/DF, zlib-compressed binary text snapshots, and Explore summaries.
+ */
+export const LIBRARY_SCHEMA: SchemaDefinition = {
+  store: "library",
+  detect(db: DatabaseSync): number | undefined {
+    const userTables = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'",
+      )
+      .all() as Array<{ name: string }>;
+    if (userTables.length === 0) {
+      return 0;
+    }
+    if (V1_LIBRARY_TABLES.every((name) => tableExists(db, name))) {
+      return 1;
+    }
+    return undefined;
+  },
+  steps: [
+    {
+      version: 1,
+      apply(db: DatabaseSync) {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS library_files (
+            file_id TEXT PRIMARY KEY,
+            origin TEXT NOT NULL CHECK (origin IN ('upload', 'mounted')),
+            root_id TEXT NOT NULL DEFAULT '',
+            rel_path TEXT NOT NULL,
+            abs_path TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+            format TEXT NOT NULL DEFAULT 'text',
+            size_bytes INTEGER NOT NULL,
+            mtime_ms INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            stores_json TEXT NOT NULL DEFAULT '[]',
+            agents_json TEXT NOT NULL DEFAULT '[]',
+            parse_status TEXT NOT NULL CHECK (parse_status IN ('ready', 'needs_ocr', 'error', 'pending')),
+            page_count INTEGER,
+            issue TEXT,
+            dirty INTEGER NOT NULL DEFAULT 0,
+            uploaded_by TEXT,
+            uploaded_at TEXT,
+            indexed_at TEXT,
+            updated_ms INTEGER NOT NULL,
+            UNIQUE (origin, root_id, rel_path)
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_library_files_dirty ON library_files(dirty);
+          CREATE INDEX IF NOT EXISTS idx_library_files_origin ON library_files(origin, root_id);
+
+          CREATE TABLE IF NOT EXISTS library_chunks (
+            chunk_id TEXT PRIMARY KEY,
+            partition TEXT NOT NULL DEFAULT 'library',
+            source_kind TEXT NOT NULL DEFAULT 'library',
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            aliases TEXT NOT NULL DEFAULT '',
+            heading TEXT NOT NULL DEFAULT '',
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            spans_json TEXT NOT NULL DEFAULT '{}',
+            source_hash TEXT NOT NULL,
+            updated_ms INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,
+            start_byte INTEGER NOT NULL,
+            end_byte INTEGER NOT NULL,
+            page INTEGER,
+            sheet TEXT
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_library_chunks_source ON library_chunks(source_id, ordinal);
+
+          CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts_library USING fts5(
+            title,
+            aliases,
+            heading,
+            body,
+            content='',
+            contentless_delete=1,
+            tokenize='unicode61'
+          );
+
+          CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vocab_library USING fts5vocab(
+            chunk_fts_library,
+            row
+          );
+
+          CREATE TABLE IF NOT EXISTS library_retrieval_vocabulary (
+            term TEXT PRIMARY KEY,
+            folded_term TEXT NOT NULL,
+            df INTEGER NOT NULL DEFAULT 1
+          ) STRICT;
+
+          CREATE INDEX IF NOT EXISTS idx_library_retrieval_vocabulary_folded
+            ON library_retrieval_vocabulary(folded_term);
+
+          CREATE TABLE IF NOT EXISTS library_term_df (
+            term TEXT PRIMARY KEY,
+            df INTEGER NOT NULL
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS library_extracted_texts (
+            file_id TEXT PRIMARY KEY REFERENCES library_files(file_id) ON DELETE CASCADE,
+            source_hash TEXT NOT NULL,
+            encoding TEXT NOT NULL,
+            normalized_text_zlib BLOB NOT NULL,
+            byte_length INTEGER NOT NULL,
+            updated_ms INTEGER NOT NULL
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS library_explore_summaries (
+            file_id TEXT PRIMARY KEY REFERENCES library_files(file_id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            updated_ms INTEGER NOT NULL
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS library_upload_sessions (
+            request_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            stores_json TEXT NOT NULL DEFAULT '[]',
+            agents_json TEXT NOT NULL DEFAULT '[]',
+            received_bytes INTEGER NOT NULL DEFAULT 0,
+            completed_file_id TEXT,
+            receipt_json TEXT,
+            updated_ms INTEGER NOT NULL
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS library_upload_chunks (
+            request_id TEXT NOT NULL REFERENCES library_upload_sessions(request_id) ON DELETE CASCADE,
+            offset INTEGER NOT NULL,
+            hash TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            final INTEGER NOT NULL,
+            data BLOB NOT NULL,
+            PRIMARY KEY (request_id, offset)
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS library_mounted_roots (
+            root_id TEXT PRIMARY KEY,
+            path TEXT NOT NULL,
+            real_path TEXT NOT NULL,
+            label TEXT,
+            stores_json TEXT NOT NULL DEFAULT '[]',
+            agents_json TEXT NOT NULL DEFAULT '[]',
+            exclude_globs_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            reachable INTEGER NOT NULL DEFAULT 1,
+            last_scan_at TEXT,
+            error TEXT
+          ) STRICT;
+
+          CREATE TABLE IF NOT EXISTS metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          ) STRICT;
+
+          INSERT INTO metadata (key, value)
+          VALUES ('version', '1')
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+        `);
+      },
+    },
+  ],
+};
+
+/** Ensure `library.sqlite` is migrated to the latest schema version. */
+export function ensureLibrarySchema(db: DatabaseSync): void {
+  ensureDatabaseSchema(db, LIBRARY_SCHEMA);
+}

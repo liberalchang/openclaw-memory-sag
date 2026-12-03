@@ -1,0 +1,268 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { LibraryConfig, MountedRootConfig } from "../config/schema.js";
+import type { AnchorTargetInfo } from "../evidence/anchor.js";
+import { type FtsMatchMode } from "../storage/fts-utils.js";
+export type LibraryStorageOptions = {
+    libraryRoot: string;
+    db: DatabaseSync;
+    stateDir: string;
+    allowedMountBases?: string[];
+    maxUploadBytes?: number;
+    chunkChars?: number;
+    overlapChars?: number;
+    maxParsedTextBytes?: number;
+    prepareBudgetBytes?: number;
+    mountedRoots?: MountedRootConfig[];
+    watch?: boolean;
+    onChanged?: (event: {
+        reason: string;
+        payload?: unknown;
+    }) => void;
+};
+export type LibraryUploadChunkInput = {
+    requestId: string;
+    filename: string;
+    mediaType?: string;
+    offset: number;
+    data: string;
+    final: boolean;
+    stores?: string[];
+    agents?: string[];
+    uploadedBy?: string;
+    canReadLibrary?: boolean;
+};
+export type LibraryUploadResult = {
+    requestId: string;
+    state: "uploading" | "completed";
+    receivedBytes: number;
+    file?: LibraryFileSummary;
+};
+export type LibraryAttachWorkspaceInput = {
+    requestId?: string;
+    filePath: string;
+    workspaceDir: string;
+    sha256?: string;
+    filename?: string;
+    mediaType?: string;
+    stores?: string[];
+    agents?: string[];
+    uploadedBy?: string;
+    sandboxed?: boolean;
+    canReadLibrary?: boolean;
+};
+export type LibraryFileSummary = {
+    fileId: string;
+    origin: "upload" | "mounted";
+    rootId: string;
+    path: string;
+    relPath: string;
+    absPath: string;
+    filename: string;
+    mediaType: string;
+    format: string;
+    sizeBytes: number;
+    mtimeMs: number;
+    sha256: string;
+    stores: string[];
+    agents: string[];
+    parseStatus: "ready" | "needs_ocr" | "error" | "pending";
+    pageCount?: number;
+    issue?: string;
+    dirty: boolean;
+    firstChunkId: string | null;
+    uploadedBy?: string;
+    uploadedAt?: string;
+    indexedAt?: string;
+};
+export type HydratedLibraryChunk = {
+    chunkId: string;
+    sourceKind: "library";
+    sourceId: string;
+    title: string;
+    filename: string;
+    path: string;
+    heading: string;
+    startLine: number;
+    endLine: number;
+    startByte: number;
+    endByte: number;
+    page?: number;
+    sheet?: string;
+    sha256: string;
+    text: string;
+    score?: number;
+    bm25?: number;
+};
+/**
+ * Shared user-level Library storage engine managing `<stateDir>/memory-sag/library/`,
+ * 48 KiB chunked uploads, read-only `mountedRoots` scanning (128 MiB prep budget),
+ * Contentless FTS5 (`chunk_fts_library`), compressed binary snapshots, and SHA-256 hydration.
+ */
+export declare class LibraryStorage {
+    readonly libraryRoot: string;
+    readonly uploadsDir: string;
+    readonly db: DatabaseSync;
+    readonly stateDir: string;
+    private allowedMountBases;
+    private maxUploadBytes;
+    private chunkChars;
+    private overlapChars;
+    private maxParsedTextBytes;
+    private prepareBudgetBytes;
+    private mountedRoots;
+    private readonly watchEnabled;
+    private readonly liveState;
+    private readonly onChanged?;
+    constructor(options: LibraryStorageOptions);
+    private emitChanged;
+    private loadPersistedRoots;
+    private syncLiveWatchRoots;
+    private refreshTermVocabulary;
+    private deleteFileChunksAndIndex;
+    private persistPreparedDocument;
+    /** Validate and apply updated `LibraryConfig` (`mountedRoots`, budgets, chunk params). */
+    reconfigure(config: Partial<LibraryConfig>): Promise<void>;
+    /** Incrementally scan enabled `mountedRoots` and re-index any dirty uploaded files. */
+    rescan(opts?: {
+        rootId?: string;
+    }): Promise<{
+        scannedRoots: number;
+        indexedFiles: number;
+        removedFiles: number;
+    }>;
+    /** Receive a sequential `<= 48 KiB` Base64 upload chunk and index atomically upon `final=true`. */
+    uploadChunk(input: LibraryUploadChunkInput): Promise<LibraryUploadResult>;
+    /** Convenience helper streaming an in-memory `Buffer` through 48 KiB `uploadChunk`. */
+    uploadBuffer(input: {
+        filename: string;
+        buffer: Buffer;
+        mediaType?: string;
+        stores?: string[];
+        agents?: string[];
+        uploadedBy?: string;
+        requestId?: string;
+        canReadLibrary?: boolean;
+    }): Promise<LibraryFileSummary>;
+    /** Safely stream a host workspace file into the shared Library upload pool via 48 KiB chunks. */
+    attachWorkspaceFile(input: LibraryAttachWorkspaceInput): Promise<LibraryFileSummary>;
+    /** Physically delete an uploaded file and clean its derived Library index (never mutating Vault records). */
+    deleteUpload(fileId: string, opts?: {
+        canReadLibrary?: boolean;
+    }): Promise<{
+        deleted: boolean;
+    }>;
+    /** List Library files visible to the caller's `storeKey`/`agentId`. */
+    listFiles(filter?: {
+        storeKey?: string;
+        agentId?: string;
+        origin?: "upload" | "mounted";
+        parseStatus?: string;
+        rootId?: string;
+        canReadLibrary?: boolean;
+    }): LibraryFileSummary[];
+    private getRootRealPath;
+    private verifyAndReadDiskFile;
+    private markFileDirty;
+    private extractNormalizedTextForVerifiedFile;
+    /**
+     * Hydrate Library chunks after verifying current disk SHA-256 and ACL visibility.
+     * Stale externally-modified files are skipped cleanly and marked `dirty = 1` for re-indexing.
+     */
+    hydrateChunks(items: ReadonlyArray<{
+        chunkId: string;
+        expectedHash?: string;
+    }>, opts?: {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): Promise<HydratedLibraryChunk[]>;
+    /** Safely read a line/page window of a Library file while verifying ACL and SHA-256 parity. */
+    readFileWindow(input: {
+        fileId: string;
+        startLine?: number;
+        endLine?: number;
+        page?: number;
+        maxChars?: number;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): Promise<{
+        fileId: string;
+        filename: string;
+        path: string;
+        sha256: string;
+        stale: boolean;
+        startLine: number;
+        endLine: number;
+        totalLines: number;
+        text: string;
+    }>;
+    /** Search shared Library Contentless FTS5 enforcing store/agent ACLs and SHA-256 hydration. */
+    searchFts(input: {
+        query: string;
+        storeKey?: string;
+        agentId?: string;
+        mode?: FtsMatchMode;
+        limit?: number;
+        offset?: number;
+        updatedAfterMs?: number;
+        updatedBeforeMs?: number;
+        canReadLibrary?: boolean;
+    }): Promise<HydratedLibraryChunk[]>;
+    /** Return `library_retrieval_vocabulary` entries and DF counts. */
+    getVocabulary(opts?: {
+        prefix?: string;
+        folded?: string;
+        limit?: number;
+        canReadLibrary?: boolean;
+    }): Array<{
+        term: string;
+        foldedTerm: string;
+        df: number;
+    }>;
+    /** Return Top-64 Explore summaries visible to the caller's `storeKey`/`agentId`. */
+    getExploreSummaries(opts?: {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): Array<{
+        fileId: string;
+        title: string;
+        terms: Array<{
+            term: string;
+            weight: number;
+        }>;
+    }>;
+    /** List authorized readable Library files on disk for exact/regex `match` search. */
+    listReadableTargets(opts?: {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): Array<{
+        id: string;
+        sourceKind: "library";
+        path: string;
+        relPath: string;
+        title: string;
+    }>;
+    /**
+     * Synchronously inspect an anchor target file for 5-state relocation, reading text files
+     * directly and binary formats (`PDF/DOCX/XLSX/PPTX/EPUB`) from `library_extracted_texts`.
+     */
+    checkAnchorTarget(input: {
+        sourceKind?: "vault" | "library";
+        sourceId: string;
+        path?: string;
+        sha256?: string;
+    }): AnchorTargetInfo;
+    /** Async companion to `checkAnchorTarget` that parses modified binary files on demand. */
+    checkAnchorTargetAsync(input: {
+        sourceKind?: "vault" | "library";
+        sourceId: string;
+        path?: string;
+        sha256?: string;
+    }): Promise<AnchorTargetInfo>;
+    /** Close `LiveState` watchers and SQLite handle cleanly. */
+    close(): Promise<void>;
+}
+//# sourceMappingURL=storage.d.ts.map

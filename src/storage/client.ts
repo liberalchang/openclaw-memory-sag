@@ -1,0 +1,299 @@
+import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
+import type { LibraryClientLike } from "../stores/stores.js";
+import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
+import type {
+  AttachFileInput,
+  AttachInput,
+  AttachOutput,
+  ConnectionsQueryInput,
+  CorrectInput,
+  EditBodyInput,
+  EvidenceReadInput,
+  RecordsQueryInput,
+  RememberInput,
+  RememberOutput,
+  SavePageInput,
+  VaultReceipt,
+  VaultStorageAccess,
+  WithdrawInput,
+} from "../vault/storage.js";
+import type {
+  SessionActivityRow,
+  StorageHost,
+  VaultFtsSearchInput,
+  VaultHydratedChunk,
+} from "./host.js";
+import { serializeVaultAccess, WorkerRpcTransport } from "./rpc.js";
+
+const STORAGE_WORKER_ENTRY = "./dist/src/storage/worker.js";
+
+export type StorageClientOptions = {
+  storeKey: string;
+  vaultId: string;
+  storeDir: string;
+  stateDbPath: string;
+  vaultDir: string;
+  writesEnabled?: boolean;
+  hubPercentile?: number;
+  chunkChars?: number;
+  overlapChars?: number;
+  gitExecutable?: string;
+  idleTimeoutMs?: number;
+  sdkUrls?: Record<string, string>;
+};
+
+export type LibraryAnchorResolverLike = Pick<LibraryClientLike, "dispose"> & {
+  checkAnchorTarget?(input: {
+    sourceKind?: "vault" | "library";
+    sourceId: string;
+    path?: string;
+    sha256?: string;
+  }): Promise<AnchorTargetInfo> | AnchorTargetInfo;
+};
+
+/**
+ * Main-thread RPC client for a Store's dedicated `Storage Worker`, bridging `VaultStorage`,
+ * per-partition Contentless FTS5, `evidence_anchors`, `session_activity`, and `LiveState`.
+ */
+export class StorageClient implements StoreClientLike {
+  [key: string]: unknown;
+  readonly storeKey: string;
+  readonly vaultId: string;
+  private readonly transport: WorkerRpcTransport;
+
+  constructor(options: StorageClientOptions) {
+    this.storeKey = options.storeKey;
+    this.vaultId = options.vaultId;
+    this.transport = new WorkerRpcTransport({
+      name: `StorageClient(${options.storeKey})`,
+      workerEntry: STORAGE_WORKER_ENTRY,
+      idleTimeoutMs: options.idleTimeoutMs,
+      sdkUrls: options.sdkUrls,
+      buildWorkerData: (sab, sdkUrls) => ({
+        storeKey: options.storeKey,
+        vaultId: options.vaultId,
+        storeDir: options.storeDir,
+        stateDbPath: options.stateDbPath,
+        vaultDir: options.vaultDir,
+        sab,
+        writesEnabled: options.writesEnabled,
+        hubPercentile: options.hubPercentile,
+        chunkChars: options.chunkChars,
+        overlapChars: options.overlapChars,
+        gitExecutable: options.gitExecutable,
+        sdkUrls,
+      }),
+    });
+  }
+
+  /** Subscribe to worker `changed` notifications. */
+  onChanged(listener: (event: StoreChangedEvent) => void): () => void {
+    return this.transport.onChanged(listener);
+  }
+
+  private callWithAccess<T>(
+    method: string,
+    access: VaultStorageAccess,
+    extra: Record<string, unknown> = {},
+  ): Promise<T> {
+    return this.transport.call<T>(
+      method,
+      { access: serializeVaultAccess(access), ...extra },
+      access.assertCurrent,
+    );
+  }
+
+  status(access: VaultStorageAccess): ReturnType<StorageHost["status"]> {
+    return this.callWithAccess("status", access);
+  }
+
+  savePage(access: VaultStorageAccess, input: SavePageInput): Promise<VaultReceipt> {
+    return this.callWithAccess("savePage", access, { input });
+  }
+
+  remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput> {
+    return this.callWithAccess("remember", access, { input });
+  }
+
+  editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt> {
+    return this.callWithAccess("editBody", access, { input });
+  }
+
+  correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt> {
+    return this.callWithAccess("correct", access, { input });
+  }
+
+  withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt> {
+    return this.callWithAccess("withdraw", access, { input });
+  }
+
+  history(
+    access: VaultStorageAccess,
+    input?: { offset?: number; limit?: number; id?: string },
+  ): Promise<ReturnType<StorageHost["history"]>> {
+    return this.callWithAccess("history", access, { input });
+  }
+
+  mutation(
+    access: VaultStorageAccess,
+    requestId: string,
+  ): Promise<ReturnType<StorageHost["mutation"]>> {
+    return this.callWithAccess("mutation", access, { requestId });
+  }
+
+  record(
+    access: VaultStorageAccess,
+    input: { id: string; historical?: boolean },
+  ): ReturnType<StorageHost["record"]> {
+    return this.callWithAccess("record", access, { input });
+  }
+
+  records(
+    access: VaultStorageAccess,
+    input?: RecordsQueryInput,
+  ): ReturnType<StorageHost["records"]> {
+    return this.callWithAccess("records", access, { input });
+  }
+
+  connections(
+    access: VaultStorageAccess,
+    input: ConnectionsQueryInput,
+  ): ReturnType<StorageHost["connections"]> {
+    return this.callWithAccess("connections", access, { input });
+  }
+
+  attach(access: VaultStorageAccess, input: AttachInput): Promise<AttachOutput> {
+    return this.callWithAccess("attach", access, { input });
+  }
+
+  attachFile(access: VaultStorageAccess, input: AttachFileInput): Promise<AttachOutput> {
+    return this.callWithAccess("attachFile", access, { input });
+  }
+
+  evidenceRead(
+    access: VaultStorageAccess,
+    input: EvidenceReadInput,
+  ): ReturnType<StorageHost["evidenceRead"]> {
+    return this.callWithAccess("evidenceRead", access, { input });
+  }
+
+  readRawFile(access: VaultStorageAccess, relPath: string): Promise<string> {
+    return this.callWithAccess("readRawFile", access, { relPath });
+  }
+
+  syncIndex(access: VaultStorageAccess): ReturnType<StorageHost["syncIndex"]> {
+    return this.callWithAccess("syncIndex", access);
+  }
+
+  searchFts(
+    access: VaultStorageAccess,
+    input: VaultFtsSearchInput,
+  ): Promise<VaultHydratedChunk[]> {
+    return this.callWithAccess("searchFts", access, { input });
+  }
+
+  hydrateChunks(
+    access: VaultStorageAccess,
+    items: ReadonlyArray<{ chunkId: string; expectedHash?: string }>,
+  ): Promise<VaultHydratedChunk[]> {
+    return this.callWithAccess("hydrateChunks", access, { items });
+  }
+
+  getVocabulary(
+    access: VaultStorageAccess,
+    opts?: { prefix?: string; folded?: string; limit?: number },
+  ): ReturnType<StorageHost["getVocabulary"]> {
+    return this.callWithAccess("getVocabulary", access, { opts });
+  }
+
+  getExploreSummaries(
+    access: VaultStorageAccess,
+  ): ReturnType<StorageHost["getExploreSummaries"]> {
+    return this.callWithAccess("getExploreSummaries", access);
+  }
+
+  listReadableTargets(
+    access: VaultStorageAccess,
+  ): ReturnType<StorageHost["listReadableTargets"]> {
+    return this.callWithAccess("listReadableTargets", access);
+  }
+
+  listEvidenceAnchors(
+    access: VaultStorageAccess,
+    opts?: { recordId?: string },
+  ): Promise<EvidenceAnchorRow[]> {
+    return this.callWithAccess("listEvidenceAnchors", access, { opts });
+  }
+
+  upsertEvidenceAnchors(
+    access: VaultStorageAccess,
+    anchors: ReadonlyArray<EvidenceAnchorRow>,
+  ): Promise<void> {
+    return this.callWithAccess<null>("upsertEvidenceAnchors", access, { anchors }).then(
+      () => undefined,
+    );
+  }
+
+  /**
+   * Reconcile `evidence_anchors` in `state.sqlite`, resolving any `"library"` citations
+   * through `libraryClient` (deduplicated per source) while `"vault"` anchors resolve in worker.
+   */
+  async reconcileAnchors(
+    access: VaultStorageAccess,
+    libraryClient?:
+      | LibraryAnchorResolverLike
+      | ((anchor: EvidenceAnchorRow) => Promise<AnchorTargetInfo> | AnchorTargetInfo),
+    opts?: { recordId?: string },
+  ): Promise<EvidenceAnchorRow[]> {
+    const anchors = await this.listEvidenceAnchors(access, opts);
+    const libTargets: Record<string, AnchorTargetInfo> = {};
+    const cache = new Map<string, AnchorTargetInfo>();
+
+    for (const anchor of anchors) {
+      if (anchor.sourceKind !== "library") {
+        continue;
+      }
+      const key = `${anchor.sourceId}|${anchor.path}`;
+      let resolved = cache.get(key);
+      if (!resolved) {
+        if (typeof libraryClient === "function") {
+          resolved = await libraryClient(anchor);
+        } else if (libraryClient?.checkAnchorTarget && access.canReadLibrary) {
+          resolved = await libraryClient.checkAnchorTarget({
+            sourceKind: "library",
+            sourceId: anchor.sourceId,
+            path: anchor.path,
+            sha256: anchor.sha256,
+          });
+        } else {
+          resolved = { reachable: false, exists: false, text: null, sha256: null };
+        }
+        cache.set(key, resolved);
+      }
+      libTargets[key] = resolved;
+    }
+
+    return this.callWithAccess("reconcileAnchors", access, {
+      libraryTargets: libTargets,
+      opts,
+    });
+  }
+
+  logActivity(
+    access: VaultStorageAccess,
+    input: { action: string; summary: string; detail?: unknown },
+  ): Promise<void> {
+    return this.callWithAccess<null>("logActivity", access, { input }).then(() => undefined);
+  }
+
+  listActivity(
+    access: VaultStorageAccess,
+    opts?: { limit?: number; offset?: number },
+  ): Promise<SessionActivityRow[]> {
+    return this.callWithAccess("listActivity", access, { opts });
+  }
+
+  dispose(): Promise<void> {
+    return this.transport.dispose();
+  }
+}
