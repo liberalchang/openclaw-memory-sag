@@ -1,5 +1,5 @@
 /**
- * OpenClaw memory-sag 插件入口（初始化脚手架，待补充具体功能与契约）。
+ * OpenClaw memory-sag 插件入口（初始化脚手架，待 Task 7 切换至完整 memory-sag 入口与契约）。
  */
 declare const memorySagPlugin: {
     id: string;

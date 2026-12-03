@@ -19,6 +19,6 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["index.ts", "src/**/*.ts"],
-  "exclude": ["dist", "tests", "node_modules"]
+  "include": ["index.ts", "src/**/*.ts", "types/**/*.d.ts"],
+  "exclude": ["dist", "tests", "node_modules", "src/control-ui"]
 }

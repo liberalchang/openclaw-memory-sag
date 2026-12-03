@@ -1,0 +1,232 @@
+import { Type } from "typebox";
+import { Check, Errors } from "typebox/value";
+import { DEFAULT_CHUNK_CHARS, DEFAULT_HUB_PERCENTILE, DEFAULT_MAINTENANCE_SCHEDULE, DEFAULT_MAX_PARSED_TEXT_BYTES, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_OVERLAP_CHARS, DEFAULT_PREPARE_BUDGET_BYTES, DEFAULT_RECALL_GATE_TIMEOUT_MS, DEFAULT_SCORING_BATCH_TOKEN_BUDGET, DEFAULT_SCORING_MAX_CONCURRENCY, DEFAULT_SCORING_TIMEOUT_MS, } from "./defaults.js";
+export const STORE_KEY_PATTERN = "^[a-z][a-z0-9-]{0,47}$";
+export const AGENT_ID_PATTERN = "^[a-z][a-z0-9_-]{0,63}$";
+export const NamedStoreSchema = Type.Object({
+    label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+    agents: Type.Array(Type.String({ pattern: AGENT_ID_PATTERN }), { maxItems: 100 }),
+}, { additionalProperties: false });
+export const ScoringProviderSchema = Type.Union([
+    Type.Literal("auto"),
+    Type.Literal("host-decisions"),
+    Type.Literal("rerank-http"),
+    Type.Literal("jev-http"),
+    Type.Literal("bm25-only"),
+]);
+export const ScoringConfigSchema = Type.Object({
+    provider: Type.Optional(ScoringProviderSchema),
+    baseUrl: Type.Optional(Type.String({ maxLength: 2048 })),
+    path: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    apiKey: Type.Optional(Type.String({ maxLength: 1024 })),
+    model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+    allowPrivateNetwork: Type.Optional(Type.Boolean()),
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000 })),
+    maxConcurrency: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
+    batchTokenBudget: Type.Optional(Type.Integer({ minimum: 500, maximum: 512_000 })),
+}, { additionalProperties: false });
+export const MountedRootSchema = Type.Object({
+    id: Type.String({
+        minLength: 1,
+        maxLength: 64,
+        pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+    }),
+    path: Type.String({ minLength: 1, maxLength: 1024 }),
+    label: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
+    stores: Type.Optional(Type.Array(Type.String({ pattern: STORE_KEY_PATTERN }), { maxItems: 100 })),
+    agents: Type.Optional(Type.Array(Type.String({ pattern: AGENT_ID_PATTERN }), { maxItems: 100 })),
+    excludeGlobs: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { maxItems: 200 })),
+    enabled: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+export const OcrConfigSchema = Type.Object({
+    enabled: Type.Optional(Type.Boolean()),
+    provider: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("vlm-http"), Type.Literal("ocr-http")])),
+    baseUrl: Type.Optional(Type.String({ maxLength: 2048 })),
+    apiKey: Type.Optional(Type.String({ maxLength: 1024 })),
+    model: Type.Optional(Type.String({ maxLength: 256 })),
+}, { additionalProperties: false });
+export const LibraryConfigSchema = Type.Object({
+    maxUploadBytes: Type.Optional(Type.Integer({ minimum: 1024, maximum: 1_073_741_824 })),
+    chunkChars: Type.Optional(Type.Integer({ minimum: 400, maximum: 12_000 })),
+    overlapChars: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
+    maxParsedTextBytes: Type.Optional(Type.Integer({ minimum: 65_536, maximum: 134_217_728 })),
+    prepareBudgetBytes: Type.Optional(Type.Integer({ minimum: 1_048_576, maximum: 1_073_741_824 })),
+    allowedMountBases: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), { maxItems: 64 })),
+    mountedRoots: Type.Optional(Type.Array(MountedRootSchema, { maxItems: 64 })),
+    ocr: Type.Optional(OcrConfigSchema),
+}, { additionalProperties: false });
+export const RecallGateConfigSchema = Type.Object({
+    mode: Type.Optional(Type.Union([Type.Literal("off"), Type.Literal("shadow"), Type.Literal("live")])),
+    includeLibrary: Type.Optional(Type.Boolean()),
+    candidates: Type.Optional(Type.Union([Type.Literal("keyword"), Type.Literal("model")])),
+    highThreshold: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+    mediumThreshold: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+    skipHintBelow: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+    excerpts: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
+    excerptChars: Type.Optional(Type.Integer({ minimum: 100, maximum: 4000 })),
+    pageChars: Type.Optional(Type.Integer({ minimum: 200, maximum: 6000 })),
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 10_000 })),
+    maxIndexChars: Type.Optional(Type.Integer({ minimum: 500, maximum: 200_000 })),
+    maxCandidates: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
+}, { additionalProperties: false });
+export const PageBudgetsConfigSchema = Type.Object({
+    hubPercentile: Type.Optional(Type.Number({ minimum: 50, maximum: 99.9 })),
+}, { additionalProperties: false });
+export const MaintenanceConfigSchema = Type.Object({
+    enabled: Type.Optional(Type.Boolean()),
+    schedule: Type.Optional(Type.String({ minLength: 9, maxLength: 100 })),
+    timezone: Type.Optional(Type.String({ maxLength: 100 })),
+}, { additionalProperties: false });
+export const PluginConfigSchema = Type.Object({
+    operatorRead: Type.Optional(Type.Boolean({ default: true })),
+    writesEnabled: Type.Optional(Type.Boolean({ default: true })),
+    stores: Type.Optional(Type.Record(Type.String({ pattern: STORE_KEY_PATTERN }), NamedStoreSchema, {
+        additionalProperties: false,
+    })),
+    scoring: Type.Optional(ScoringConfigSchema),
+    library: Type.Optional(LibraryConfigSchema),
+    recallGate: Type.Optional(RecallGateConfigSchema),
+    pageBudgets: Type.Optional(PageBudgetsConfigSchema),
+    maintenance: Type.Optional(MaintenanceConfigSchema),
+}, { additionalProperties: false });
+function validateOptionalBaseUrl(rawUrl, fieldPath) {
+    if (rawUrl === undefined) {
+        return undefined;
+    }
+    const trimmed = rawUrl.trim();
+    if (trimmed === "") {
+        return "";
+    }
+    let parsed;
+    try {
+        parsed = new URL(trimmed);
+    }
+    catch {
+        throw new Error(`${fieldPath} must be a valid URL`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`${fieldPath} must use http or https protocol`);
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error(`${fieldPath} must not embed credentials or userinfo`);
+    }
+    return trimmed;
+}
+function redactSecretField(section) {
+    const { apiKey, ...rest } = section;
+    return {
+        ...rest,
+        hasApiKey: Boolean(apiKey && apiKey.length > 0),
+    };
+}
+/** Validate raw plugin configuration against TypeBox schema and normalize Phase 1 defaults. */
+export function parsePluginConfig(raw) {
+    const input = raw === undefined || raw === null ? {} : raw;
+    if (typeof input !== "object" || Array.isArray(input)) {
+        throw new Error("memory-sag configuration must be an object.");
+    }
+    if (!Check(PluginConfigSchema, input)) {
+        const first = [...Errors(PluginConfigSchema, input)][0];
+        const detail = first ? `${first.instancePath || "/"} ${first.message}` : "schema check failed";
+        throw new Error(`Invalid memory-sag configuration: ${detail}`);
+    }
+    const value = input;
+    const scoringRaw = value.scoring ?? {};
+    const libraryRaw = value.library ?? {};
+    const ocrRaw = libraryRaw.ocr ?? {};
+    const recallRaw = value.recallGate ?? {};
+    const maintenanceRaw = value.maintenance ?? {};
+    const chunkChars = libraryRaw.chunkChars ?? DEFAULT_CHUNK_CHARS;
+    const overlapChars = libraryRaw.overlapChars ?? DEFAULT_OVERLAP_CHARS;
+    if (overlapChars >= chunkChars) {
+        throw new Error("library.overlapChars must be strictly less than library.chunkChars.");
+    }
+    const scoringBaseUrl = validateOptionalBaseUrl(scoringRaw.baseUrl, "scoring.baseUrl");
+    const ocrBaseUrl = validateOptionalBaseUrl(ocrRaw.baseUrl, "library.ocr.baseUrl");
+    const stores = {};
+    for (const [key, store] of Object.entries(value.stores ?? {})) {
+        stores[key] = {
+            ...(store.label !== undefined ? { label: store.label } : {}),
+            agents: [...store.agents],
+        };
+    }
+    const mountedRoots = (libraryRaw.mountedRoots ?? []).map((root) => ({
+        id: root.id,
+        path: root.path,
+        ...(root.label !== undefined ? { label: root.label } : {}),
+        ...(root.stores !== undefined ? { stores: [...root.stores] } : {}),
+        ...(root.agents !== undefined ? { agents: [...root.agents] } : {}),
+        excludeGlobs: [...(root.excludeGlobs ?? [])],
+        enabled: root.enabled ?? true,
+    }));
+    const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const tz = maintenanceRaw.timezone?.trim();
+    return {
+        operatorRead: value.operatorRead ?? true,
+        writesEnabled: value.writesEnabled ?? true,
+        stores,
+        scoring: {
+            provider: scoringRaw.provider ?? "auto",
+            ...(scoringBaseUrl !== undefined ? { baseUrl: scoringBaseUrl } : {}),
+            ...(scoringRaw.path !== undefined ? { path: scoringRaw.path } : {}),
+            ...(scoringRaw.apiKey !== undefined ? { apiKey: scoringRaw.apiKey } : {}),
+            ...(scoringRaw.model !== undefined ? { model: scoringRaw.model } : {}),
+            allowPrivateNetwork: scoringRaw.allowPrivateNetwork ?? true,
+            timeoutMs: scoringRaw.timeoutMs ?? DEFAULT_SCORING_TIMEOUT_MS,
+            maxConcurrency: scoringRaw.maxConcurrency ?? DEFAULT_SCORING_MAX_CONCURRENCY,
+            batchTokenBudget: scoringRaw.batchTokenBudget ?? DEFAULT_SCORING_BATCH_TOKEN_BUDGET,
+        },
+        library: {
+            maxUploadBytes: libraryRaw.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
+            chunkChars,
+            overlapChars,
+            maxParsedTextBytes: libraryRaw.maxParsedTextBytes ?? DEFAULT_MAX_PARSED_TEXT_BYTES,
+            prepareBudgetBytes: libraryRaw.prepareBudgetBytes ?? DEFAULT_PREPARE_BUDGET_BYTES,
+            allowedMountBases: [...(libraryRaw.allowedMountBases ?? [])],
+            mountedRoots,
+            ocr: {
+                enabled: ocrRaw.enabled ?? false,
+                provider: ocrRaw.provider ?? "none",
+                ...(ocrBaseUrl !== undefined ? { baseUrl: ocrBaseUrl } : {}),
+                ...(ocrRaw.apiKey !== undefined ? { apiKey: ocrRaw.apiKey } : {}),
+                ...(ocrRaw.model !== undefined ? { model: ocrRaw.model } : {}),
+            },
+        },
+        recallGate: {
+            mode: recallRaw.mode ?? "off",
+            includeLibrary: recallRaw.includeLibrary ?? false,
+            candidates: recallRaw.candidates ?? "keyword",
+            highThreshold: recallRaw.highThreshold ?? 0.75,
+            ...(recallRaw.mediumThreshold !== undefined
+                ? { mediumThreshold: recallRaw.mediumThreshold }
+                : {}),
+            ...(recallRaw.skipHintBelow !== undefined ? { skipHintBelow: recallRaw.skipHintBelow } : {}),
+            excerpts: recallRaw.excerpts ?? 4,
+            excerptChars: recallRaw.excerptChars ?? 1000,
+            pageChars: recallRaw.pageChars ?? 2800,
+            timeoutMs: recallRaw.timeoutMs ?? DEFAULT_RECALL_GATE_TIMEOUT_MS,
+            maxIndexChars: recallRaw.maxIndexChars ?? 24_000,
+            maxCandidates: recallRaw.maxCandidates ?? 10,
+        },
+        pageBudgets: {
+            hubPercentile: value.pageBudgets?.hubPercentile ?? DEFAULT_HUB_PERCENTILE,
+        },
+        maintenance: {
+            enabled: maintenanceRaw.enabled ?? true,
+            schedule: maintenanceRaw.schedule ?? DEFAULT_MAINTENANCE_SCHEDULE,
+            timezone: tz && tz.length > 0 ? tz : defaultTimezone,
+        },
+    };
+}
+/** Strip raw API keys from parsed configuration for safe UI display or logging. */
+export function redactConfigSecrets(cfg) {
+    return {
+        ...cfg,
+        scoring: redactSecretField(cfg.scoring),
+        library: {
+            ...cfg.library,
+            ocr: redactSecretField(cfg.library.ocr),
+        },
+    };
+}
+//# sourceMappingURL=schema.js.map
