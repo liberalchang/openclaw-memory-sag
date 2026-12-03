@@ -1,9 +1,13 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import type { MemorySagConfig } from "../src/config/schema.js";
 import type { RegistryStatusSnapshot, StoreRecord } from "../src/registry/schema.js";
 import type { VaultAccess } from "../src/access.js";
-import type { RelinkOutput } from "../src/vault/storage.js";
+import { StorageHost } from "../src/storage/host.js";
+import type { RelinkOutput, VaultStorageAccess } from "../src/vault/storage.js";
 import {
   Maintenance,
   MAINTENANCE_JOBS,
@@ -55,6 +59,25 @@ function snapshot(stores: StoreRecord[]): RegistryStatusSnapshot {
   };
 }
 
+function readTree(root: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  if (!existsSync(root)) {
+    return files;
+  }
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        files[path.relative(root, full).replace(/\\/g, "/")] = readFileSync(full, "utf8");
+      }
+    }
+  };
+  walk(root);
+  return files;
+}
+
 function relinkOutput(linked: number): RelinkOutput {
   return {
     dryRun: false,
@@ -103,11 +126,13 @@ type FixtureOptions = {
   rescan?: () => Promise<unknown>;
   failStore?: string;
   defer?: { promise: Promise<void> };
+  relinkCursors?: Array<string | null>;
 };
 
 function fixture(options: FixtureOptions = {}) {
   const calls: string[] = [];
   const config = options.config ?? baseConfig();
+  const cursors = [...(options.relinkCursors ?? [])];
   let rescanCalls = 0;
   const runOnStore = async <T>(
     access: VaultAccess,
@@ -127,7 +152,11 @@ function fixture(options: FixtureOptions = {}) {
       },
       async relink() {
         calls.push(`relink:${access.storeKey}`);
-        return relinkOutput(access.storeKey === "default" ? 4 : 5);
+        const nextCursor = cursors.length > 0 ? cursors.shift()! : null;
+        return {
+          ...relinkOutput(access.storeKey === "default" ? 4 : 5),
+          nextCursor,
+        };
       },
       async reconcileAnchors() {
         calls.push(`anchors:${access.storeKey}`);
@@ -319,5 +348,137 @@ describe("Maintenance", () => {
     expect(status.lastRun?.trigger).toBe("scheduled");
     expect(status.lastRun?.vaults[0]?.outcome).toBe("ok");
     expect(status.nextRunAt).not.toBeNull();
+  });
+
+  it("records the computed cron slot instead of the delayed fire time", async () => {
+    const target = fixture({
+      stores: [store({ storeKey: "default", agents: ["main"] })],
+    });
+    const scheduler = fakeScheduler();
+    await target.maintenance.start(scheduler);
+    const armedSlot = target.maintenance.status().nextRunAt;
+    expect(armedSlot).not.toBeNull();
+
+    // Fire late: the pass must still record the slot it was armed for.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await scheduler.scheduled[0]!.run();
+    expect(target.maintenance.status().lastRun?.slot).toBe(armedSlot);
+  });
+
+  it("does not advertise nextRunAt when the host has no scheduleCron or registration throws", async () => {
+    const missing = fixture();
+    missing.maintenance.start({ cancel: () => {} });
+    expect(missing.maintenance.status().nextRunAt).toBeNull();
+
+    const throwing = fixture();
+    throwing.maintenance.start({
+      scheduleCron: () => {
+        throw new Error("host rejected schedule");
+      },
+      cancel: () => {},
+    });
+    expect(throwing.maintenance.status().nextRunAt).toBeNull();
+  });
+
+  it("runs jobs in order: library rescan, then sync-index, relink, anchors, chronicle", async () => {
+    const target = fixture({
+      stores: [store({ storeKey: "default", agents: ["main"] })],
+    });
+    await target.maintenance.runNow();
+    expect(target.calls).toEqual([
+      "library-rescan",
+      "store:default",
+      "sync-index:default",
+      "relink:default",
+      "anchors:default",
+      "chronicle:default",
+    ]);
+  });
+
+  it("drains relink cursor pages so a backlog is not limited to one page", async () => {
+    const target = fixture({
+      stores: [store({ storeKey: "default", agents: ["main"] })],
+      relinkCursors: ["cursor-1", "cursor-2", null],
+    });
+    const run = await target.maintenance.runNow();
+    expect(target.calls.filter((call) => call === "relink:default")).toHaveLength(3);
+    expect(run.run?.linked).toBe(12);
+  });
+
+  it("joins an in-flight pass on stop and clears nextRunAt", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const target = fixture({
+      stores: [store({ storeKey: "default", agents: ["main"] })],
+      defer: { promise: gate },
+    });
+    const scheduler = fakeScheduler();
+    await target.maintenance.start(scheduler);
+    expect(target.maintenance.status().nextRunAt).not.toBeNull();
+
+    const pass = target.maintenance.pass("manual", Date.now());
+    await Promise.resolve();
+    const stopping = target.maintenance.stop();
+    release();
+    await stopping;
+    const run = await pass;
+
+    expect(run?.trigger).toBe("manual");
+    expect(scheduler.cancelled).toContain("memory-sag:maintenance");
+    const status = target.maintenance.status();
+    expect(status.running).toBe(false);
+    expect(status.nextRunAt).toBeNull();
+  });
+});
+
+describe("StorageHost.reconcileChronicle", () => {
+  it("rejects a fenced access and writes only the rebuildable projection", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-host-"));
+    const vaultDir = path.join(dir, "vault");
+    const host = new StorageHost({
+      storeKey: "default",
+      vaultId: "default-1",
+      storeDir: path.join(dir, "store"),
+      stateDbPath: path.join(dir, "state.sqlite"),
+      vaultDir,
+    });
+    const access: VaultStorageAccess = {
+      agentId: "main",
+      storeKey: "default",
+      scope: { visibility: "private" as const },
+      canReadLibrary: true,
+      assertCurrent: () => {},
+    };
+    try {
+      await host.savePage(access, {
+        requestId: "req-maint-host-1",
+        type: "person",
+        title: "Maintenance Host Test",
+        body: "Projection-only maintenance.",
+      });
+      const before = readTree(vaultDir);
+      const result = await host.reconcileChronicle(access);
+      expect(result.reconciled).toBeGreaterThan(0);
+      expect(result.snapshot).toMatch(/^[a-f0-9]{64}$/);
+      // Markdown and artifacts are untouched; only state.sqlite projection rows change.
+      expect(readTree(vaultDir)).toEqual(before);
+      const rows = host.db
+        .prepare("SELECT COUNT(*) AS count FROM temporal_records_v1")
+        .get() as { count: number };
+      expect(Number(rows.count)).toBeGreaterThan(0);
+
+      const fenced: VaultStorageAccess = {
+        ...access,
+        assertCurrent: () => {
+          throw new Error("authority fenced");
+        },
+      };
+      await expect(host.reconcileChronicle(fenced)).rejects.toThrow("authority fenced");
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

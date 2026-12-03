@@ -87,6 +87,7 @@ export declare class Maintenance {
     private nextRunAtMs?;
     private started;
     private lastRun?;
+    private passError?;
     private scheduler?;
     private running?;
     constructor(deps: MaintenanceOptions);

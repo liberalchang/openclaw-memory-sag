@@ -590,6 +590,106 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     }
   });
 
+  it("maintenance_run succeeds with empty vaults when no Store is registered", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-empty-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+        maintenance: { enabled: true, schedule: "0 3 * * *", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const run = await service.handlers.maintenance_run({}, adminCtx);
+      expect(run.ok).toBe(true);
+      expect(run.run?.vaults).toEqual([]);
+      expect(run.run?.linked).toBe(0);
+
+      const status = await service.handlers.maintenance_status({}, adminCtx);
+      expect(status.lastRun?.trigger).toBe("manual");
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("service.start registers maintenance with the configured schedule and dispose cancels it", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-lifecycle-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const scheduled: Array<{
+      id: string;
+      schedule: string;
+      timezone?: string;
+      run: () => Promise<void> | void;
+    }> = [];
+    const cancelled: string[] = [];
+    const registeredServices: Array<{
+      id: string;
+      start: (ctx?: unknown) => Promise<void> | void;
+      stop?: () => Promise<void> | void;
+    }> = [];
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+        maintenance: { enabled: true, schedule: "15 4 * * *", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+      registerService: (svc: (typeof registeredServices)[number]) => {
+        registeredServices.push(svc);
+      },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const svc = registeredServices.find((s) => s.id === "memory-sag:live-state")!;
+      await svc.start({
+        scheduler: {
+          scheduleCron: (spec: (typeof scheduled)[number]) => {
+            scheduled.push(spec);
+          },
+          cancel: (id: string) => {
+            cancelled.push(id);
+          },
+        },
+      });
+
+      expect(scheduled).toHaveLength(1);
+      expect(scheduled[0]).toMatchObject({
+        id: "memory-sag:maintenance",
+        schedule: "15 4 * * *",
+        timezone: "UTC",
+      });
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      expect((await service.handlers.maintenance_status({}, adminCtx)).nextRunAt).not.toBeNull();
+
+      await service.dispose();
+      expect(cancelled).toContain("memory-sag:maintenance");
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("enforces evidence_read Library ACLs/AUTHORITY_REVOKED/offset parity and fail-closed requireAdmin across all caller sources", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sag-fix1-"));
     const stateDir = path.join(dir, "state");
@@ -631,6 +731,10 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
         agentId: "main",
         client: { scopes: ["operator.read"] },
       } as never;
+      const readOnlyOpCtx = {
+        source: "session-action",
+        action: { client: { scopes: ["operator.read"] } },
+      } as never;
 
       const adminCalls: Array<[string, (ctx: never) => Promise<unknown>]> = [
         ["stores_change", (ctx) => service.handlers.stores_change({ stores: { default: { label: "D", agents: ["main"] } } }, ctx)],
@@ -663,6 +767,7 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
         await expect(fn(unprivInternalCtx)).rejects.toThrow(AccessDeniedError);
         await expect(fn(unprivCliCtx)).rejects.toThrow(AccessDeniedError);
         await expect(fn(readOnlyInternalCtx)).rejects.toThrow(AccessDeniedError);
+        await expect(fn(readOnlyOpCtx)).rejects.toThrow(AccessDeniedError);
       }
 
       // Explicit elevated internal/cli caller with operator.admin succeeds

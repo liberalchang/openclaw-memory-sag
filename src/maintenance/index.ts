@@ -20,6 +20,8 @@ export const MAINTENANCE_JOBS = [
 
 /** Relink page size per Store per pass. */
 const RELINK_PAGE = 500;
+/** Bounded relink pages per Store per pass; remaining backlog drains next night. */
+const MAX_RELINK_PAGES = 20;
 const MAX_VAULTS = 500;
 
 export type MaintenanceTrigger = "scheduled" | "manual";
@@ -109,6 +111,7 @@ export class Maintenance {
   private nextRunAtMs?: number;
   private started = false;
   private lastRun?: MaintenanceRun;
+  private passError?: string;
   private scheduler?: PluginServiceSchedulerV1;
   private running?: Promise<MaintenanceRun | undefined>;
 
@@ -143,7 +146,7 @@ export class Maintenance {
     scheduler?.cancel?.(MAINTENANCE_JOB_ID);
     this.started = false;
     this.nextRunAtMs = undefined;
-    if (!scheduler) {
+    if (!scheduler?.scheduleCron) {
       return;
     }
     if (this.configError) {
@@ -153,21 +156,32 @@ export class Maintenance {
     if (!this.active || !this.cron) {
       return;
     }
+    let slot: number;
     try {
-      this.nextRunAtMs = nextRun(this.cron, Date.now());
+      slot = nextRun(this.cron, Date.now());
     } catch (err) {
       this.configError = err instanceof Error ? err.message : String(err);
       this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
       return;
     }
-    this.started = true;
     const { schedule, timezone } = this.config.maintenance;
-    scheduler.scheduleCron?.({
-      id: MAINTENANCE_JOB_ID,
-      schedule,
-      timezone,
-      run: () => this.pass("scheduled", Date.now()).then(() => undefined),
-    });
+    try {
+      scheduler.scheduleCron({
+        id: MAINTENANCE_JOB_ID,
+        schedule,
+        timezone,
+        // Record the computed cron slot, not the delayed fire time.
+        run: () => this.pass("scheduled", this.nextRunAtMs ?? slot).then(() => undefined),
+      });
+    } catch (err) {
+      this.deps.log?.warn?.(
+        `Memory SAG maintenance is not scheduled: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    // Only advertise a next run once the host accepted the registration.
+    this.nextRunAtMs = slot;
+    this.started = true;
   }
 
   /** Cancel the schedule and wait for any in-flight pass. */
@@ -212,7 +226,13 @@ export class Maintenance {
     }
     const run = await this.pass("manual", Date.now());
     if (!run) {
-      return { ok: false, run: null, message: "Maintenance is already running." };
+      return {
+        ok: false,
+        run: null,
+        message: this.passError
+          ? `Maintenance pass failed: ${this.passError}`
+          : "Maintenance pass failed.",
+      };
     }
     return { ok: true, run };
   }
@@ -222,11 +242,11 @@ export class Maintenance {
     if (this.running) {
       return this.running;
     }
+    this.passError = undefined;
     const running = this.execute(trigger, slot)
       .catch((err: unknown) => {
-        this.deps.log?.warn?.(
-          `Memory SAG maintenance pass failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        this.passError = err instanceof Error ? err.message : String(err);
+        this.deps.log?.warn?.(`Memory SAG maintenance pass failed: ${this.passError}`);
         return undefined;
       })
       .finally(() => {
@@ -310,12 +330,27 @@ export class Maintenance {
         await this.deps.runOnStore(access, async (client, pinned) => {
           result.partitions = 1;
           await client.syncIndex(pinned);
-          const relink = await client.relink(pinned, { dryRun: false, limit: RELINK_PAGE });
-          result.scanned += relink.scanned;
-          result.linked += relink.linked;
-          result.ambiguous += relink.ambiguous;
-          result.noSubject += relink.noSubject;
-          result.failed += relink.failed;
+          // Drain the relink backlog in bounded pages so a large backlog is
+          // worked down across nights instead of one unbounded pass.
+          let cursor: string | undefined;
+          let pages = 0;
+          do {
+            const relink = await client.relink(pinned, {
+              dryRun: false,
+              limit: RELINK_PAGE,
+              ...(cursor ? { cursor } : {}),
+            });
+            result.scanned += relink.scanned;
+            result.linked += relink.linked;
+            result.ambiguous += relink.ambiguous;
+            result.noSubject += relink.noSubject;
+            result.failed += relink.failed;
+            cursor = relink.nextCursor ?? undefined;
+            pages++;
+          } while (cursor && pages < MAX_RELINK_PAGES);
+          if (cursor) {
+            result.message = `Relink backlog remains after ${MAX_RELINK_PAGES} pages; the next pass continues.`;
+          }
           await client.reconcileAnchors(pinned, this.anchorResolver());
           await client.reconcileChronicle(pinned);
         });
