@@ -1,0 +1,487 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { bindLocale } from "../src/control-ui/i18n/index.js";
+import { createScribeHost, SCRIBE_RPC } from "../src/control-ui/host-rpc.js";
+import {
+  needsUpdate,
+  needsUpgrade,
+  repairScribe,
+  replacesTurnCreated,
+  runScribeNow,
+  ScribeActionError,
+  setScribePaused,
+  startScribe,
+  turnOffScribe,
+  updateScribe,
+} from "../src/scribes/actions.js";
+import {
+  CONVERSATIONS_SCHEDULE,
+  REVIEW_NIGHTLY_SCHEDULE,
+  REVIEW_WEEKLY_SCHEDULE,
+  runPrompt,
+  scribeAutomationName,
+  scribeById,
+  scribeLabel,
+  scribeSetup,
+  setupIdempotencyKey,
+} from "../src/scribes/catalog.js";
+import type { ScribeHost } from "../src/scribes/host.js";
+import type { ScribeJob, ScribeSnapshot } from "../src/scribes/state.js";
+
+const conversations = scribeById("conversations")!;
+const label = scribeLabel(conversations);
+
+const job = (over: Partial<ScribeJob> = {}): ScribeJob => ({
+  id: "job-1",
+  enabled: true,
+  sessionTarget: "current",
+  sessionKey: "s-1",
+  schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "UTC" },
+  payload: { kind: "agentTurn", message: "RUN MESSAGE" },
+  state: {},
+  ...over,
+});
+
+const snapshot = (over: Partial<ScribeSnapshot> = {}): ScribeSnapshot => ({
+  scribe: conversations,
+  status: "available",
+  jobs: [],
+  ...over,
+});
+
+type Call = { method: string; params?: Record<string, unknown> };
+
+function recorder(answer: (method: string, params?: Record<string, unknown>) => unknown) {
+  const calls: Call[] = [];
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    calls.push({ method, params });
+    return answer(method, params);
+  });
+  return { request, calls };
+}
+
+function hostWith(
+  request: ScribeHost["request"],
+  create: ScribeHost["sessions"]["create"] = vi.fn(async () => "s-1"),
+): ScribeHost {
+  return { request, sessions: { create } };
+}
+
+beforeEach(() => {
+  bindLocale({ locale: "en" });
+});
+
+describe("start scribe", () => {
+  it("sends a once run to a new conversation with the per-attempt idempotency key", async () => {
+    const create = vi.fn(async () => "s-new");
+    const { request, calls } = recorder(() => ({}));
+    const snap = snapshot();
+    const setup = scribeSetup("conversations", "once", { scope: "active", since: "30d" }, "UTC");
+    await startScribe(hostWith(request, create), snap, "main", setup, "PROMPT", "a1");
+
+    expect(create).toHaveBeenCalledWith({
+      agentId: "main",
+      displayName: label,
+      surface: "plugin-dock",
+    });
+    expect(calls).toEqual([
+      {
+        method: "chat.send",
+        params: {
+          sessionKey: "s-new",
+          agentId: "main",
+          message: "PROMPT",
+          idempotencyKey: setupIdempotencyKey("conversations", "s-new", "a1"),
+        },
+      },
+    ]);
+    expect(snap.session).toEqual({ key: "s-new", displayName: label });
+  });
+
+  it("reuses an existing conversation and restores an archived one", async () => {
+    const create = vi.fn(async () => "unused");
+    const { request, calls } = recorder(() => ({}));
+    const memory = scribeById("memory")!;
+    const archived = snapshot({
+      scribe: memory,
+      session: {
+        key: "s-old",
+        displayName: scribeLabel(memory),
+        archived: true,
+        sessionId: "sid-1",
+      },
+    });
+    const setup = scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC");
+    await startScribe(hostWith(request, create), archived, "main", setup, "IMPORT", "a2");
+
+    expect(create).not.toHaveBeenCalled();
+    expect(calls[0]).toEqual({
+      method: "sessions.patch",
+      params: {
+        key: "s-old",
+        agentId: "main",
+        archived: false,
+        expectedSessionId: "sid-1",
+      },
+    });
+    expect(calls[1]).toEqual({
+      method: "chat.send",
+      params: {
+        sessionKey: "s-old",
+        agentId: "main",
+        message: "IMPORT",
+        idempotencyKey: setupIdempotencyKey("memory", "s-old", "a2"),
+      },
+    });
+  });
+
+  it("declares a new automation and requests its first run", async () => {
+    const { request, calls } = recorder((method) => {
+      if (method === "sessions.create") {
+        return { key: "s-1" };
+      }
+      if (method === "cron.add") {
+        return { created: true, job: { id: "job-1", enabled: true } };
+      }
+      return { enqueued: true };
+    });
+    const setup = scribeSetup(
+      "conversations",
+      "ongoing",
+      { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
+      "UTC",
+    );
+    await startScribe(hostWith(request, vi.fn(async () => "s-1")), snapshot(), "main", setup, "RUN MESSAGE", "a3");
+
+    expect(calls.map((call) => call.method)).toEqual(["cron.add", "cron.run"]);
+    expect(calls[0]!.params).toEqual({
+      delivery: { mode: "none" },
+      failureAlert: { after: 2 },
+      name: scribeAutomationName(conversations),
+      sessionKey: "s-1",
+      sessionTarget: "current",
+      enabled: true,
+      schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "UTC" },
+      agentId: "main",
+      declarationKey: "knowledge:scribe:conversations",
+      payload: { toolsAllow: ["*"], kind: "agentTurn", message: "RUN MESSAGE" },
+    });
+    expect(calls[1]).toEqual({ method: "cron.run", params: { id: "job-1", mode: "force" } });
+  });
+
+  it("updates the conversation's existing automation instead of creating another", async () => {
+    const existing = job({ id: "job-2", configRevision: "rev-2" });
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.update") {
+        return { id: "job-2", enabled: true };
+      }
+      return { enqueued: true };
+    });
+    const setup = scribeSetup(
+      "conversations",
+      "ongoing",
+      { scope: "all", since: "90d", schedule: CONVERSATIONS_SCHEDULE },
+      "Europe/Paris",
+    );
+    const snap = snapshot({
+      status: "on",
+      session: { key: "s-1", displayName: label },
+      jobs: [existing],
+    });
+    await startScribe(hostWith(request), snap, "main", setup, "NEW MESSAGE", "a4");
+
+    expect(calls.some((call) => call.method === "cron.add")).toBe(false);
+    expect(calls[0]).toEqual({
+      method: "cron.update",
+      params: {
+        id: "job-2",
+        patch: {
+          name: scribeAutomationName(conversations),
+          sessionKey: "s-1",
+          sessionTarget: "current",
+          enabled: true,
+          schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "Europe/Paris" },
+          payload: { kind: "agentTurn", message: "NEW MESSAGE" },
+        },
+        expectedConfigRevision: "rev-2",
+      },
+    });
+    expect(calls[1]).toEqual({ method: "cron.run", params: { id: "job-2", mode: "force" } });
+  });
+
+  it("rejects an ongoing start without a schedule before writing anything", async () => {
+    const { request, calls } = recorder(() => ({}));
+    const setup = scribeSetup("conversations", "ongoing", { scope: "active", since: "30d" }, "UTC");
+    await expect(
+      startScribe(hostWith(request), snapshot(), "main", setup, "P", "a5"),
+    ).rejects.toThrow(new ScribeActionError("An ongoing scribe needs a schedule."));
+    expect(calls).toEqual([]);
+  });
+
+  it("classifies a refused first run and keeps the automation", async () => {
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.add") {
+        return { created: true, job: { id: "job-1", enabled: true } };
+      }
+      return { ok: true };
+    });
+    const setup = scribeSetup(
+      "conversations",
+      "ongoing",
+      { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
+      "UTC",
+    );
+    await expect(
+      startScribe(hostWith(request, vi.fn(async () => "s-1")), snapshot(), "main", setup, "P", "a6"),
+    ).rejects.toThrow(/first run wasn’t confirmed/);
+    expect(calls.map((call) => call.method)).toEqual(["cron.add", "cron.run"]);
+  });
+
+  it("classifies a missing conversation key", async () => {
+    const { request } = recorder(() => ({}));
+    const setup = scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC");
+    await expect(
+      startScribe(hostWith(request, vi.fn(async () => undefined)), snapshot(), "main", setup, "P", "a7"),
+    ).rejects.toThrow(new ScribeActionError("Couldn’t create the scribe’s session."));
+  });
+});
+
+describe("run now", () => {
+  it.each([[{ enqueued: true }], [{ ran: true }], [{ reason: "already-running" }]])(
+    "accepts a queued, run or already-running answer %j",
+    async (answer) => {
+      const { request } = recorder(() => answer);
+      await expect(runScribeNow(hostWith(request), job())).resolves.toBeUndefined();
+    },
+  );
+
+  it.each([
+    [{ reason: "stopped" }, /scheduler is stopped/],
+    [{ reason: "disabled" }, /automation is disabled/],
+    [{ reason: "ownerless" }, /no longer has an owner/],
+    [{ reason: "invalid-spec" }, /schedule isn’t valid/],
+    [{ reason: "something-new" }, /Couldn’t start the run\.$/],
+    [{ ok: true }, /Couldn’t start the run\.$/],
+  ])("classifies the refusal %j", async (answer, message) => {
+    const { request } = recorder(() => answer);
+    await expect(runScribeNow(hostWith(request), job())).rejects.toThrow(ScribeActionError);
+    await expect(runScribeNow(hostWith(request), job())).rejects.toThrow(message);
+  });
+
+  it("sends force mode with the job id", async () => {
+    const { request, calls } = recorder(() => ({ enqueued: true }));
+    await runScribeNow(hostWith(request), job({ id: "job-9" }));
+    expect(calls).toEqual([{ method: "cron.run", params: { id: "job-9", mode: "force" } }]);
+  });
+});
+
+describe("pause, turn off and repair", () => {
+  it("patch-disables an automation, fenced by its revision", async () => {
+    const { request, calls } = recorder(() => ({}));
+    await setScribePaused(hostWith(request), job({ id: "job-1", configRevision: "rev-1" }), true);
+    expect(calls).toEqual([
+      {
+        method: "cron.update",
+        params: { id: "job-1", patch: { enabled: false }, expectedConfigRevision: "rev-1" },
+      },
+    ]);
+    await setScribePaused(hostWith(request), job({ id: "job-1" }), false);
+    expect(calls[1]).toEqual({
+      method: "cron.update",
+      params: { id: "job-1", patch: { enabled: true } },
+    });
+  });
+
+  it("removes the automation but keeps the conversation", async () => {
+    const { request, calls } = recorder(() => ({}));
+    await turnOffScribe(hostWith(request), job({ id: "job-4", configRevision: "rev-4" }));
+    expect(calls).toEqual([
+      {
+        method: "cron.remove",
+        params: { id: "job-4", expectedConfigRevision: "rev-4" },
+      },
+    ]);
+  });
+
+  it("restores an archived conversation and turns a paused automation back on", async () => {
+    const { request, calls } = recorder((method) => (method === "sessions.patch" ? {} : {}));
+    const snap = snapshot({
+      status: "missing",
+      session: { key: "s-arch", displayName: label, archived: true, sessionId: "sid-9" },
+      jobs: [job({ id: "job-5", enabled: false, configRevision: "rev-5" })],
+    });
+    await repairScribe(hostWith(request), snap, snap.jobs[0]!, "main");
+    expect(calls).toEqual([
+      {
+        method: "sessions.patch",
+        params: {
+          key: "s-arch",
+          agentId: "main",
+          archived: false,
+          expectedSessionId: "sid-9",
+        },
+      },
+      {
+        method: "cron.update",
+        params: { id: "job-5", patch: { enabled: true }, expectedConfigRevision: "rev-5" },
+      },
+    ]);
+  });
+
+  it("repairs a lost automation in place, keeping its run message", async () => {
+    const { request, calls } = recorder(() => ({ id: "job-6", enabled: true }));
+    const snap = snapshot({
+      status: "on",
+      session: { key: "s-1", displayName: label },
+      jobs: [job({ id: "job-6", configRevision: "rev-6" })],
+    });
+    await repairScribe(hostWith(request), snap, snap.jobs[0]!, "main");
+    expect(calls[0]!.method).toBe("cron.update");
+    expect(calls[0]!.params).toMatchObject({
+      id: "job-6",
+      patch: {
+        enabled: true,
+        payload: { kind: "agentTurn", message: "RUN MESSAGE" },
+      },
+    });
+  });
+});
+
+describe("update and upgrade", () => {
+  it("moves a generated consolidation message to the new schedule's amounts", async () => {
+    const consolidation = scribeById("claim-consolidation")!;
+    const weekly = runPrompt(
+      scribeSetup("claim-consolidation", "ongoing", { schedule: REVIEW_WEEKLY_SCHEDULE }, "UTC"),
+    );
+    const target = job({
+      id: "job-c",
+      sessionKey: "s-c",
+      sessionTarget: "current",
+      schedule: { kind: "cron", expr: REVIEW_WEEKLY_SCHEDULE, tz: "UTC" },
+      payload: { kind: "agentTurn", message: weekly },
+    });
+    const { request, calls } = recorder(() => ({ id: "job-c", enabled: true }));
+    const snap = snapshot({
+      scribe: consolidation,
+      status: "on",
+      session: { key: "s-c", displayName: scribeLabel(consolidation) },
+      jobs: [target],
+    });
+    await updateScribe(hostWith(request), snap, target, "main", {
+      schedule: { kind: "cron", expr: REVIEW_NIGHTLY_SCHEDULE, tz: "UTC" },
+    });
+    const patch = calls[0]!.params!.patch as {
+      schedule: { expr: string };
+      payload: { message: string };
+    };
+    expect(patch.schedule.expr).toBe(REVIEW_NIGHTLY_SCHEDULE);
+    expect(patch.payload.message).toContain("retire 10 written Timelines and review 5 pages");
+  });
+
+  it("flags turn-created automations for an administrator upgrade", () => {
+    const trusted = snapshot({ status: "on", jobs: [job()] });
+    const turnCreated = snapshot({
+      status: "on",
+      jobs: [job({ scheduledToolPolicy: { mode: "account" } })],
+    });
+    expect(replacesTurnCreated(trusted)).toBe(false);
+    expect(needsUpgrade(trusted)).toBe(false);
+    expect(replacesTurnCreated(turnCreated)).toBe(true);
+    expect(needsUpgrade(turnCreated)).toBe(true);
+    // A missing session is repaired first, not upgraded.
+    expect(needsUpgrade({ ...turnCreated, status: "missing" })).toBe(false);
+  });
+
+  it("offers an update for an outdated message, extra jobs or an in-session target", () => {
+    const base = {
+      status: "on" as const,
+      session: { key: "s-1", displayName: label },
+    };
+    expect(
+      needsUpdate(
+        snapshot({
+          ...base,
+          job: job(),
+          jobs: [job()],
+          runMessage: { state: "outdated", current: "c", options: { scope: "active", since: "30d" } },
+        }),
+      ),
+    ).toBe(true);
+    expect(needsUpdate(snapshot({ ...base, job: job(), jobs: [job()] }))).toBe(false);
+    expect(
+      needsUpdate(snapshot({ ...base, status: "missing", job: job(), jobs: [job()] })),
+    ).toBe(false);
+    expect(
+      needsUpdate(
+        snapshot({ ...base, job: job({ state: { runningAtMs: 5 } }), jobs: [job({ state: { runningAtMs: 5 } })] }),
+      ),
+    ).toBe(false);
+    expect(
+      needsUpdate(
+        snapshot({
+          ...base,
+          job: job({ sessionTarget: "session:s-1" }),
+          jobs: [job({ sessionTarget: "session:s-1" })],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      needsUpdate(
+        snapshot({
+          ...base,
+          job: job({ scheduledToolPolicy: { mode: "account" } }),
+          jobs: [job({ scheduledToolPolicy: { mode: "account" } })],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      needsUpdate(
+        snapshot({
+          ...base,
+          job: job({ payload: { kind: "manual", message: "x" } }),
+          jobs: [job({ payload: { kind: "manual", message: "x" } })],
+        }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("host RPC adapter", () => {
+  it("centralizes every Scribes RPC name", () => {
+    expect(SCRIBE_RPC).toMatchObject({
+      sessionsList: "sessions.list",
+      sessionsDescribe: "sessions.describe",
+      sessionsCreate: "sessions.create",
+      sessionsPatch: "sessions.patch",
+      cronList: "cron.list",
+      cronAdd: "cron.add",
+      cronUpdate: "cron.update",
+      cronRemove: "cron.remove",
+      cronRun: "cron.run",
+    });
+  });
+
+  it("fails loudly when the host has no request transport", () => {
+    expect(() => createScribeHost({ host: {} } as never)).toThrow(/does not provide request/);
+  });
+
+  it("forwards requests and extracts the created session key", async () => {
+    const { request, calls } = recorder(() => ({ session: { key: "s-made" } }));
+    const host = createScribeHost({ host: { request } } as never);
+    await expect(host.sessions.create({ agentId: "main" })).resolves.toBe("s-made");
+    expect(calls).toEqual([
+      { method: "sessions.create", params: { agentId: "main" } },
+    ]);
+    expect(SCRIBE_RPC.sessionsCreate).toBe("sessions.create");
+  });
+
+  it.each([
+    [{ key: "s-key" }, "s-key"],
+    ["s-string", "s-string"],
+    [{ session: { key: "s-nested" } }, "s-nested"],
+    [{ nope: true }, undefined],
+    [null, undefined],
+  ])("reads a session key from %j", async (answer, expected) => {
+    const host = createScribeHost({ host: { request: vi.fn(async () => answer) } } as never);
+    await expect(host.sessions.create({})).resolves.toBe(expected);
+  });
+});

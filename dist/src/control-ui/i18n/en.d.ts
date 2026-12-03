@@ -1,0 +1,426 @@
+/** English Control UI message catalog for `openclaw-memory-sag`. */
+export declare const enMessages: {
+    readonly sag: {
+        readonly common: {
+            readonly title: "Memory SAG";
+            readonly subtitle: "Evidence-backed memory & shared external document library";
+            readonly yourAgent: "your agent";
+            readonly loading: "Loading…";
+            readonly retry: "Retry";
+            readonly cancel: "Cancel";
+            readonly confirm: "Confirm";
+            readonly save: "Save";
+            readonly saving: "Saving…";
+            readonly refresh: "Refresh";
+            readonly delete: "Delete";
+            readonly close: "Close";
+            readonly back: "Back";
+            readonly previous: "Previous";
+            readonly next: "Next";
+            readonly all: "All";
+            readonly vault: "Vault";
+            readonly library: "Library";
+            readonly readOnly: "Read-only";
+            readonly yes: "Yes";
+            readonly no: "No";
+            readonly enabled: "Enabled";
+            readonly disabled: "Disabled";
+            readonly unknown: "Unknown";
+            readonly lines: "L{from}–{to}";
+            readonly today: "Today";
+            readonly yesterday: "Yesterday";
+            readonly settings: "Settings";
+            readonly unavailable: "Unavailable";
+            readonly pageOf: "{from}–{to} of {total}";
+        };
+        readonly page: {
+            readonly views: "Memory SAG views";
+            readonly settingsHint: "Memory SAG settings";
+            readonly searchPlaceholder: "Search Vault & Library (/)…";
+            readonly tabs: {
+                readonly recent: "Recent";
+                readonly browse: "Browse";
+                readonly library: "Library";
+                readonly search: "Search";
+                readonly settings: "Settings";
+            };
+            readonly agentLabel: "Agent view";
+            readonly storeLabel: "Store";
+            readonly canReadLibrary: "Library readable";
+            readonly libraryRestricted: "Library restricted";
+            readonly updatesAvailable: "↑ {count} new changes · View";
+            readonly refreshFailed: "Background refresh failed.";
+            readonly otherStoreTitle: "Link points to another Vault";
+            readonly otherStoreBody: "This link targets Vault \"{expected}\" (current Store Vault is \"{actual}\"). Refusing to open records from the wrong Vault.";
+            readonly openCurrentStore: "Open current Store";
+            readonly storeNotInitializedTitle: "Store not yet created";
+            readonly storeNotInitializedBody: "No Vault records have been created for Store \"{store}\" yet. You can still browse or upload files in the shared Library.";
+            readonly openLibrary: "Open Library";
+            readonly openSettings: "Open Settings";
+            readonly showingPrevious: "(showing previous snapshot)";
+        };
+        readonly recent: {
+            readonly heading: "Recent activity";
+            readonly emptyTitle: "No recent activity yet";
+            readonly emptyBody: "Saved Vault records and uploaded Library documents will appear here.";
+            readonly sourceVault: "Vault";
+            readonly sourceLibrary: "Library";
+            readonly evidenceWarning: "Evidence warning";
+            readonly revision: "rev {revision}";
+            readonly openRecord: "Inspect record";
+            readonly openFile: "Inspect file";
+        };
+        readonly browse: {
+            readonly heading: "Browse structured Vault";
+            readonly kinds: {
+                readonly page: "Pages";
+                readonly claim: "Claims";
+                readonly relationship: "Relationships";
+            };
+            readonly primitivesLabel: "Ontology primitives";
+            readonly allTypes: "All types";
+            readonly primitives: {
+                readonly entity: "Entity";
+                readonly concept: "Concept";
+                readonly media: "Media";
+                readonly temporal: "Temporal";
+                readonly annotation: "Annotation";
+            };
+            readonly includeHistory: "Include history";
+            readonly originLabel: "Assertion origin";
+            readonly origins: {
+                readonly all: "All origins";
+                readonly source: "Source";
+                readonly user_belief: "User belief";
+                readonly agent_inference: "Agent inference";
+            };
+            readonly filterPlaceholder: "Filter by title, tag, or body…";
+            readonly applyFilter: "Filter";
+            readonly emptyTitle: "No Vault records yet";
+            readonly emptyBody: "Ask your agent to capture knowledge pages or claims into the Vault.";
+            readonly emptyFilteredTitle: "No matching records";
+            readonly emptyFilteredBody: "Try clearing filters or switching kind/lifecycle.";
+            readonly columns: {
+                readonly title: "Title";
+                readonly type: "Type";
+                readonly lifecycle: "Lifecycle";
+                readonly updated: "Updated";
+            };
+        };
+        readonly library: {
+            readonly heading: "Shared external Library";
+            readonly uploadTitle: "Upload document";
+            readonly uploadHint: "Drag & drop or choose a file (chunked at <=48 KiB; max {maxSize}). Supported: PDF, DOCX, PPTX, XLSX, EPUB, Markdown, TXT, HTML, JSON, YAML, CSV.";
+            readonly chooseFile: "Choose file";
+            readonly dropHere: "Drop file here to upload";
+            readonly visibilityLabel: "Store visibility";
+            readonly visibilityAllPrivate: "All private stores (default)";
+            readonly visibilitySelected: "Restrict to selected stores:";
+            readonly uploading: "Uploading {filename} ({percent}%)…";
+            readonly uploadComplete: "Uploaded and indexed {filename}.";
+            readonly uploadTooLarge: "File exceeds configured upload limit ({maxSize}).";
+            readonly uploadFailed: "Upload failed: {error}";
+            readonly mountedHeading: "Mounted read-only directories";
+            readonly rescanNow: "Rescan now";
+            readonly rescanning: "Rescanning…";
+            readonly rescanDone: "Scanned {roots} roots, indexed {indexed} files, removed {removed} files.";
+            readonly addMount: "Add mounted root";
+            readonly mountId: "Root ID";
+            readonly mountPath: "Host directory path";
+            readonly mountLabel: "Display label";
+            readonly mountExcludes: "Exclude globs (comma-separated)";
+            readonly mountConfirmTitle: "Confirm mounted directory change";
+            readonly mountConfirmBody: "Mounted directories are read-only and strictly checked against system/secret blacklists and allowedMountBases. Proceed with updating mountedRoots?";
+            readonly reachable: "Reachable";
+            readonly unreachable: "Unreachable";
+            readonly filesHeading: "Library documents";
+            readonly filterOrigin: "Origin";
+            readonly originUpload: "Uploaded";
+            readonly originMounted: "Mounted";
+            readonly filterStatus: "Parse status";
+            readonly statuses: {
+                readonly ready: "Ready";
+                readonly needs_ocr: "Needs OCR (scanned)";
+                readonly error: "Parse error";
+                readonly pending: "Pending";
+            };
+            readonly preview: "Preview";
+            readonly crystallize: "Crystallize to Knowledge Page";
+            readonly deleteUpload: "Delete upload";
+            readonly deleteConfirmTitle: "Delete uploaded file";
+            readonly deleteConfirmBody: "Delete \"{filename}\" from Library? Existing Vault records referencing it remain active and keep their static quotes (anchors become missing).";
+            readonly deleteDone: "Deleted \"{filename}\" from Library.";
+            readonly emptyFiles: "No Library documents match the current filters.";
+            readonly previewHeading: "Document preview";
+            readonly previewStale: "File hash changed on disk since last index; consider rescanning.";
+            readonly previewLineRange: "Lines {start}–{end} of {total}";
+            readonly prevWindow: "Previous window";
+            readonly nextWindow: "Next window";
+            readonly closePreview: "Close preview";
+            readonly allStoresTag: "All private stores";
+        };
+        readonly search: {
+            readonly heading: "Federated Search";
+            readonly label: "Search query";
+            readonly queryPlaceholder: "Search Chinese/English knowledge & documents…";
+            readonly submit: "Search";
+            readonly modeLabel: "Mode";
+            readonly modes: {
+                readonly fast: "Fast (BM25)";
+                readonly deep: "Deep (SAG2 Multi-hop)";
+                readonly match: "Match (Exact/Regex)";
+            };
+            readonly scopeLabel: "Scope";
+            readonly scopes: {
+                readonly all: "All";
+                readonly vault: "Vault";
+                readonly library: "Library";
+            };
+            readonly timeFieldLabel: "Time field";
+            readonly timeFields: {
+                readonly occurred_at: "Occurred";
+                readonly recorded_at: "Recorded";
+                readonly updated_at: "Updated";
+                readonly due_at: "Due";
+            };
+            readonly since: "Since";
+            readonly until: "Until";
+            readonly clearFilters: "Reset";
+            readonly matchRegex: "Regex";
+            readonly matchIgnoreCase: "Ignore case";
+            readonly matchWholeWord: "Whole word";
+            readonly degradedNotice: "Deep scorer unavailable or failed — automatically fell back to local Chinese BM25 retrieval ({backend}).";
+            readonly degradedReason: "Reason: {reason}";
+            readonly emptyPrompt: "Enter a query above to search Vault records and shared Library files.";
+            readonly noResults: "No matches found for \"{query}\".";
+            readonly backendTag: "Backend: {backend}";
+            readonly totalTag: "{count} matches";
+            readonly supersededBy: "Superseded by {id}";
+            readonly protectedHit: "Protected seed";
+            readonly hopBadge: "Hop {hop}";
+            readonly viaTerms: "Expanded via: {terms}";
+            readonly traceTitle: "Multi-hop evidence trace ({hops} hops)";
+            readonly repairedQuery: "Diacritic repair: {from} -> {to}";
+            readonly hopHeader: "Hop {hop} · {candidates} candidates · backend: {backend}";
+            readonly expansionTerms: "Expansion terms";
+            readonly frontierIds: "Frontier IDs";
+            readonly suggestionsHeader: "Quick lookup matches";
+            readonly noSuggestions: "No title or filename matches.";
+        };
+        readonly record: {
+            readonly readOnlyNotice: "Read-only Vault inspector — direct browser edits/deletes are disabled. Use Ask Agent to update or correct.";
+            readonly askAgent: "Ask Agent";
+            readonly requestCorrect: "Request Correction";
+            readonly reconcileAnchors: "Reconcile Anchors";
+            readonly reconciledCount: "Reconciled {count} anchors.";
+            readonly notFoundTitle: "Record not found";
+            readonly notFoundBody: "The requested Vault record does not exist in this partition.";
+            readonly revision: "Revision {revision}";
+            readonly aliases: "Aliases";
+            readonly tags: "Tags";
+            readonly metadata: "Metadata";
+            readonly body: "Content";
+            readonly evidenceHeading: "Evidence anchors";
+            readonly noEvidence: "No evidence anchors attached.";
+            readonly anchorStates: {
+                readonly intact: "Intact";
+                readonly moved: "Moved";
+                readonly changed: "Changed ({similarity}%)";
+                readonly missing: "Missing";
+                readonly unverified: "Unverified";
+            };
+            readonly staticQuoteLabel: "Preserved static quote";
+            readonly inspectSource: "Inspect verified source";
+            readonly askEvidence: "Ask about anchor";
+            readonly hashVerified: "SHA-256 verified";
+            readonly hashMismatch: "Source hash changed";
+            readonly connectionsHeading: "Connections";
+            readonly noConnections: "No connections recorded.";
+            readonly historyHeading: "Audit history";
+            readonly noHistory: "No history entries.";
+            readonly issuesHeading: "Scan issues";
+            readonly backToList: "Back to list";
+        };
+        readonly ask: {
+            readonly titleAsk: "Ask Agent about {title}";
+            readonly titleCorrect: "Request Correction for {title}";
+            readonly titleCrystallize: "Crystallize File into Knowledge Page";
+            readonly description: "Your prompt and exact provenance metadata are handed off to {agent}. Vault changes happen only through the Agent's audited tools.";
+            readonly promptLabel: "Instruction for Agent";
+            readonly referenceLabel: "Attached provenance (read-only)";
+            readonly send: "Send to Agent";
+            readonly sending: "Sending…";
+            readonly sentConfirm: "Handed off to Agent ({agent}) and logged in session activity.";
+            readonly copyPrompt: "Copy full prompt";
+            readonly copied: "Copied to clipboard.";
+            readonly defaultAskPrompt: "What do we know about \"{title}\", and are its cited sources still accurate?";
+            readonly defaultCorrectPrompt: "Please verify \"{title}\" against its cited evidence and correct or withdraw if inaccurate.\n\nSuggested correction: ";
+            readonly defaultCrystallizePrompt: "Please read this Library document and distill structured Knowledge Page(s) and Claims with verified source line citations.";
+        };
+        readonly settings: {
+            readonly heading: "Settings";
+            readonly sections: {
+                readonly stores: "Stores & sharing";
+                readonly scoring: "Scoring & OCR";
+                readonly vocab: "Vocabulary";
+                readonly status: "Vault & Library status";
+            };
+            readonly stores: {
+                readonly registryInfo: "Registry {registryId} · generation {generation}";
+                readonly activeStores: "Active Stores & Agent bindings";
+                readonly cutoverTitle: "Add or update Store binding";
+                readonly storeKey: "Store key";
+                readonly storeLabel: "Label";
+                readonly storeAgents: "Agents (comma-separated)";
+                readonly retireUnused: "Retire unused stores";
+                readonly cutoverReason: "Reason";
+                readonly cutoverSubmit: "Apply Store cutover";
+                readonly cutoverConfirmTitle: "Confirm Store cutover";
+                readonly cutoverConfirmBody: "Hot-switching Store bindings fences in-flight writes and updates agent partitions immediately. Continue?";
+                readonly cutoverDone: "Cutover {id} applied (generation {generation}).";
+                readonly grantsTitle: "Conversation grants";
+                readonly grantSessionKey: "Session key";
+                readonly grantAccess: "Access level";
+                readonly grantRead: "Read only";
+                readonly grantReadWrite: "Read & write";
+                readonly grantNote: "Note";
+                readonly grantAdd: "Grant access";
+                readonly grantRevoke: "Revoke";
+                readonly grantSaved: "Updated conversation grant for {sessionKey}.";
+                readonly grantRevoked: "Revoked conversation grant for {sessionKey}.";
+                readonly noGrants: "No elevated conversation grants configured.";
+            };
+            readonly scoring: {
+                readonly statusTitle: "Active Scorer status";
+                readonly provider: "Provider";
+                readonly baseUrl: "Base URL";
+                readonly path: "Endpoint path";
+                readonly model: "Model";
+                readonly apiKey: "API Key (write-only)";
+                readonly apiKeyConfigured: "Configured (masked)";
+                readonly apiKeyNotConfigured: "Not configured";
+                readonly apiKeyPlaceholder: "Enter new API key (never displayed once saved)";
+                readonly clearApiKey: "Clear saved API key";
+                readonly allowPrivateNetwork: "Allow private/loopback network";
+                readonly timeoutMs: "Timeout (ms)";
+                readonly maxConcurrency: "Max concurrency";
+                readonly batchTokenBudget: "Batch token budget";
+                readonly testConnection: "Test Connection";
+                readonly testing: "Testing…";
+                readonly testResultOk: "Connected to {backend} in {ms} ms.";
+                readonly testResultDegraded: "Fallback/degraded ({backend}) in {ms} ms: {reason}";
+                readonly saveSettings: "Save Scoring & Library settings";
+                readonly saved: "Settings updated in-process via noopPrefixes.";
+                readonly libraryTitle: "Library limits & mounts";
+                readonly maxUploadBytes: "Max upload size (bytes)";
+                readonly chunkChars: "Chunk size (chars)";
+                readonly overlapChars: "Overlap (chars)";
+                readonly allowedMountBases: "Allowed mount bases (host-locked)";
+                readonly unrestrictedMounts: "Unrestricted (protected by system/secret blacklist)";
+                readonly mountedRootsJson: "Mounted directories";
+                readonly ocrTitle: "OCR / VLM configuration (Phase 3 reserved)";
+            };
+            readonly vocab: {
+                readonly title: "Built-in Ontology Vocabulary";
+                readonly subtitle: "5 primitives, 19 page types, 6 claim kinds, and typed relationships.";
+                readonly primitivesTitle: "Ontology Primitives";
+                readonly claimKindsTitle: "Claim Kinds";
+                readonly browseType: "Browse {type}";
+            };
+            readonly status: {
+                readonly vaultTitle: "Vault partition status";
+                readonly libraryTitle: "Shared Library status";
+                readonly maintenanceActions: "On-demand maintenance";
+                readonly syncIndex: "Sync FTS Index";
+                readonly reconcileAll: "Reconcile All Anchors";
+                readonly rescanLibrary: "Rescan Library";
+                readonly actionDone: "Action {action} completed.";
+                readonly issuesTitle: "Scan & parse issues";
+                readonly noIssues: "No scan issues reported.";
+            };
+        };
+        readonly sessionPanel: {
+            readonly title: "Memory SAG Activity";
+            readonly all: "All";
+            readonly reads: "Reads";
+            readonly writes: "Writes";
+            readonly newestFirst: "Newest first";
+            readonly oldestFirst: "Oldest first";
+            readonly loading: "Loading session activity…";
+            readonly empty: "No Memory SAG activity in this session yet.";
+            readonly disconnected: "Disconnected from Gateway.";
+            readonly noSession: "Open a session to inspect its Memory SAG activity.";
+            readonly openFullPage: "Open Full Page";
+            readonly previewFailed: "Failed to load preview.";
+            readonly recordGone: "Record is unavailable in this partition.";
+            readonly backToActivity: "Back to activity";
+        };
+        readonly markdown: {
+            readonly ambiguousLink: "Ambiguous wikilink target";
+            readonly missingLink: "Target page not found";
+        };
+        readonly scribes: {
+            readonly status: {
+                readonly available: "Available";
+                readonly starting: "Starting";
+                readonly on: "On";
+                readonly paused: "Disabled";
+                readonly attention: "Needs attention";
+                readonly failing: "Failing";
+                readonly done: "Done";
+                readonly missing: "Session not found";
+            };
+            readonly sessionNotCreated: "Couldn’t create the scribe’s session.";
+            readonly scheduleRequired: "An ongoing scribe needs a schedule.";
+            readonly actionFailed: "Couldn’t complete this action.";
+            readonly firstRunFailed: "The automation was saved, but its first run wasn’t confirmed. Check the scribe in Scribes.";
+            readonly refusals: {
+                readonly stopped: "Couldn’t start the run because the scheduler is stopped.";
+                readonly disabled: "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.";
+                readonly ownerless: "Couldn’t start the run because the automation no longer has an owner.";
+                readonly "invalid-spec": "Couldn’t start the run because the automation’s schedule isn’t valid.";
+                readonly other: "Couldn’t start the run.";
+            };
+            readonly noSaves: "No saves found for this run";
+            readonly savesUnknown: "Couldn’t check what was saved";
+            readonly saved: {
+                readonly claims: {
+                    readonly one: "1 claim saved";
+                    readonly other: "{count} claims saved";
+                };
+                readonly records: {
+                    readonly one: "1 record saved";
+                    readonly other: "{count} records saved";
+                };
+            };
+            readonly atLeastSaved: {
+                readonly claims: {
+                    readonly one: "At least 1 claim saved";
+                    readonly other: "At least {count} claims saved";
+                };
+                readonly records: {
+                    readonly one: "At least 1 record saved";
+                    readonly other: "At least {count} records saved";
+                };
+            };
+            readonly reported: "Scribe reported: {summary}";
+            readonly runs: {
+                readonly failedOne: "{count} of {total} recent run failed";
+                readonly failed: "{count} of {total} recent runs failed";
+                readonly skippedOne: "{count} of {total} recent run skipped";
+                readonly skipped: "{count} of {total} recent runs skipped";
+                readonly succeeded: {
+                    readonly one: "{count} recent run, all succeeded";
+                    readonly other: "{count} recent runs, all succeeded";
+                };
+                readonly skippedRun: "Skipped";
+                readonly skippedIncomplete: "This run was skipped before it could finish.";
+                readonly noDetails: "No failure details are available for this run.";
+                readonly showDetails: "Show details";
+                readonly finished: "Finished";
+            };
+        };
+    };
+};
+export type SagMessages = typeof enMessages;
+//# sourceMappingURL=en.d.ts.map

@@ -370,6 +370,57 @@ export const enMessages = {
       ambiguousLink: "Ambiguous wikilink target",
       missingLink: "Target page not found",
     },
+    scribes: {
+      status: {
+        available: "Available",
+        starting: "Starting",
+        on: "On",
+        paused: "Disabled",
+        attention: "Needs attention",
+        failing: "Failing",
+        done: "Done",
+        missing: "Session not found",
+      },
+      sessionNotCreated: "Couldn’t create the scribe’s session.",
+      scheduleRequired: "An ongoing scribe needs a schedule.",
+      actionFailed: "Couldn’t complete this action.",
+      firstRunFailed:
+        "The automation was saved, but its first run wasn’t confirmed. Check the scribe in Scribes.",
+      refusals: {
+        stopped: "Couldn’t start the run because the scheduler is stopped.",
+        disabled:
+          "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.",
+        ownerless: "Couldn’t start the run because the automation no longer has an owner.",
+        "invalid-spec": "Couldn’t start the run because the automation’s schedule isn’t valid.",
+        other: "Couldn’t start the run.",
+      },
+      noSaves: "No saves found for this run",
+      savesUnknown: "Couldn’t check what was saved",
+      saved: {
+        claims: { one: "1 claim saved", other: "{count} claims saved" },
+        records: { one: "1 record saved", other: "{count} records saved" },
+      },
+      atLeastSaved: {
+        claims: { one: "At least 1 claim saved", other: "At least {count} claims saved" },
+        records: { one: "At least 1 record saved", other: "At least {count} records saved" },
+      },
+      reported: "Scribe reported: {summary}",
+      runs: {
+        failedOne: "{count} of {total} recent run failed",
+        failed: "{count} of {total} recent runs failed",
+        skippedOne: "{count} of {total} recent run skipped",
+        skipped: "{count} of {total} recent runs skipped",
+        succeeded: {
+          one: "{count} recent run, all succeeded",
+          other: "{count} recent runs, all succeeded",
+        },
+        skippedRun: "Skipped",
+        skippedIncomplete: "This run was skipped before it could finish.",
+        noDetails: "No failure details are available for this run.",
+        showDetails: "Show details",
+        finished: "Finished",
+      },
+    },
   },
 } as const;
 

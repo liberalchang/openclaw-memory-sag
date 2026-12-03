@@ -1,0 +1,61 @@
+/** Projections of a scribe's run history and last result into locale-aware text. */
+import { t } from "../control-ui/i18n/index.js";
+import { statusFromText, type ScribeRun, type ScribeSnapshot } from "./state.js";
+
+/** A run that errored, or was skipped because it could not complete. */
+export const runFailed = (run: ScribeRun) =>
+  run.status === "error" || run.completionStatus === "failed";
+
+// Count copy with one and other forms under `key`.
+export const plural = (key: string, n: number) =>
+  t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
+
+// "3 recent runs, all succeeded" / "1 of 3 recent runs failed" from run history.
+export function runsSummary(runs: ScribeRun[]) {
+  if (!runs.length) {
+    return "";
+  }
+  const failed = runs.filter(runFailed).length,
+    skipped = runs.filter((run) => run.status === "skipped" && !runFailed(run)).length;
+  if (failed) {
+    return t(
+      runs.length === 1 ? "sag.scribes.runs.failedOne" : "sag.scribes.runs.failed",
+      { count: String(failed), total: runs.length.toLocaleString() },
+    );
+  }
+  return skipped
+    ? t(
+        runs.length === 1 ? "sag.scribes.runs.skippedOne" : "sag.scribes.runs.skipped",
+        { count: String(skipped), total: runs.length.toLocaleString() },
+      )
+    : plural("sag.scribes.runs.succeeded", runs.length);
+}
+
+/** The one-line result the detail shows, or the reported summary when saves cannot be counted. */
+export function resultSummary(snapshot: ScribeSnapshot) {
+  const { result, savedRecords } = snapshot;
+  if (result?.state !== "done" && result?.state !== "on") {
+    return result?.summary ?? "";
+  }
+  if (!savedRecords) {
+    return t("sag.scribes.savesUnknown");
+  }
+  if (!savedRecords.count) {
+    return t("sag.scribes.noSaves");
+  }
+  const key = savedRecords.morePossible ? "atLeastSaved" : "saved";
+  return plural(`sag.scribes.${key}.${savedRecords.kind}`, savedRecords.count);
+}
+
+// Keep diagnostic failure details in the run's own view.
+export function runText(run: ScribeRun) {
+  if (run.status === "skipped") {
+    return t("sag.scribes.runs.skippedRun");
+  }
+  // A scribe run's summary is its final reply; its status line holds the one-sentence summary.
+  return run.summary
+    ? t("sag.scribes.reported", {
+        summary: statusFromText(run.summary)?.summary || run.summary,
+      })
+    : t("sag.scribes.runs.finished");
+}
