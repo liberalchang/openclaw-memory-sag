@@ -1,6 +1,6 @@
 {
   "name": "openclaw-memory-sag",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenClaw evidence-backed memory-sag plugin with shared Library, WASM jieba, and SAG2 retrieval.",
   "type": "module",
   "main": "./dist/index.js",

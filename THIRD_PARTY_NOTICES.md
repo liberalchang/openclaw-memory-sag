@@ -4,12 +4,19 @@
 
 ---
 
-## 1. OpenClaw `extensions/knowledge` & Control UI Design Kit (MIT)
+## 1. OpenClaw `@openclaw/knowledge` 2026.12.1 & Control UI Design Kit (MIT)
 
-The dual-worker isolation pattern (`Registry Worker` + `Storage Worker`), five-stage atomic Markdown Vault publication, ontology taxonomy, Control UI shell patterns, and static SVG glyph definitions (`src/control-ui/icons.ts`) are adapted from OpenClaw `extensions/knowledge` and OpenClaw UI guidelines.
+The dual-worker isolation pattern (`Registry Worker` + `Storage Worker`), five-stage atomic Markdown Vault publication, ontology taxonomy, Control UI shell patterns, and static SVG glyph definitions (`src/control-ui/icons.ts`) are adapted from OpenClaw `@openclaw/knowledge` `2026.12.1` (`extensions/knowledge`) and OpenClaw UI guidelines.
 
+- **Version:** `@openclaw/knowledge` `2026.12.1`
 - **Copyright:** Copyright (c) 2026 OpenClaw Foundation
 - **License:** MIT License
+
+The following Phase 2 modules are ported or adapted from that release into TypeScript:
+
+- **Scribes:** `scribes-catalog`, `scribes-state`, `scribes-actions`, `scribe-run-history`, `cron`, `scribe-mail-fields`, and `scribe-slack-fields` (ported under `src/scribes/` with a local `host.request` adapter).
+- **Lifecycle & maintenance:** `supersede`, `merge`, `merge-write`, `relink`, `page-extract`, `maintenance`, and `chronicle` (ported under `src/vault/`, `src/chronicle/`, and `src/maintenance/`).
+- **Skills:** the six `knowledge-*` Skills adapted as `sag-entities`, `sag-meeting-ingest`, `sag-source-ingest`, `sag-claim-consolidation`, `sag-correct`, and `sag-automation`, including their `SKILL.md`, `references/`, and the `source-ingest` normalization scripts (`scripts/*.mjs`).
 
 Ontology taxonomy and composition semantics in `ontologies/memory-sag-default.yaml` and subject inference patterns trace back to `gbrain` (https://github.com/garrytan/gbrain).
 
