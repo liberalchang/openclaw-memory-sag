@@ -238,6 +238,76 @@ describe("Weighted FTS5 BM25, pruning equivalence, and line match", () => {
     expect(histHits[0]!.sourceId).toBe("claim-old");
     expect(histHits[0]!.supersededBy).toBe("claim-new");
     expect(histHits[0]!.via).toBe("claim-new");
+
+    // Pagination (offset > 0) with includeHistory: true and all -> any fallback stability
+    const activeTok1 = await tokenizeForIndex("alpha beta active one");
+    const activeTok2 = await tokenizeForIndex("alpha beta active two");
+    const anyOnlyTok = await tokenizeForIndex("alpha only unmatched beta");
+    const rA1 = vdb
+      .prepare("INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("a1", "private", "vault", "rec-a1", "Alpha One", "", "", 1, 2, "{}", "h1", 2000);
+    vdb
+      .prepare(`INSERT INTO "${names.chunkFts}" (rowid,title,aliases,heading,body) VALUES (?,?,?,?,?)`)
+      .run(Number(rA1.lastInsertRowid), "alpha", "", "", activeTok1);
+    const rA2 = vdb
+      .prepare("INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("a2", "private", "vault", "rec-a2", "Alpha Two", "", "", 1, 2, "{}", "h2", 1900);
+    vdb
+      .prepare(`INSERT INTO "${names.chunkFts}" (rowid,title,aliases,heading,body) VALUES (?,?,?,?,?)`)
+      .run(Number(rA2.lastInsertRowid), "alpha", "", "", activeTok2);
+    const rOnly = vdb
+      .prepare("INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("a3", "private", "vault", "rec-a3", "Alpha Only", "", "", 1, 2, "{}", "h3", 1800);
+    vdb
+      .prepare(`INSERT INTO "${names.chunkFts}" (rowid,title,aliases,heading,body) VALUES (?,?,?,?,?)`)
+      .run(Number(rOnly.lastInsertRowid), "alpha", "", "", "alpha only");
+
+    // Add a historical row matching "alpha beta" AND a duplicate historical row for rec-a1 (must be deduped against offset-0 active rec-a1!)
+    const histABTok = await tokenizeForIndex("alpha beta superseded");
+    const hAbRes = vdb
+      .prepare(
+        "INSERT INTO history_fts_entries VALUES ('e-ab', 'private', 'rec-hist-ab', 'rec-a2', 'Hist AB', '', '', 'alpha beta superseded', 'claims/ab.md', 1, 'hab', 800)",
+      )
+      .run();
+    vdb
+      .prepare(`INSERT INTO "${names.historyFts}" (rowid,title,aliases,heading,body) VALUES (?,?,?,?,?)`)
+      .run(Number(hAbRes.lastInsertRowid), "hist", "", "", histABTok);
+    const hDupRes = vdb
+      .prepare(
+        "INSERT INTO history_fts_entries VALUES ('e-dup', 'private', 'rec-a1', 'rec-a2', 'Dup A1', '', '', 'alpha beta dup', 'claims/dup.md', 1, 'hdup', 700)",
+      )
+      .run();
+    vdb
+      .prepare(`INSERT INTO "${names.historyFts}" (rowid,title,aliases,heading,body) VALUES (?,?,?,?,?)`)
+      .run(Number(hDupRes.lastInsertRowid), "dup", "", "", histABTok);
+    void anyOnlyTok;
+
+    // Query "alpha beta": 2 active ALL hits (rec-a1, rec-a2), 1 non-duplicate historical hit (rec-hist-ab).
+    // offset=1, limit=2 with includeHistory=true must return [second active, historical], NOT duplicate rec-a1!
+    const pagedHist = await searchFtsBm25(vdb, {
+      ftsTable: names.chunkFts,
+      chunksTable: "chunks",
+      partition: "private",
+      query: "alpha beta",
+      includeHistory: true,
+      historyFtsTable: names.historyFts,
+      limit: 2,
+      offset: 1,
+    });
+    expect(pagedHist).toHaveLength(2);
+    expect(pagedHist[1]!.sourceId).toBe("rec-hist-ab");
+    expect(pagedHist.some((h) => h.chunkId === "e-dup")).toBe(false);
+
+    // Paginating past end of ALL matches (offset=2, limit=2) must NOT falsely fall back to ANY and return rec-a3
+    const pastEndAll = await searchFtsBm25(vdb, {
+      ftsTable: names.chunkFts,
+      chunksTable: "chunks",
+      partition: "private",
+      query: "alpha beta",
+      limit: 2,
+      offset: 2,
+    });
+    expect(pastEndAll).toHaveLength(0);
     vdb.close();
   });
 
@@ -288,6 +358,25 @@ describe("Weighted FTS5 BM25, pruning equivalence, and line match", () => {
         { regex: false },
       );
       expect(blockedHits).toHaveLength(0);
+
+      // Symlinked parent rootPath (e.g. /tmp -> /private/tmp) must canonicalize rootPath and succeed
+      const symParentRoot = path.join(dir, "sym-root");
+      symlinkSync(rootDir, symParentRoot, process.platform === "win32" ? "junction" : "dir");
+      const symParentHits = await matchLinesInAuthorizedFiles(
+        [
+          {
+            id: "f1-sym-parent",
+            sourceKind: "library",
+            path: path.join(symParentRoot, "err.log"),
+            title: "err.log",
+            rootPath: symParentRoot,
+          },
+        ],
+        "ERR_SERVO_401",
+        { regex: false },
+      );
+      expect(symParentHits).toHaveLength(1);
+      expect(symParentHits[0]!.lineNumber).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

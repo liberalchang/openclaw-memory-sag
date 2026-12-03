@@ -1,7 +1,7 @@
 import { AccessDeniedError, type VaultAccess } from "../access.js";
 import type { EvidenceAnchorRow } from "../evidence/anchor.js";
 import type { LibraryClient } from "../library/client.js";
-import type { HydratedLibraryChunk } from "../library/storage.js";
+import type { HydratedLibraryChunk, LibraryFileSummary } from "../library/storage.js";
 import type { StorageClient } from "../storage/client.js";
 import type { FtsMatchMode } from "../storage/fts-utils.js";
 import type { VaultFtsSearchInput, VaultHydratedChunk } from "../storage/host.js";
@@ -70,10 +70,14 @@ export type FederatedSearchRequest = {
   occurred_at?: string;
   occurredAfter?: string;
   occurredBefore?: string;
+  occurredAfterMs?: number;
+  occurredBeforeMs?: number;
   dueAt?: string;
   due_at?: string;
   dueAfter?: string;
   dueBefore?: string;
+  dueAfterMs?: number;
+  dueBeforeMs?: number;
   includeHistory?: boolean;
   // Shared updated_at range filter (applies to both Vault and Library)
   updatedAfterMs?: number;
@@ -138,7 +142,9 @@ export type FederatedSearchDeps = {
   libraryClient?: Pick<
     LibraryClient,
     "searchFts" | "getVocabulary" | "listReadableTargets"
-  >;
+  > & {
+    listFiles?: LibraryClient["listFiles"];
+  };
   scorer?: Scorer;
   searchVault?: (
     access: VaultAccess,
@@ -171,6 +177,15 @@ export type FederatedSearchDeps = {
     agentId?: string;
     canReadLibrary?: boolean;
   }) => Promise<ReadableTarget[]>;
+  listLibraryFiles?: (opts?: {
+    storeKey?: string;
+    agentId?: string;
+    canReadLibrary?: boolean;
+  }) => Promise<Array<Pick<LibraryFileSummary, "filename" | "relPath" | "parseStatus">>>;
+  lookupCorpusTitles?: (
+    access: VaultAccess,
+    includeLibrary: boolean,
+  ) => Promise<string[]> | string[];
   listEvidenceAnchors?: (
     access: VaultAccess,
     opts?: { recordId?: string },
@@ -190,10 +205,14 @@ export function hasVaultOnlyFilters(req: FederatedSearchRequest): boolean {
       req.occurred_at ||
       req.occurredAfter ||
       req.occurredBefore ||
+      req.occurredAfterMs !== undefined ||
+      req.occurredBeforeMs !== undefined ||
       req.dueAt ||
       req.due_at ||
       req.dueAfter ||
-      req.dueBefore,
+      req.dueBefore ||
+      req.dueAfterMs !== undefined ||
+      req.dueBeforeMs !== undefined,
   );
 }
 
@@ -289,16 +308,38 @@ function fromMatchHit(m: MatchHit): FederatedSearchHit {
 }
 
 function canCallerReadLibrary(access: VaultAccess | undefined): boolean {
-  if (!access || typeof access !== "object") {
-    return false;
+  return Boolean(
+    access &&
+      typeof access === "object" &&
+      (access as { canReadLibrary?: unknown }).canReadLibrary === true,
+  );
+}
+
+function parseDateBoundMs(
+  value: string | number | undefined,
+  bound: "start" | "end",
+): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
   }
-  const hasPrincipalFields =
-    "scope" in access || "canReadLibrary" in access || "agentId" in access;
-  if (!hasPrincipalFields) {
-    // Allow minimal dependency-injected test stubs `{}` when caller didn't construct a principal
-    return true;
+  if (typeof value !== "string") {
+    return undefined;
   }
-  return access.canReadLibrary === true;
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const iso = bound === "start" ? `${trimmed}T00:00:00.000Z` : `${trimmed}T23:59:59.999Z`;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const ms = Number(trimmed);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 /**
@@ -455,16 +496,62 @@ export class FederatedSearchEngine {
     return this.runFastSearch(access, req, { scope, includeVault, includeLibrary });
   }
 
+  private resolveTargetFns() {
+    const listVaultTargets =
+      this.deps.listVaultTargets ??
+      (this.deps.storageClient
+        ? (a: VaultAccess) => this.deps.storageClient!.listReadableTargets(a)
+        : undefined);
+    const listLibraryTargets =
+      this.deps.listLibraryTargets ??
+      (this.deps.libraryClient
+        ? (opts?: { storeKey?: string; agentId?: string; canReadLibrary?: boolean }) =>
+            this.deps.libraryClient!.listReadableTargets(opts)
+        : undefined);
+    const listLibraryFiles =
+      this.deps.listLibraryFiles ??
+      (this.deps.libraryClient?.listFiles
+        ? (opts?: { storeKey?: string; agentId?: string; canReadLibrary?: boolean }) =>
+            this.deps.libraryClient!.listFiles!(opts)
+        : undefined);
+    return { listVaultTargets, listLibraryTargets, listLibraryFiles };
+  }
+
   private buildVaultInput(req: FederatedSearchRequest, limit: number, offset: number): VaultFtsSearchInput {
+    const exactOccurred = req.occurredAt ?? req.occurred_at;
+    const occurredAfterMs =
+      req.occurredAfterMs ??
+      parseDateBoundMs(req.occurredAfter, "start") ??
+      parseDateBoundMs(exactOccurred, "start");
+    const occurredBeforeMs =
+      req.occurredBeforeMs ??
+      parseDateBoundMs(req.occurredBefore, "end") ??
+      parseDateBoundMs(exactOccurred, "end");
+
+    const exactDue = req.dueAt ?? req.due_at;
+    const dueAfterMs =
+      req.dueAfterMs ??
+      parseDateBoundMs(req.dueAfter, "start") ??
+      parseDateBoundMs(exactDue, "start");
+    const dueBeforeMs =
+      req.dueBeforeMs ??
+      parseDateBoundMs(req.dueBefore, "end") ??
+      parseDateBoundMs(exactDue, "end");
+
     return {
       query: req.query,
       mode: req.ftsMode,
       ...(req.kind ? { kind: req.kind } : {}),
       ...(req.type ? { type: req.type } : {}),
       ...(req.tag ? { tag: req.tag } : {}),
+      ...(req.lifecycle ? { lifecycle: req.lifecycle } : {}),
       ...(req.assertionOrigin || req.assertion_origin
         ? { assertionOrigin: req.assertionOrigin ?? req.assertion_origin }
         : {}),
+      ...(occurredAfterMs !== undefined ? { occurredAfterMs } : {}),
+      ...(occurredBeforeMs !== undefined ? { occurredBeforeMs } : {}),
+      ...(dueAfterMs !== undefined ? { dueAfterMs } : {}),
+      ...(dueBeforeMs !== undefined ? { dueBeforeMs } : {}),
       ...(req.updatedAfterMs !== undefined ? { updatedAfterMs: req.updatedAfterMs } : {}),
       ...(req.updatedBeforeMs !== undefined ? { updatedBeforeMs: req.updatedBeforeMs } : {}),
       ...(req.includeHistory !== undefined ? { includeHistory: req.includeHistory } : {}),
@@ -489,7 +576,7 @@ export class FederatedSearchEngine {
       offset,
       ...(req.updatedAfterMs !== undefined ? { updatedAfterMs: req.updatedAfterMs } : {}),
       ...(req.updatedBeforeMs !== undefined ? { updatedBeforeMs: req.updatedBeforeMs } : {}),
-      canReadLibrary: true,
+      canReadLibrary: canCallerReadLibrary(access),
     };
   }
 
@@ -558,12 +645,13 @@ export class FederatedSearchEngine {
       if (vocabCache.has(foldedTerm)) {
         return vocabCache.get(foldedTerm)!;
       }
+      const libraryAuthorized = canCallerReadLibrary(access);
       const [vRows, lRows] = await Promise.all([
         flags.includeVault && getVaultVocab
           ? getVaultVocab(access, { folded: foldedTerm, limit: 100 })
           : Promise.resolve([]),
-        flags.includeLibrary && getLibVocab
-          ? getLibVocab({ folded: foldedTerm, limit: 100, canReadLibrary: true })
+        flags.includeLibrary && libraryAuthorized && getLibVocab
+          ? getLibVocab({ folded: foldedTerm, limit: 100, canReadLibrary: libraryAuthorized })
           : Promise.resolve([]),
       ]);
       const byTerm = new Map<string, { term: string; foldedTerm: string; df: number }>();
@@ -588,6 +676,49 @@ export class FederatedSearchEngine {
       return exact ? exact.df : 1;
     };
 
+    const lookupCorpusTitles = this.deps.lookupCorpusTitles
+      ? () => this.deps.lookupCorpusTitles!(access, flags.includeLibrary)
+      : async () => {
+          const libraryAuthorized = canCallerReadLibrary(access);
+          const { listVaultTargets, listLibraryTargets, listLibraryFiles } = this.resolveTargetFns();
+          const [vaultTargets, libTargets, libFiles] = await Promise.all([
+            flags.includeVault && listVaultTargets
+              ? listVaultTargets(access)
+              : Promise.resolve([] as ReadableTarget[]),
+            flags.includeLibrary && libraryAuthorized && listLibraryTargets
+              ? listLibraryTargets({
+                  ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+                  ...(access?.agentId ? { agentId: access.agentId } : {}),
+                  canReadLibrary: libraryAuthorized,
+                })
+              : Promise.resolve([] as ReadableTarget[]),
+            flags.includeLibrary && libraryAuthorized && listLibraryFiles
+              ? listLibraryFiles({
+                  ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+                  ...(access?.agentId ? { agentId: access.agentId } : {}),
+                  canReadLibrary: libraryAuthorized,
+                })
+              : Promise.resolve([]),
+          ]);
+          const titles = new Set<string>();
+          for (const t of [...vaultTargets, ...libTargets]) {
+            if (t.title?.trim()) {
+              titles.add(t.title.trim());
+            }
+          }
+          for (const f of libFiles) {
+            if (f.filename?.trim()) {
+              const name = f.filename.trim();
+              titles.add(name);
+              const stem = name.replace(/\.[a-z0-9]{1,8}$/i, "").trim();
+              if (stem && stem !== name) {
+                titles.add(stem);
+              }
+            }
+          }
+          return [...titles];
+        };
+
     const sag2Result = await runSag2DeepSearch({
       query: req.query,
       scorer,
@@ -601,6 +732,7 @@ export class FederatedSearchEngine {
       signal: req.signal,
       lookupVocabulary,
       dfLookup,
+      lookupCorpusTitles,
       totalChunks: this.deps.getTotalChunks
         ? () => this.deps.getTotalChunks!(access, flags.includeLibrary)
         : undefined,
@@ -639,27 +771,18 @@ export class FederatedSearchEngine {
     req: FederatedSearchRequest,
     flags: { scope: FederatedSearchScope; includeVault: boolean; includeLibrary: boolean },
   ): Promise<FederatedSearchResult> {
-    const listVaultTargets =
-      this.deps.listVaultTargets ??
-      (this.deps.storageClient
-        ? (a: VaultAccess) => this.deps.storageClient!.listReadableTargets(a)
-        : undefined);
-    const listLibraryTargets =
-      this.deps.listLibraryTargets ??
-      (this.deps.libraryClient
-        ? (opts?: { storeKey?: string; agentId?: string; canReadLibrary?: boolean }) =>
-            this.deps.libraryClient!.listReadableTargets(opts)
-        : undefined);
+    const libraryAuthorized = canCallerReadLibrary(access);
+    const { listVaultTargets, listLibraryTargets } = this.resolveTargetFns();
 
     const [vaultTargets, libTargets] = await Promise.all([
       flags.includeVault && listVaultTargets
         ? listVaultTargets(access)
         : Promise.resolve([] as ReadableTarget[]),
-      flags.includeLibrary && listLibraryTargets
+      flags.includeLibrary && libraryAuthorized && listLibraryTargets
         ? listLibraryTargets({
             ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
             ...(access?.agentId ? { agentId: access.agentId } : {}),
-            canReadLibrary: true,
+            canReadLibrary: libraryAuthorized,
           })
         : Promise.resolve([] as ReadableTarget[]),
     ]);

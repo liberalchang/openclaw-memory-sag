@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { resolveFeaturePrincipal } from "../src/access.js";
+import { AccessDeniedError, resolveFeaturePrincipal } from "../src/access.js";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { ensureLibrarySchema } from "../src/library/schema.js";
 import { LibraryStorage } from "../src/library/storage.js";
@@ -280,9 +280,14 @@ describe("Unified Scorer & SAG2 multi-hop core", () => {
     const libSearch = vi.fn().mockResolvedValue([{ chunkId: "lib1", sourceKind: "library", title: "PDF" }]);
     const vaultSearch = vi.fn().mockResolvedValue([{ chunkId: "v1", sourceKind: "vault", title: "Page" }]);
     const engine = new FederatedSearchEngine({ searchVault: vaultSearch, searchLibrary: libSearch } as never);
-    const onlyVault = await engine.search({} as never, { query: "急停", scope: "all", mode: "fast", kind: "page" });
+    const onlyVault = await engine.search({ canReadLibrary: true } as never, { query: "急停", scope: "all", mode: "fast", kind: "page" });
     expect(libSearch).not.toHaveBeenCalled();
     expect(onlyVault.hits.map((h) => h.chunkId)).toEqual(["v1"]);
+
+    // Fail-closed: empty stub `{}` without canReadLibrary: true must NOT bypass Library ACL
+    await expect(engine.search({} as never, { query: "急停", scope: "library", mode: "fast" })).rejects.toThrow(
+      AccessDeniedError,
+    );
   });
 
   it("runs SAG2 multi-hop search (diacritic repair, Hop 0 protected, conditional recall, trace) and FederatedSearchEngine anchor warnings & ACL", async () => {
@@ -443,7 +448,7 @@ describe("Unified Scorer & SAG2 multi-hop core", () => {
     expect(vaultHit.hasEvidenceWarning).toBe(true);
     expect(vaultHit.anchorWarnings?.[0]?.state).toBe("missing");
 
-    // Conversation session without grant must NOT search Library even under scope="all"
+    // Conversation session without grant must NOT search Library even under scope="all", and scope="library" throws AccessDeniedError
     searchLibrary.mockClear();
     const convRes = await fed.search(convAccess, {
       query: "急停",
@@ -452,6 +457,89 @@ describe("Unified Scorer & SAG2 multi-hop core", () => {
     });
     expect(searchLibrary).not.toHaveBeenCalled();
     expect(convRes.hits.map((h) => h.chunkId)).toEqual(["priv::p1::0"]);
+    await expect(
+      fed.search(convAccess, { query: "急停", scope: "library", mode: "fast" }),
+    ).rejects.toThrow(AccessDeniedError);
+
+    // End-to-end FederatedSearchEngine.search(..., { mode: "deep" }) wires lookupCorpusTitles from listVaultTargets + listFiles
+    const deepFallbackFed = new FederatedSearchEngine({
+      scorer,
+      listVaultTargets: async () => [
+        { id: "v-seed", sourceKind: "vault", path: "seed.md", title: "Calibration Short" },
+      ],
+      listLibraryTargets: async () => [],
+      listLibraryFiles: async () => [
+        {
+          fileId: "f-bin",
+          origin: "upload",
+          rootId: "",
+          path: "uploads/f-bin/Brake Relay Hardware Calibration Specification.pdf",
+          relPath: "uploads/f-bin/Brake Relay Hardware Calibration Specification.pdf",
+          absPath: "Brake Relay Hardware Calibration Specification.pdf",
+          filename: "Brake Relay Hardware Calibration Specification.pdf",
+          mediaType: "application/pdf",
+          format: "pdf",
+          sizeBytes: 100,
+          mtimeMs: 1,
+          sha256: "a".repeat(64),
+          stores: [],
+          agents: [],
+          parseStatus: "ready",
+          dirty: false,
+          firstChunkId: "f-bin::0",
+        },
+      ],
+      searchVault: async (_a, input) => {
+        const q = input.query.toLowerCase();
+        if (q === "calibration") {
+          return [
+            {
+              chunkId: "v-seed::0",
+              sourceKind: "vault",
+              sourceId: "v-seed",
+              title: "Calibration Short",
+              heading: "",
+              path: "seed.md",
+              startLine: 1,
+              endLine: 2,
+              text: "Calibration relies on Brake Relay Hardware.",
+              score: 0.8,
+            },
+          ];
+        }
+        return [];
+      },
+      searchLibrary: async (input) => {
+        const q = input.query.toLowerCase();
+        if (q.includes("brake relay hardware calibration specification")) {
+          return [
+            {
+              chunkId: "f-bin::0",
+              sourceKind: "library",
+              sourceId: "f-bin",
+              title: "Brake Relay Hardware Calibration Specification.pdf",
+              heading: "",
+              path: "uploads/f-bin/Brake Relay Hardware Calibration Specification.pdf",
+              startLine: 1,
+              endLine: 2,
+              text: "Target spec 15ms",
+              score: 0.95,
+            },
+          ];
+        }
+        return [];
+      },
+    });
+    const fedDeepFallbackRes = await deepFallbackFed.search(privAccess, {
+      query: "calibration",
+      scope: "all",
+      mode: "deep",
+      maxHops: 1,
+    });
+    expect(fedDeepFallbackRes.trace?.hops[1]?.titleFallbacks[0]?.matchedTitle).toContain(
+      "Brake Relay Hardware Calibration Specification",
+    );
+    expect(fedDeepFallbackRes.hits.some((h) => h.chunkId === "f-bin::0")).toBe(true);
   });
 
   it("wires FederatedSearchEngine over real StorageHost + LibraryStorage (fast, deep with proper-noun title fallback, match, and missing anchor warning)", async () => {
@@ -592,6 +680,122 @@ describe("Unified Scorer & SAG2 multi-hop core", () => {
       });
       expect(matchRes.hits).toHaveLength(1);
       expect(matchRes.hits[0]!.sourceId).toBe(uploaded.fileId);
+
+      // Vault-only lifecycle, occurred*, and due* filters enforced end-to-end via FederatedSearchEngine + StorageHost
+      const remOut = await host.remember(access, {
+        requestId: "req-filter-rem-1",
+        items: [
+          {
+            kind: "commitment",
+            text: "巡检刹车继电器响应时间",
+            occurred_at: "2026-12-03",
+            due_at: "2026-12-10",
+            origin: "source",
+            attribution: "qa",
+            evidence: [
+              {
+                sourceKind: "library",
+                fileId: uploaded.fileId,
+                path: uploaded.path,
+                sha256: uploaded.sha256,
+                quote: "q1",
+              },
+            ],
+          },
+          {
+            kind: "commitment",
+            text: "巡检刹车继电器 legacybaud999 老旧任务",
+            occurred_at: "2026-11-01",
+            due_at: "2026-11-15",
+            origin: "source",
+            attribution: "qa",
+            evidence: [
+              {
+                sourceKind: "library",
+                fileId: uploaded.fileId,
+                path: uploaded.path,
+                sha256: uploaded.sha256,
+                quote: "q2",
+              },
+            ],
+          },
+        ],
+      });
+      const rec1 = await host.record(access, { id: remOut.recordIds[0]! });
+      const rec2 = await host.record(access, { id: remOut.recordIds[1]! });
+      expect(rec1.record && rec2.record).toBeTruthy();
+
+      // Supersede rec2 so we have both active (rec1) and superseded (rec2)
+      const corrRes = await host.correct(access, {
+        requestId: "req-filter-corr-1",
+        id: remOut.recordIds[1]!,
+        expectedRevision: rec2.record!.revision,
+        expectedHash: rec2.record!.hash,
+        reason: "更新巡检时间",
+        replacement: {
+          kind: "claim",
+          title: "新版巡检刹车继电器任务",
+          body: "新版巡检刹车继电器任务",
+          claim_kind: "commitment",
+          assertion_origin: "source",
+          occurred_at: "2026-12-05",
+          due_at: "2026-12-20",
+          attribution: "qa",
+          evidence: [
+            {
+              sourceKind: "library",
+              fileId: uploaded.fileId,
+              path: uploaded.path,
+              sha256: uploaded.sha256,
+              quote: "q3",
+            },
+          ],
+        },
+      });
+      expect(corrRes.state).toBe("published");
+
+      const occurredMatch = await fed.search(access, {
+        query: "刹车继电器",
+        scope: "all",
+        mode: "fast",
+        occurredAt: "2026-12-03",
+      });
+      expect(occurredMatch.hits.map((h) => h.sourceId)).toEqual([remOut.recordIds[0]!]);
+
+      const dueRangeMatch = await fed.search(access, {
+        query: "刹车继电器",
+        scope: "all",
+        mode: "fast",
+        dueAfter: "2026-12-15",
+        dueBefore: "2026-12-25",
+      });
+      expect(dueRangeMatch.hits.map((h) => h.sourceId)).toEqual([corrRes.replacementId!]);
+
+      const activeOnly = await fed.search(access, {
+        query: "legacybaud999",
+        scope: "vault",
+        mode: "fast",
+        lifecycle: "active",
+        includeHistory: true,
+      });
+      expect(activeOnly.hits).toHaveLength(0);
+
+      const supersededOnly = await fed.search(access, {
+        query: "刹车继电器",
+        scope: "vault",
+        mode: "fast",
+        lifecycle: "superseded",
+      });
+      expect(supersededOnly.hits.map((h) => h.sourceId)).toEqual([remOut.recordIds[1]!]);
+      expect(supersededOnly.hits[0]!.supersededBy).toBe(corrRes.replacementId);
+
+      const withdrawnOnly = await fed.search(access, {
+        query: "刹车继电器",
+        scope: "vault",
+        mode: "fast",
+        lifecycle: "withdrawn",
+      });
+      expect(withdrawnOnly.hits).toHaveLength(0);
 
       // Proper-noun zero-hit fallback to longest multi-word corpus title
       const fallbackSag2 = await runSag2DeepSearch({

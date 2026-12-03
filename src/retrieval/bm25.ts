@@ -389,12 +389,16 @@ export async function searchFtsBm25(
   const termDfTable =
     params.termDfTable ?? (params.partition ? "partition_term_df" : "library_term_df");
 
-  const runMode = (mode: FtsMatchMode): Bm25Candidate[] => {
+  const useWindowPrefix = offset > 0 || Boolean(params.includeHistory);
+  const fetchLimit = useWindowPrefix ? offset + limit : limit;
+  const fetchOffset = useWindowPrefix ? 0 : offset;
+
+  const runMode = (mode: FtsMatchMode, qLimit: number, qOffset: number): Bm25Candidate[] => {
     if (
       mode === "any" &&
       !params.disablePruning &&
       terms.length >= PRUNE_MIN_TERMS &&
-      limit >= PRUNE_MIN_LIMIT
+      qLimit >= PRUNE_MIN_LIMIT
     ) {
       const pruned = runPrunedTopKOrQuery(db, {
         ftsTable: params.ftsTable,
@@ -402,8 +406,8 @@ export async function searchFtsBm25(
         partition: params.partition,
         termDfTable,
         terms,
-        limit,
-        offset,
+        limit: qLimit,
+        offset: qOffset,
         groupBySourceId,
       });
       if (pruned !== null) {
@@ -417,30 +421,30 @@ export async function searchFtsBm25(
       partition: params.partition,
       terms,
       matchMode: mode,
-      limit,
-      offset,
+      limit: qLimit,
+      offset: qOffset,
       groupBySourceId,
     });
   };
 
-  let activeHits: Bm25Candidate[];
+  let activeWindowHits: Bm25Candidate[];
   if (params.mode === "any") {
-    activeHits = runMode("any");
+    activeWindowHits = runMode("any", fetchLimit, fetchOffset);
   } else if (params.mode === "all") {
-    activeHits = runMode("all");
+    activeWindowHits = runMode("all", fetchLimit, fetchOffset);
   } else {
-    activeHits = runMode("all");
-    if (activeHits.length === 0 && terms.length > 1) {
-      activeHits = runMode("any");
+    activeWindowHits = runMode("all", fetchLimit, fetchOffset);
+    if (activeWindowHits.length === 0 && terms.length > 1) {
+      activeWindowHits = runMode("any", fetchLimit, fetchOffset);
     }
   }
 
   if (!params.includeHistory) {
-    return activeHits;
+    return useWindowPrefix ? activeWindowHits.slice(offset, offset + limit) : activeWindowHits;
   }
 
-  const seenIds = new Set(activeHits.map((h) => h.sourceId));
+  const seenIds = new Set(activeWindowHits.map((h) => h.sourceId));
   const historyHits = queryHistoryCandidates(db, params, terms, seenIds);
-  const remaining = Math.max(0, limit - activeHits.length);
-  return remaining > 0 ? [...activeHits, ...historyHits.slice(0, remaining)] : activeHits;
+  const combined = [...activeWindowHits, ...historyHits];
+  return combined.slice(offset, offset + limit);
 }

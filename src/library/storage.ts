@@ -33,9 +33,9 @@ import type { AnchorTargetInfo } from "../evidence/anchor.js";
 import {
   deleteFtsRowsByRowIds,
   queryFilteredTempFtsBm25,
-  queryWeightedFtsBm25,
   type FtsMatchMode,
 } from "../storage/fts-utils.js";
+import { searchFtsBm25 } from "../retrieval/bm25.js";
 import { LiveState } from "../storage/live-state.js";
 import { stripDiacritics } from "../storage/state-schema.js";
 import { tokenizeForIndex } from "../text/tokenizer.js";
@@ -1604,19 +1604,21 @@ export class LibraryStorage {
       let batchOffset = 0;
 
       while (collected.length < offset + limit) {
-        const res = await queryWeightedFtsBm25(this.db, {
+        const bm25Hits = await searchFtsBm25(this.db, {
           ftsTable: "chunk_fts_library",
           chunksTable: "library_chunks",
+          termDfTable: "library_term_df",
           query: input.query,
           mode: input.mode,
           limit: batchSize,
           offset: batchOffset,
+          groupBySourceId: false,
         });
-        if (res.hits.length === 0) {
+        if (bm25Hits.length === 0) {
           break;
         }
         const hydrated = await this.hydrateChunks(
-          res.hits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })),
+          bm25Hits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })),
           {
             storeKey: input.storeKey,
             agentId: input.agentId,
@@ -1624,7 +1626,7 @@ export class LibraryStorage {
           },
         );
         const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
-        for (const hit of res.hits) {
+        for (const hit of bm25Hits) {
           const item = hydratedMap.get(hit.chunkId);
           if (item) {
             collected.push({ ...item, score: hit.score, bm25: hit.bm25 });
@@ -1633,7 +1635,7 @@ export class LibraryStorage {
             }
           }
         }
-        if (res.hits.length < batchSize) {
+        if (bm25Hits.length < batchSize) {
           break;
         }
         batchOffset += batchSize;

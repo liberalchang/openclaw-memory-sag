@@ -9,7 +9,8 @@ import { PublicationFiles } from "../vault/publication-files.js";
 import { VaultScanner } from "../vault/scanner.js";
 import { VaultStorage, } from "../vault/storage.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
-import { buildFtsMatchExpr, queryFilteredTempFtsBm25, queryWeightedFtsBm25, resolveQueryTerms, } from "./fts-utils.js";
+import { buildFtsMatchExpr, executeHistoryFtsQuery, queryFilteredTempFtsBm25, resolveQueryTerms, } from "./fts-utils.js";
+import { searchFtsBm25 } from "../retrieval/bm25.js";
 import { LiveState } from "./live-state.js";
 import { ensureStateSchema, vaultFtsTableNames } from "./state-schema.js";
 function parseSpanMeta(spansJson) {
@@ -20,6 +21,38 @@ function parseSpanMeta(spansJson) {
         return {};
     }
 }
+function parseRecordDateSpan(raw) {
+    if (!raw) {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        const start = Date.parse(`${trimmed}T00:00:00.000Z`);
+        const end = Date.parse(`${trimmed}T23:59:59.999Z`);
+        return Number.isFinite(start) && Number.isFinite(end) ? [start, end] : null;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? [ms, ms] : null;
+}
+function matchesDateRange(rawDate, afterMs, beforeMs) {
+    if (afterMs === undefined && beforeMs === undefined) {
+        return true;
+    }
+    const span = parseRecordDateSpan(rawDate);
+    if (!span) {
+        return false;
+    }
+    if (afterMs !== undefined && span[1] < afterMs) {
+        return false;
+    }
+    if (beforeMs !== undefined && span[0] > beforeMs) {
+        return false;
+    }
+    return true;
+}
 function matchesVaultSearchFilters(meta, updatedMs, input) {
     if (input.kind && meta.kind !== input.kind)
         return false;
@@ -27,7 +60,13 @@ function matchesVaultSearchFilters(meta, updatedMs, input) {
         return false;
     if (input.tag && !(meta.tags ?? []).includes(input.tag))
         return false;
+    if (input.lifecycle && (meta.lifecycle ?? "active") !== input.lifecycle)
+        return false;
     if (input.assertionOrigin && meta.assertionOrigin !== input.assertionOrigin)
+        return false;
+    if (!matchesDateRange(meta.occurredAt, input.occurredAfterMs, input.occurredBeforeMs))
+        return false;
+    if (!matchesDateRange(meta.dueAt, input.dueAfterMs, input.dueBeforeMs))
         return false;
     if (input.updatedAfterMs !== undefined && updatedMs < input.updatedAfterMs)
         return false;
@@ -354,7 +393,12 @@ export class StorageHost {
         const hasFilters = Boolean(input.kind ||
             input.type ||
             input.tag ||
+            input.lifecycle ||
             input.assertionOrigin ||
+            input.occurredAfterMs !== undefined ||
+            input.occurredBeforeMs !== undefined ||
+            input.dueAfterMs !== undefined ||
+            input.dueBeforeMs !== undefined ||
             input.updatedAfterMs !== undefined ||
             input.updatedBeforeMs !== undefined);
         const results = [];
@@ -363,21 +407,24 @@ export class StorageHost {
             const batchSize = Math.max(limit * 4, 64);
             let batchOffset = 0;
             while (results.length < offset + limit) {
-                const res = await queryWeightedFtsBm25(this.db, {
+                const bm25Hits = await searchFtsBm25(this.db, {
                     ftsTable: fts.chunkFts,
                     chunksTable: "chunks",
                     partition,
+                    termDfTable: "partition_term_df",
                     query: input.query,
                     mode: input.mode,
                     limit: batchSize,
                     offset: batchOffset,
+                    groupBySourceId: false,
+                    includeHistory: false,
                 });
-                if (res.hits.length === 0) {
+                if (bm25Hits.length === 0) {
                     break;
                 }
-                const hydrated = this.hydrateChunks(access, res.hits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })));
+                const hydrated = this.hydrateChunks(access, bm25Hits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })));
                 const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
-                for (const hit of res.hits) {
+                for (const hit of bm25Hits) {
                     const body = hydratedMap.get(hit.chunkId);
                     if (!body) {
                         continue;
@@ -397,93 +444,86 @@ export class StorageHost {
                         break;
                     }
                 }
-                if (res.hits.length < batchSize) {
+                if (bm25Hits.length < batchSize) {
                     break;
                 }
                 batchOffset += batchSize;
             }
         }
-        else {
+        else if (!input.lifecycle || input.lifecycle === "active") {
             const allChunks = this.db
                 .prepare(`SELECT rowid, chunk_id, source_kind, source_id, title, aliases, heading,
                   start_line, end_line, spans_json, source_hash, updated_ms
            FROM chunks WHERE partition = ?`)
                 .all(partition);
             const filteredRows = allChunks.filter((c) => matchesVaultSearchFilters(parseSpanMeta(c.spans_json), c.updated_ms, input));
-            const hydratedForTemp = this.hydrateChunks(access, filteredRows.map((r) => ({ chunkId: r.chunk_id, expectedHash: r.source_hash })));
-            const hydratedMap = new Map(hydratedForTemp.map((h) => [h.chunkId, h]));
-            const tempInput = [];
-            for (const row of filteredRows) {
-                const h = hydratedMap.get(row.chunk_id);
-                if (!h) {
-                    continue;
-                }
-                tempInput.push({
-                    rowid: row.rowid,
-                    chunkId: row.chunk_id,
-                    sourceKind: row.source_kind,
-                    sourceId: row.source_id,
-                    title: row.title,
-                    aliases: row.aliases,
-                    heading: row.heading,
-                    startLine: row.start_line,
-                    endLine: row.end_line,
-                    spansJson: row.spans_json,
-                    sourceHash: row.source_hash,
-                    updatedMs: row.updated_ms,
-                    titleTok: await tokenizeForIndex(row.title),
-                    aliasesTok: await tokenizeForIndex(row.aliases),
-                    headingTok: await tokenizeForIndex(row.heading),
-                    bodyTok: await tokenizeForIndex(h.text),
-                });
-            }
-            const res = await queryFilteredTempFtsBm25(this.db, {
-                rows: tempInput,
-                query: input.query,
-                mode: input.mode,
-                limit: Math.max(1, tempInput.length),
-                offset: 0,
-            });
-            for (const hit of res.hits) {
-                const body = hydratedMap.get(hit.chunkId);
-                if (!body) {
-                    continue;
-                }
-                if (groupBySourceId) {
-                    if (seenSources.has(hit.sourceId)) {
+            if (filteredRows.length > 0) {
+                const hydratedForTemp = this.hydrateChunks(access, filteredRows.map((r) => ({ chunkId: r.chunk_id, expectedHash: r.source_hash })));
+                const hydratedMap = new Map(hydratedForTemp.map((h) => [h.chunkId, h]));
+                const tempInput = [];
+                for (const row of filteredRows) {
+                    const h = hydratedMap.get(row.chunk_id);
+                    if (!h) {
                         continue;
                     }
-                    seenSources.add(hit.sourceId);
+                    tempInput.push({
+                        rowid: row.rowid,
+                        chunkId: row.chunk_id,
+                        sourceKind: row.source_kind,
+                        sourceId: row.source_id,
+                        title: row.title,
+                        aliases: row.aliases,
+                        heading: row.heading,
+                        startLine: row.start_line,
+                        endLine: row.end_line,
+                        spansJson: row.spans_json,
+                        sourceHash: row.source_hash,
+                        updatedMs: row.updated_ms,
+                        titleTok: await tokenizeForIndex(row.title),
+                        aliasesTok: await tokenizeForIndex(row.aliases),
+                        headingTok: await tokenizeForIndex(row.heading),
+                        bodyTok: await tokenizeForIndex(h.text),
+                    });
                 }
-                results.push({
-                    ...body,
-                    score: hit.score,
-                    bm25: hit.bm25,
+                const res = await queryFilteredTempFtsBm25(this.db, {
+                    rows: tempInput,
+                    query: input.query,
+                    mode: input.mode,
+                    limit: Math.max(1, tempInput.length),
+                    offset: 0,
                 });
+                for (const hit of res.hits) {
+                    const body = hydratedMap.get(hit.chunkId);
+                    if (!body) {
+                        continue;
+                    }
+                    if (groupBySourceId) {
+                        if (seenSources.has(hit.sourceId)) {
+                            continue;
+                        }
+                        seenSources.add(hit.sourceId);
+                    }
+                    results.push({
+                        ...body,
+                        score: hit.score,
+                        bm25: hit.bm25,
+                    });
+                }
             }
         }
-        if (!input.includeHistory) {
+        const shouldSearchHistory = Boolean(input.includeHistory || input.lifecycle === "superseded");
+        if (!shouldSearchHistory) {
             return results.slice(offset, offset + limit);
         }
         const terms = await resolveQueryTerms(input.query);
         if (terms.length === 0) {
             return results.slice(offset, offset + limit);
         }
-        const runHistoryQuery = (mode) => {
-            const expr = buildFtsMatchExpr(terms, mode);
-            if (!expr) {
-                return [];
-            }
-            return this.db
-                .prepare(`SELECT e.entry_id, e.record_id, e.superseded_by, e.title, e.heading, e.body,
-                  e.path, e.source_hash, e.updated_ms,
-                  bm25("${fts.historyFts}", 8.0, 6.0, 3.0, 1.0) AS bm25
-           FROM "${fts.historyFts}" AS hf
-           JOIN history_fts_entries AS e ON e.rowid = hf.rowid
-           WHERE "${fts.historyFts}" MATCH ? AND e.partition = ?
-           ORDER BY bm25 ASC, e.updated_ms DESC, e.entry_id ASC`)
-                .all(expr, partition);
-        };
+        const runHistoryQuery = (mode) => executeHistoryFtsQuery(this.db, {
+            historyFtsTable: fts.historyFts,
+            partition,
+            expr: buildFtsMatchExpr(terms, mode),
+        });
         let histRows = input.mode === "any" ? runHistoryQuery("any") : runHistoryQuery("all");
         if (histRows.length === 0 && input.mode !== "all" && input.mode !== "any" && terms.length > 1) {
             histRows = runHistoryQuery("any");
@@ -494,11 +534,11 @@ export class StorageHost {
         const seenHistRecords = new Set();
         const histHits = [];
         for (const h of histRows) {
-            if (seenSources.has(h.record_id) || seenHistRecords.has(h.record_id)) {
+            if (seenSources.has(h.recordId) || seenHistRecords.has(h.recordId)) {
                 continue;
             }
             if (lookupHistoryRaw) {
-                const rawRow = lookupHistoryRaw.get(partition, h.record_id, h.source_hash);
+                const rawRow = lookupHistoryRaw.get(partition, h.recordId, h.sourceHash);
                 if (!rawRow) {
                     continue;
                 }
@@ -508,9 +548,12 @@ export class StorageHost {
                         kind: parsed.kind,
                         type: parsed.type,
                         tags: parsed.metadata.tags ?? [],
+                        lifecycle: "superseded",
                         assertionOrigin: parsed.metadata.assertion_origin,
+                        occurredAt: parsed.metadata.occurred_at,
+                        dueAt: parsed.metadata.due_at,
                     };
-                    if (!matchesVaultSearchFilters(meta, h.updated_ms, input)) {
+                    if (!matchesVaultSearchFilters(meta, h.updatedMs, input)) {
                         continue;
                     }
                 }
@@ -518,12 +561,11 @@ export class StorageHost {
                     continue;
                 }
             }
-            seenHistRecords.add(h.record_id);
-            const mag = Math.max(0, -Number(h.bm25));
+            seenHistRecords.add(h.recordId);
             histHits.push({
-                chunkId: h.entry_id,
+                chunkId: h.entryId,
                 sourceKind: "vault",
-                sourceId: h.record_id,
+                sourceId: h.recordId,
                 title: h.title,
                 heading: h.heading,
                 path: h.path,
@@ -531,11 +573,11 @@ export class StorageHost {
                 endLine: Math.max(1, h.body.split("\n").length),
                 startByte: 0,
                 endByte: Buffer.byteLength(h.body, "utf8"),
-                sourceHash: h.source_hash,
+                sourceHash: h.sourceHash,
                 text: h.body,
-                bm25: Number(h.bm25),
-                score: mag / (1 + mag),
-                ...(h.superseded_by ? { supersededBy: h.superseded_by } : {}),
+                bm25: h.bm25,
+                score: h.score,
+                ...(h.supersededBy ? { supersededBy: h.supersededBy } : {}),
             });
         }
         return [...results, ...histHits].slice(offset, offset + limit);

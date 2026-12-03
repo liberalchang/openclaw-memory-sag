@@ -14,10 +14,14 @@ export function hasVaultOnlyFilters(req) {
         req.occurred_at ||
         req.occurredAfter ||
         req.occurredBefore ||
+        req.occurredAfterMs !== undefined ||
+        req.occurredBeforeMs !== undefined ||
         req.dueAt ||
         req.due_at ||
         req.dueAfter ||
-        req.dueBefore);
+        req.dueBefore ||
+        req.dueAfterMs !== undefined ||
+        req.dueBeforeMs !== undefined);
 }
 function normalizeRawHit(raw) {
     const score = typeof raw.score === "number" && Number.isFinite(raw.score) ? raw.score : 0;
@@ -107,15 +111,32 @@ function fromMatchHit(m) {
     };
 }
 function canCallerReadLibrary(access) {
-    if (!access || typeof access !== "object") {
-        return false;
+    return Boolean(access &&
+        typeof access === "object" &&
+        access.canReadLibrary === true);
+}
+function parseDateBoundMs(value, bound) {
+    if (typeof value === "number") {
+        return Number.isFinite(value) ? value : undefined;
     }
-    const hasPrincipalFields = "scope" in access || "canReadLibrary" in access || "agentId" in access;
-    if (!hasPrincipalFields) {
-        // Allow minimal dependency-injected test stubs `{}` when caller didn't construct a principal
-        return true;
+    if (typeof value !== "string") {
+        return undefined;
     }
-    return access.canReadLibrary === true;
+    const trimmed = value.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        const iso = bound === "start" ? `${trimmed}T00:00:00.000Z` : `${trimmed}T23:59:59.999Z`;
+        const ms = Date.parse(iso);
+        return Number.isFinite(ms) ? ms : undefined;
+    }
+    if (/^\d+$/.test(trimmed)) {
+        const ms = Number(trimmed);
+        return Number.isFinite(ms) ? ms : undefined;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? ms : undefined;
 }
 /**
  * Cross-layer federated retrieval orchestrator unifying Vault (`StorageClient`)
@@ -238,16 +259,50 @@ export class FederatedSearchEngine {
         }
         return this.runFastSearch(access, req, { scope, includeVault, includeLibrary });
     }
+    resolveTargetFns() {
+        const listVaultTargets = this.deps.listVaultTargets ??
+            (this.deps.storageClient
+                ? (a) => this.deps.storageClient.listReadableTargets(a)
+                : undefined);
+        const listLibraryTargets = this.deps.listLibraryTargets ??
+            (this.deps.libraryClient
+                ? (opts) => this.deps.libraryClient.listReadableTargets(opts)
+                : undefined);
+        const listLibraryFiles = this.deps.listLibraryFiles ??
+            (this.deps.libraryClient?.listFiles
+                ? (opts) => this.deps.libraryClient.listFiles(opts)
+                : undefined);
+        return { listVaultTargets, listLibraryTargets, listLibraryFiles };
+    }
     buildVaultInput(req, limit, offset) {
+        const exactOccurred = req.occurredAt ?? req.occurred_at;
+        const occurredAfterMs = req.occurredAfterMs ??
+            parseDateBoundMs(req.occurredAfter, "start") ??
+            parseDateBoundMs(exactOccurred, "start");
+        const occurredBeforeMs = req.occurredBeforeMs ??
+            parseDateBoundMs(req.occurredBefore, "end") ??
+            parseDateBoundMs(exactOccurred, "end");
+        const exactDue = req.dueAt ?? req.due_at;
+        const dueAfterMs = req.dueAfterMs ??
+            parseDateBoundMs(req.dueAfter, "start") ??
+            parseDateBoundMs(exactDue, "start");
+        const dueBeforeMs = req.dueBeforeMs ??
+            parseDateBoundMs(req.dueBefore, "end") ??
+            parseDateBoundMs(exactDue, "end");
         return {
             query: req.query,
             mode: req.ftsMode,
             ...(req.kind ? { kind: req.kind } : {}),
             ...(req.type ? { type: req.type } : {}),
             ...(req.tag ? { tag: req.tag } : {}),
+            ...(req.lifecycle ? { lifecycle: req.lifecycle } : {}),
             ...(req.assertionOrigin || req.assertion_origin
                 ? { assertionOrigin: req.assertionOrigin ?? req.assertion_origin }
                 : {}),
+            ...(occurredAfterMs !== undefined ? { occurredAfterMs } : {}),
+            ...(occurredBeforeMs !== undefined ? { occurredBeforeMs } : {}),
+            ...(dueAfterMs !== undefined ? { dueAfterMs } : {}),
+            ...(dueBeforeMs !== undefined ? { dueBeforeMs } : {}),
             ...(req.updatedAfterMs !== undefined ? { updatedAfterMs: req.updatedAfterMs } : {}),
             ...(req.updatedBeforeMs !== undefined ? { updatedBeforeMs: req.updatedBeforeMs } : {}),
             ...(req.includeHistory !== undefined ? { includeHistory: req.includeHistory } : {}),
@@ -266,7 +321,7 @@ export class FederatedSearchEngine {
             offset,
             ...(req.updatedAfterMs !== undefined ? { updatedAfterMs: req.updatedAfterMs } : {}),
             ...(req.updatedBeforeMs !== undefined ? { updatedBeforeMs: req.updatedBeforeMs } : {}),
-            canReadLibrary: true,
+            canReadLibrary: canCallerReadLibrary(access),
         };
     }
     async runFastSearch(access, req, flags) {
@@ -312,12 +367,13 @@ export class FederatedSearchEngine {
             if (vocabCache.has(foldedTerm)) {
                 return vocabCache.get(foldedTerm);
             }
+            const libraryAuthorized = canCallerReadLibrary(access);
             const [vRows, lRows] = await Promise.all([
                 flags.includeVault && getVaultVocab
                     ? getVaultVocab(access, { folded: foldedTerm, limit: 100 })
                     : Promise.resolve([]),
-                flags.includeLibrary && getLibVocab
-                    ? getLibVocab({ folded: foldedTerm, limit: 100, canReadLibrary: true })
+                flags.includeLibrary && libraryAuthorized && getLibVocab
+                    ? getLibVocab({ folded: foldedTerm, limit: 100, canReadLibrary: libraryAuthorized })
                     : Promise.resolve([]),
             ]);
             const byTerm = new Map();
@@ -341,6 +397,48 @@ export class FederatedSearchEngine {
             const exact = entries.find((e) => e.term.toLowerCase() === lower);
             return exact ? exact.df : 1;
         };
+        const lookupCorpusTitles = this.deps.lookupCorpusTitles
+            ? () => this.deps.lookupCorpusTitles(access, flags.includeLibrary)
+            : async () => {
+                const libraryAuthorized = canCallerReadLibrary(access);
+                const { listVaultTargets, listLibraryTargets, listLibraryFiles } = this.resolveTargetFns();
+                const [vaultTargets, libTargets, libFiles] = await Promise.all([
+                    flags.includeVault && listVaultTargets
+                        ? listVaultTargets(access)
+                        : Promise.resolve([]),
+                    flags.includeLibrary && libraryAuthorized && listLibraryTargets
+                        ? listLibraryTargets({
+                            ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+                            ...(access?.agentId ? { agentId: access.agentId } : {}),
+                            canReadLibrary: libraryAuthorized,
+                        })
+                        : Promise.resolve([]),
+                    flags.includeLibrary && libraryAuthorized && listLibraryFiles
+                        ? listLibraryFiles({
+                            ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+                            ...(access?.agentId ? { agentId: access.agentId } : {}),
+                            canReadLibrary: libraryAuthorized,
+                        })
+                        : Promise.resolve([]),
+                ]);
+                const titles = new Set();
+                for (const t of [...vaultTargets, ...libTargets]) {
+                    if (t.title?.trim()) {
+                        titles.add(t.title.trim());
+                    }
+                }
+                for (const f of libFiles) {
+                    if (f.filename?.trim()) {
+                        const name = f.filename.trim();
+                        titles.add(name);
+                        const stem = name.replace(/\.[a-z0-9]{1,8}$/i, "").trim();
+                        if (stem && stem !== name) {
+                            titles.add(stem);
+                        }
+                    }
+                }
+                return [...titles];
+            };
         const sag2Result = await runSag2DeepSearch({
             query: req.query,
             scorer,
@@ -354,6 +452,7 @@ export class FederatedSearchEngine {
             signal: req.signal,
             lookupVocabulary,
             dfLookup,
+            lookupCorpusTitles,
             totalChunks: this.deps.getTotalChunks
                 ? () => this.deps.getTotalChunks(access, flags.includeLibrary)
                 : undefined,
@@ -385,23 +484,17 @@ export class FederatedSearchEngine {
         };
     }
     async runMatchSearch(access, req, flags) {
-        const listVaultTargets = this.deps.listVaultTargets ??
-            (this.deps.storageClient
-                ? (a) => this.deps.storageClient.listReadableTargets(a)
-                : undefined);
-        const listLibraryTargets = this.deps.listLibraryTargets ??
-            (this.deps.libraryClient
-                ? (opts) => this.deps.libraryClient.listReadableTargets(opts)
-                : undefined);
+        const libraryAuthorized = canCallerReadLibrary(access);
+        const { listVaultTargets, listLibraryTargets } = this.resolveTargetFns();
         const [vaultTargets, libTargets] = await Promise.all([
             flags.includeVault && listVaultTargets
                 ? listVaultTargets(access)
                 : Promise.resolve([]),
-            flags.includeLibrary && listLibraryTargets
+            flags.includeLibrary && libraryAuthorized && listLibraryTargets
                 ? listLibraryTargets({
                     ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
                     ...(access?.agentId ? { agentId: access.agentId } : {}),
-                    canReadLibrary: true,
+                    canReadLibrary: libraryAuthorized,
                 })
                 : Promise.resolve([]),
         ]);

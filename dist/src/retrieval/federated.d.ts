@@ -1,6 +1,7 @@
 import { type VaultAccess } from "../access.js";
 import type { EvidenceAnchorRow } from "../evidence/anchor.js";
 import type { LibraryClient } from "../library/client.js";
+import type { LibraryFileSummary } from "../library/storage.js";
 import type { StorageClient } from "../storage/client.js";
 import type { FtsMatchMode } from "../storage/fts-utils.js";
 import type { VaultFtsSearchInput } from "../storage/host.js";
@@ -63,10 +64,14 @@ export type FederatedSearchRequest = {
     occurred_at?: string;
     occurredAfter?: string;
     occurredBefore?: string;
+    occurredAfterMs?: number;
+    occurredBeforeMs?: number;
     dueAt?: string;
     due_at?: string;
     dueAfter?: string;
     dueBefore?: string;
+    dueAfterMs?: number;
+    dueBeforeMs?: number;
     includeHistory?: boolean;
     updatedAfterMs?: number;
     updatedBeforeMs?: number;
@@ -119,7 +124,9 @@ type GenericRawHit = {
 };
 export type FederatedSearchDeps = {
     storageClient?: Pick<StorageClient, "searchFts" | "getVocabulary" | "listReadableTargets" | "listEvidenceAnchors">;
-    libraryClient?: Pick<LibraryClient, "searchFts" | "getVocabulary" | "listReadableTargets">;
+    libraryClient?: Pick<LibraryClient, "searchFts" | "getVocabulary" | "listReadableTargets"> & {
+        listFiles?: LibraryClient["listFiles"];
+    };
     scorer?: Scorer;
     searchVault?: (access: VaultAccess, input: VaultFtsSearchInput) => Promise<ReadonlyArray<GenericRawHit>>;
     searchLibrary?: (input: {
@@ -158,6 +165,12 @@ export type FederatedSearchDeps = {
         agentId?: string;
         canReadLibrary?: boolean;
     }) => Promise<ReadableTarget[]>;
+    listLibraryFiles?: (opts?: {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }) => Promise<Array<Pick<LibraryFileSummary, "filename" | "relPath" | "parseStatus">>>;
+    lookupCorpusTitles?: (access: VaultAccess, includeLibrary: boolean) => Promise<string[]> | string[];
     listEvidenceAnchors?: (access: VaultAccess, opts?: {
         recordId?: string;
     }) => Promise<EvidenceAnchorRow[]>;
@@ -181,6 +194,7 @@ export declare class FederatedSearchEngine {
     private resolveSearchFns;
     /** Execute federated `fast`, `deep`, or `match` search across authorized Vault & Library layers. */
     search(access: VaultAccess, req: FederatedSearchRequest): Promise<FederatedSearchResult>;
+    private resolveTargetFns;
     private buildVaultInput;
     private buildLibraryInput;
     private runFastSearch;

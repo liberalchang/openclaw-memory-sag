@@ -28,7 +28,12 @@ export type VaultFtsSearchInput = {
     kind?: string;
     type?: string;
     tag?: string;
+    lifecycle?: string;
     assertionOrigin?: string;
+    occurredAfterMs?: number;
+    occurredBeforeMs?: number;
+    dueAfterMs?: number;
+    dueBeforeMs?: number;
     updatedAfterMs?: number;
     updatedBeforeMs?: number;
     groupBySourceId?: boolean;

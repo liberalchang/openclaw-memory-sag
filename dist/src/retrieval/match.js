@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { assertPathInsideRoot, isSecretOrIgnoredPath } from "../library/mount-guard.js";
 import { decodeTextBuffer } from "../library/parser.js";
@@ -46,8 +46,9 @@ async function readAuthorizedTargetText(target) {
     let resolvedPath = target.path;
     if (target.rootPath) {
         try {
-            resolvedPath = await assertPathInsideRoot(target.rootPath, target.path);
-            const rel = path.relative(target.rootPath, resolvedPath).replace(/\\/g, "/");
+            const canonicalRoot = await realpath(target.rootPath);
+            resolvedPath = await assertPathInsideRoot(canonicalRoot, target.path);
+            const rel = path.relative(canonicalRoot, resolvedPath).replace(/\\/g, "/");
             if (isSecretOrIgnoredPath(rel)) {
                 return null;
             }
