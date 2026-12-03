@@ -864,6 +864,82 @@ describe("Scribes Control UI page", () => {
     expect(dialog.textContent).not.toContain(CONVERSATIONS_SCHEDULE);
   });
 
+  it("persists a timezone-only change with a non-claim automation's own expr", async () => {
+    const mock = createScribesHost();
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "conversations", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const timezone = dialog.querySelector<HTMLInputElement>("[data-field='timezone']")!;
+    expect(timezone.value).toBe("America/Los_Angeles");
+    timezone.value = "Europe/Paris";
+    timezone.dispatchEvent(new Event("input", { bubbles: true }));
+    dialog.querySelector<HTMLButtonElement>("[data-action='scribe-save']")!.click();
+
+    await vi.waitFor(() => {
+      expect(mock.requests.some((call) => call.method === "cron.update")).toBe(true);
+    });
+    const updates = mock.requests.filter((call) => call.method === "cron.update");
+    expect(updates).toHaveLength(1);
+    expect((updates[0]!.params.patch as { schedule: unknown }).schedule).toEqual({
+      kind: "cron",
+      expr: CONVERSATIONS_SCHEDULE,
+      tz: "Europe/Paris",
+    });
+  });
+
+  it("persists a timezone-only change on a claim-consolidation automation", async () => {
+    const mock = createScribesHost({ jobs: [defaultJob("claim-consolidation")] });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "claim-consolidation", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const timezone = dialog.querySelector<HTMLInputElement>("[data-field='timezone']")!;
+    timezone.value = "Europe/Paris";
+    timezone.dispatchEvent(new Event("input", { bubbles: true }));
+    dialog.querySelector<HTMLButtonElement>("[data-action='scribe-save']")!.click();
+
+    await vi.waitFor(() => {
+      expect(mock.requests.some((call) => call.method === "cron.update")).toBe(true);
+    });
+    const updates = mock.requests.filter((call) => call.method === "cron.update");
+    expect(updates).toHaveLength(1);
+    expect((updates[0]!.params.patch as { schedule: unknown }).schedule).toEqual({
+      kind: "cron",
+      expr: REVIEW_WEEKLY_SCHEDULE,
+      tz: "Europe/Paris",
+    });
+  });
+
+  it("writes one schedule update when both the select and timezone change", async () => {
+    const mock = createScribesHost({ jobs: [defaultJob("claim-consolidation")] });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "claim-consolidation", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const schedule = dialog.querySelector<HTMLSelectElement>("[data-field='schedule']")!;
+    schedule.value = REVIEW_NIGHTLY_SCHEDULE;
+    schedule.dispatchEvent(new Event("change", { bubbles: true }));
+    const timezone = dialog.querySelector<HTMLInputElement>("[data-field='timezone']")!;
+    timezone.value = "Europe/Paris";
+    timezone.dispatchEvent(new Event("input", { bubbles: true }));
+    dialog.querySelector<HTMLButtonElement>("[data-action='scribe-save']")!.click();
+
+    await vi.waitFor(() => {
+      expect(mock.requests.some((call) => call.method === "cron.update")).toBe(true);
+    });
+    const updates = mock.requests.filter((call) => call.method === "cron.update");
+    expect(updates).toHaveLength(1);
+    expect((updates[0]!.params.patch as { schedule: unknown }).schedule).toEqual({
+      kind: "cron",
+      expr: REVIEW_NIGHTLY_SCHEDULE,
+      tz: "Europe/Paris",
+    });
+  });
+
   it("keeps every Scribe snapshot type covered by the view helpers", () => {
     // Type-level guard: the view consumes the Task 4a snapshot fields by name.
     const snapshot: ScribeSnapshot = {

@@ -59,6 +59,7 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
   const id = scribe.id;
   const title = scribeTitle(id);
   const timezoneDefault = defaultTimezone();
+  const originalTimezone = snapshot.job?.schedule.tz ?? timezoneDefault;
   const editingJob = snapshot.job && snapshot.status !== "missing" ? snapshot.job : undefined;
   const modeDefault: ScribeMode = editingJob
     ? "ongoing"
@@ -123,7 +124,7 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
   const timezone = el("input");
   timezone.type = "text";
   timezone.dataset.field = "timezone";
-  timezone.value = snapshot.job?.schedule.tz ?? timezoneDefault;
+  timezone.value = originalTimezone;
   addField(body, t("sag.scribes.dialog.timezoneLabel"), timezone);
 
   const optionsHeading = el("h4", t("sag.scribes.dialog.optionsHeading"), "sag-eyebrow");
@@ -369,19 +370,25 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
       messageInput.value.trim() ||
       (optionsReadable ? generateMessage() : (snapshot.job?.payload?.message ?? ""));
     const selectedSchedule = value("schedule");
-    // Only an explicit schedule-select change moves an existing automation's schedule.
-    const scheduleChanged =
+    const timezoneChanged = Boolean(editingJob) && timezoneValue !== originalTimezone;
+    // An explicit schedule-select change moves an existing automation's schedule; a
+    // timezone-only change keeps the automation's own expression.
+    const selectedExpr =
       optionsReadable &&
       id === "claim-consolidation" &&
       originalScheduleValue !== undefined &&
       selectedSchedule !== originalScheduleValue &&
-      selectedSchedule !== "custom";
+      selectedSchedule !== "custom"
+        ? selectedSchedule
+        : undefined;
+    const jobExpr = editingJob?.schedule.kind === "cron" ? editingJob.schedule.expr : undefined;
+    const nextExpr = selectedExpr ?? (timezoneChanged ? jobExpr : undefined);
     save.disabled = true;
     feedback.textContent = "";
     try {
       if (editingJob) {
-        const schedule = scheduleChanged
-          ? { kind: "cron", expr: selectedSchedule, tz: timezoneValue }
+        const schedule = nextExpr
+          ? { kind: "cron", expr: nextExpr, tz: timezoneValue }
           : undefined;
         await updateScribe(host, snapshot, editingJob, s.agentId, {
           runMessage,
