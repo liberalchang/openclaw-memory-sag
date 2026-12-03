@@ -1,0 +1,306 @@
+import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
+/** Error raised when caller identity, scope, or permissions fail validation. */
+export class AccessDeniedError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "AccessDeniedError";
+    }
+}
+const SAFE_AGENT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SAFE_SESSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/;
+/** Convert a Vault partition descriptor to its relative directory key. */
+export function partitionKey(partition) {
+    return partition.visibility === "private"
+        ? "private"
+        : `conversations/${partition.sessionId}`;
+}
+function requireNormalizedAgentId(rawAgentId) {
+    if (!rawAgentId || typeof rawAgentId !== "string") {
+        throw new AccessDeniedError("Missing agentId for access resolution.");
+    }
+    const normalized = normalizeAgentId(rawAgentId);
+    if (!SAFE_AGENT_PATTERN.test(normalized)) {
+        throw new AccessDeniedError(`Invalid agentId "${rawAgentId}".`);
+    }
+    return normalized;
+}
+function validateSessionId(rawSessionId) {
+    if (!rawSessionId || typeof rawSessionId !== "string") {
+        throw new AccessDeniedError("Missing sessionId for conversation audience.");
+    }
+    const trimmed = rawSessionId.trim();
+    if (!SAFE_SESSION_PATTERN.test(trimmed) ||
+        trimmed.includes("..") ||
+        trimmed.includes("/") ||
+        trimmed.includes("\\")) {
+        throw new AccessDeniedError(`Invalid conversation sessionId "${rawSessionId}".`);
+    }
+    return trimmed;
+}
+function parseAudience(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new AccessDeniedError("Missing memory audience for invocation.");
+    }
+    const obj = raw;
+    if (typeof obj.kind !== "string" || !obj.kind) {
+        throw new AccessDeniedError("Memory audience is missing kind.");
+    }
+    return {
+        kind: obj.kind,
+        ...(typeof obj.sessionId === "string" ? { sessionId: obj.sessionId } : {}),
+        ...(typeof obj.sessionKey === "string" ? { sessionKey: obj.sessionKey } : {}),
+    };
+}
+function resolveSessionAudience(params) {
+    const { agentId, source, audience, fallbackSessionKey, grantLookup, storeKey, write, writesEnabled, assertCurrent, } = params;
+    if (audience.kind === "owner-private") {
+        if (write && !writesEnabled) {
+            throw new AccessDeniedError("Memory writes are disabled by configuration (writesEnabled=false).");
+        }
+        return {
+            agentId,
+            scope: { visibility: "private" },
+            readOnly: !writesEnabled,
+            storeKey,
+            canReadLibrary: true,
+            assertCurrent: assertCurrent ?? (() => { }),
+            activity: {
+                source,
+                agentId,
+                ...(audience.sessionId ? { sessionId: audience.sessionId } : {}),
+                ...(audience.sessionKey ?? fallbackSessionKey
+                    ? { sessionKey: audience.sessionKey ?? fallbackSessionKey }
+                    : {}),
+            },
+        };
+    }
+    if (audience.kind === "conversation") {
+        const sessionId = validateSessionId(audience.sessionId);
+        const sessionKey = audience.sessionKey ?? fallbackSessionKey;
+        const grant = sessionKey && grantLookup ? grantLookup(sessionKey) : undefined;
+        if (grant === "read") {
+            if (write) {
+                throw new AccessDeniedError("Conversation grant is read-only; write operations are denied.");
+            }
+            return {
+                agentId,
+                scope: { visibility: "private" },
+                readOnly: true,
+                grant,
+                sessionId,
+                ...(sessionKey ? { sessionKey } : {}),
+                storeKey,
+                canReadLibrary: true,
+                assertCurrent: assertCurrent ?? (() => { }),
+                activity: { source, agentId, sessionId, ...(sessionKey ? { sessionKey } : {}) },
+            };
+        }
+        if (grant === "read-write") {
+            if (write && !writesEnabled) {
+                throw new AccessDeniedError("Memory writes are disabled by configuration (writesEnabled=false).");
+            }
+            return {
+                agentId,
+                scope: { visibility: "private" },
+                readOnly: !writesEnabled,
+                grant,
+                sessionId,
+                ...(sessionKey ? { sessionKey } : {}),
+                storeKey,
+                canReadLibrary: true,
+                assertCurrent: assertCurrent ?? (() => { }),
+                activity: { source, agentId, sessionId, ...(sessionKey ? { sessionKey } : {}) },
+            };
+        }
+        if (write && !writesEnabled) {
+            throw new AccessDeniedError("Memory writes are disabled by configuration (writesEnabled=false).");
+        }
+        return {
+            agentId,
+            scope: { visibility: "conversation", sessionId },
+            readOnly: !writesEnabled,
+            sessionId,
+            ...(sessionKey ? { sessionKey } : {}),
+            storeKey,
+            canReadLibrary: false,
+            assertCurrent: assertCurrent ?? (() => { }),
+            activity: { source, agentId, sessionId, ...(sessionKey ? { sessionKey } : {}) },
+        };
+    }
+    throw new AccessDeniedError(`Unsupported memory audience kind "${audience.kind}".`);
+}
+function resolveOperatorAccess(params) {
+    const { agentId, client, sessionKey, storeKey, write, writesEnabled, operatorRead, requireAdmin, assertCurrent, } = params;
+    if (!client) {
+        throw new AccessDeniedError("Missing operator session client.");
+    }
+    const scopes = new Set(client.scopes ?? []);
+    const hasAdmin = scopes.has("operator.admin");
+    const hasRead = hasAdmin || scopes.has("operator.read");
+    if (client.isSharedGateway?.() && !hasAdmin) {
+        throw new AccessDeniedError("Shared gateway requires operator.admin scope.");
+    }
+    if (requireAdmin && !hasAdmin) {
+        throw new AccessDeniedError("Operation requires operator.admin scope.");
+    }
+    if (write && !hasAdmin) {
+        throw new AccessDeniedError("Operator write mutations require operator.admin scope.");
+    }
+    if (!write && !operatorRead) {
+        throw new AccessDeniedError("Operator read access is disabled by operatorRead=false.");
+    }
+    if (!hasRead) {
+        throw new AccessDeniedError("Operator session lacks operator.read scope.");
+    }
+    if (typeof client.allowsAgent === "function" && !client.allowsAgent(agentId)) {
+        throw new AccessDeniedError(`Operator client is not allowed to access agent "${agentId}".`);
+    }
+    if (write && !writesEnabled) {
+        throw new AccessDeniedError("Memory writes are disabled by configuration (writesEnabled=false).");
+    }
+    return {
+        agentId,
+        scope: { visibility: "private" },
+        readOnly: !hasAdmin || !writesEnabled,
+        ...(sessionKey ? { sessionKey } : {}),
+        storeKey,
+        canReadLibrary: true,
+        assertCurrent: assertCurrent ?? (() => { }),
+        activity: {
+            source: "session-action",
+            agentId,
+            ...(sessionKey ? { sessionKey } : {}),
+            ...(client.connId ? { connId: client.connId } : {}),
+        },
+    };
+}
+/**
+ * Resolve a caller principal from OpenClaw's `memory-host-core` provider authority.
+ * Fails closed when sandboxed, missing session authority, or missing audience.
+ */
+export function resolveMemoryPrincipal(input) {
+    if (input.sandboxed) {
+        throw new AccessDeniedError("Sandboxed callers cannot access memory-sag.");
+    }
+    const agentId = requireNormalizedAgentId(input.agentId);
+    if (!input.authority || input.authority.kind !== "session") {
+        throw new AccessDeniedError("Missing or unsupported memory authority.");
+    }
+    const audience = parseAudience(input.authority.audience);
+    return resolveSessionAudience({
+        agentId,
+        source: "memory",
+        audience,
+        grantLookup: input.grantLookup,
+        storeKey: input.storeKey ?? "default",
+        write: input.write ?? false,
+        writesEnabled: input.writesEnabled ?? true,
+        assertCurrent: input.assertCurrent,
+    });
+}
+/**
+ * Resolve and enforce ACL boundaries for feature tools, session actions, CLI, and internal callers.
+ */
+export function resolveFeaturePrincipal(input, extraOpts) {
+    const merged = {
+        ...input,
+        ...(extraOpts ?? {}),
+    };
+    const sandboxed = merged.sandboxed ?? merged.tool?.sandboxed ?? false;
+    if (sandboxed) {
+        throw new AccessDeniedError("Sandboxed callers cannot invoke memory-sag operations.");
+    }
+    const write = merged.write ?? false;
+    const writesEnabled = merged.writesEnabled ?? true;
+    const operatorRead = merged.operatorRead ?? true;
+    const storeKey = merged.storeKey ?? "default";
+    const assertCurrent = merged.assertCurrent ?? merged.tool?.assertMemoryAudienceCurrent;
+    const agentId = requireNormalizedAgentId(merged.agentId ?? merged.tool?.agentId);
+    if (merged.source === "tool") {
+        const rawAudience = merged.tool ? merged.tool.memoryAudience ?? merged.audience : merged.audience;
+        const audience = parseAudience(rawAudience);
+        return resolveSessionAudience({
+            agentId,
+            source: "tool",
+            audience,
+            fallbackSessionKey: merged.sessionKey ?? merged.tool?.sessionKey,
+            grantLookup: merged.grantLookup,
+            storeKey,
+            write,
+            writesEnabled,
+            assertCurrent,
+        });
+    }
+    if (merged.source === "session-action") {
+        const client = merged.client ?? merged.action?.client;
+        const sessionKey = merged.sessionKey ?? merged.action?.sessionKey;
+        return resolveOperatorAccess({
+            agentId,
+            client,
+            sessionKey,
+            storeKey,
+            write,
+            writesEnabled,
+            operatorRead,
+            requireAdmin: merged.requireAdmin ?? false,
+            assertCurrent,
+        });
+    }
+    // Trusted host callers: "cli" | "service" | "internal"
+    if (merged.audience) {
+        const audience = parseAudience(merged.audience);
+        return resolveSessionAudience({
+            agentId,
+            source: merged.source,
+            audience,
+            fallbackSessionKey: merged.sessionKey,
+            grantLookup: merged.grantLookup,
+            storeKey,
+            write,
+            writesEnabled,
+            assertCurrent,
+        });
+    }
+    if (write && !writesEnabled) {
+        throw new AccessDeniedError("Memory writes are disabled by configuration (writesEnabled=false).");
+    }
+    return {
+        agentId,
+        scope: { visibility: "private" },
+        readOnly: !writesEnabled,
+        ...(merged.sessionId ? { sessionId: merged.sessionId } : {}),
+        ...(merged.sessionKey ? { sessionKey: merged.sessionKey } : {}),
+        storeKey,
+        canReadLibrary: true,
+        assertCurrent: assertCurrent ?? (() => { }),
+        activity: {
+            source: merged.source,
+            agentId,
+            ...(merged.sessionId ? { sessionId: merged.sessionId } : {}),
+            ...(merged.sessionKey ? { sessionKey: merged.sessionKey } : {}),
+        },
+    };
+}
+/**
+ * Bind an already-resolved principal to a concrete Store key and live authority check.
+ */
+export function pinPrincipal(principal, options) {
+    const prevAssert = principal.assertCurrent;
+    const nextAssert = options.assertCurrent;
+    const isPrivate = principal.scope.visibility === "private";
+    const canReadLibrary = options.canReadLibrary !== undefined
+        ? Boolean(options.canReadLibrary && isPrivate)
+        : isPrivate;
+    const activity = options.activity ?? principal.activity;
+    return {
+        ...principal,
+        storeKey: options.storeKey,
+        canReadLibrary,
+        assertCurrent: () => {
+            prevAssert?.();
+            nextAssert();
+        },
+        ...(activity ? { activity } : {}),
+    };
+}
+//# sourceMappingURL=access.js.map
