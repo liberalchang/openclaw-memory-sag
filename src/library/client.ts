@@ -233,6 +233,21 @@ export class LibraryClient implements LibraryClientLike {
     return this.transport.call("listReadableTargets", opts ?? {}, assertCurrent);
   }
 
+  async exploreSnippets(
+    input: {
+      fileId: string;
+      term: string;
+      limit?: number;
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+    },
+    assertCurrent?: () => void,
+  ): Promise<HydratedLibraryChunk[]> {
+    assertClientLibraryAccess(input.canReadLibrary);
+    return this.transport.call("exploreSnippets", input, assertCurrent);
+  }
+
   async checkAnchorTarget(
     input: {
       sourceKind?: "vault" | "library";

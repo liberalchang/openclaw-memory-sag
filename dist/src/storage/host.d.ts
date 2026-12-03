@@ -264,6 +264,11 @@ export declare class StorageHost {
             weight: number;
         }>;
     }>>;
+    /**
+     * Read-only co-occurrence evidence: return up to `limit` chunks of one
+     * partition-scoped source whose body/heading/title match `term`.
+     */
+    exploreSnippets(access: VaultStorageAccess, sourceId: string, term: string, limit?: number): Promise<VaultHydratedChunk[]>;
     /** Return authorized readable Vault Markdown files for exact/regex `match` search. */
     listReadableTargets(access: VaultStorageAccess): Promise<Array<{
         id: string;

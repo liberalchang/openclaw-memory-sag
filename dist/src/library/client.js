@@ -95,6 +95,10 @@ export class LibraryClient {
         assertClientLibraryAccess(opts?.canReadLibrary);
         return this.transport.call("listReadableTargets", opts ?? {}, assertCurrent);
     }
+    async exploreSnippets(input, assertCurrent) {
+        assertClientLibraryAccess(input.canReadLibrary);
+        return this.transport.call("exploreSnippets", input, assertCurrent);
+    }
     async checkAnchorTarget(input, assertCurrent) {
         assertClientLibraryAccess(input.canReadLibrary);
         return this.transport.call("checkAnchorTarget", input, assertCurrent);

@@ -780,11 +780,11 @@ describe("batch parity and validation follow-ups", () => {
 });
 
 describe("batch tool surface and access control", () => {
-  it("declares 34 tools with valid camelCase schemas", () => {
+  it("declares 36 tools with valid camelCase schemas", () => {
     const sagTools = Object.values(contract.operations)
       .map((op) => op.tool?.name)
       .filter((name): name is string => Boolean(name));
-    expect(sagTools).toHaveLength(34);
+    expect(sagTools).toHaveLength(36);
     expect(contract.operations.publish_batch).toBeDefined();
     expect(contract.operations.source_check).toBeDefined();
 

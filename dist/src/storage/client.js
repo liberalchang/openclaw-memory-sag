@@ -144,6 +144,9 @@ export class StorageClient {
     getExploreSummaries(access) {
         return this.callWithAccess("getExploreSummaries", access);
     }
+    exploreSnippets(access, sourceId, term, limit) {
+        return this.callWithAccess("exploreSnippets", access, { sourceId, term, limit });
+    }
     listReadableTargets(access) {
         return this.callWithAccess("listReadableTargets", access);
     }

@@ -383,6 +383,10 @@ export function projectLeanToolResult<K extends ContractOperationName>(
     case "source_check":
       return fullResult;
 
+    case "explore":
+    case "explore_evidence":
+      return fullResult;
+
     default:
       return fullResult;
   }

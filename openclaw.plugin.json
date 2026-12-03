@@ -54,7 +54,9 @@
       "sag_ontology",
       "sag_relink",
       "sag_extract_section",
-      "sag_reconcile_evidence"
+      "sag_reconcile_evidence",
+      "sag_explore",
+      "sag_explore_evidence"
     ]
   },
   "toolMetadata": {
@@ -261,6 +263,18 @@
         "coding"
       ],
       "sideEffecting": true
+    },
+    "sag_explore": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_explore_evidence": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
     }
   },
   "configSchema": {
@@ -607,9 +621,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/aa6692e9c5d6a7737994e86906906f1251c1307c62929ca1a5876799feb5080e/index.js",
+    "entry": "dist/control-ui/462a4d915d8423cbf541ccf27be2ff31564f002b9286120eb0d544c6ffcd35a3/index.js",
     "styles": [
-      "dist/control-ui/aa6692e9c5d6a7737994e86906906f1251c1307c62929ca1a5876799feb5080e/index.css"
+      "dist/control-ui/462a4d915d8423cbf541ccf27be2ff31564f002b9286120eb0d544c6ffcd35a3/index.css"
     ]
   }
 }

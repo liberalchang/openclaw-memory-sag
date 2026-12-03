@@ -347,6 +347,9 @@ export function projectLeanToolResult(operation, fullResult) {
         }
         case "source_check":
             return fullResult;
+        case "explore":
+        case "explore_evidence":
+            return fullResult;
         default:
             return fullResult;
     }

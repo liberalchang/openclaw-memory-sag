@@ -328,6 +328,15 @@ export class StorageClient implements StoreClientLike {
     return this.callWithAccess("getExploreSummaries", access);
   }
 
+  exploreSnippets(
+    access: VaultStorageAccess,
+    sourceId: string,
+    term: string,
+    limit?: number,
+  ): ReturnType<StorageHost["exploreSnippets"]> {
+    return this.callWithAccess("exploreSnippets", access, { sourceId, term, limit });
+  }
+
   listReadableTargets(
     access: VaultStorageAccess,
   ): ReturnType<StorageHost["listReadableTargets"]> {

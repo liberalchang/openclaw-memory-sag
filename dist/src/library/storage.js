@@ -1207,6 +1207,84 @@ export class LibraryStorage {
         }
         return out;
     }
+    /**
+     * Read-only co-occurrence evidence: return up to `limit` chunks of one
+     * ACL-visible Library file whose body/heading/title match `term`.
+     */
+    async exploreSnippets(input) {
+        assertCanReadLibrary(input.canReadLibrary);
+        const query = input.term.trim();
+        if (!query || !input.fileId) {
+            return [];
+        }
+        const file = this.db
+            .prepare("SELECT * FROM library_files WHERE file_id = ?")
+            .get(input.fileId);
+        if (!file || file.parse_status !== "ready") {
+            return [];
+        }
+        if (!isFileVisibleToCaller(parseJsonStringArray(file.stores_json), parseJsonStringArray(file.agents_json), input.storeKey, input.agentId)) {
+            return [];
+        }
+        const safeLimit = Math.max(1, Math.min(10, Math.floor(input.limit ?? 5)));
+        const rows = this.db
+            .prepare(`SELECT rowid, chunk_id, source_id, title, aliases, heading,
+                start_line, end_line, spans_json, source_hash, updated_ms
+         FROM library_chunks WHERE source_id = ? ORDER BY rowid ASC`)
+            .all(input.fileId);
+        if (rows.length === 0) {
+            return [];
+        }
+        const hydrated = await this.hydrateChunks(rows.map((row) => ({ chunkId: row.chunk_id, expectedHash: row.source_hash })), {
+            storeKey: input.storeKey,
+            agentId: input.agentId,
+            canReadLibrary: input.canReadLibrary,
+        });
+        const hydratedById = new Map(hydrated.map((chunk) => [chunk.chunkId, chunk]));
+        const tempRows = [];
+        for (const row of rows) {
+            const chunk = hydratedById.get(row.chunk_id);
+            if (!chunk) {
+                continue;
+            }
+            tempRows.push({
+                rowid: row.rowid,
+                chunkId: row.chunk_id,
+                sourceKind: "library",
+                sourceId: row.source_id,
+                title: row.title,
+                aliases: row.aliases,
+                heading: row.heading,
+                startLine: row.start_line,
+                endLine: row.end_line,
+                spansJson: row.spans_json,
+                sourceHash: row.source_hash,
+                updatedMs: row.updated_ms,
+                titleTok: await tokenizeForIndex(row.title),
+                aliasesTok: await tokenizeForIndex(row.aliases),
+                headingTok: await tokenizeForIndex(row.heading),
+                bodyTok: await tokenizeForIndex(chunk.text),
+            });
+        }
+        if (tempRows.length === 0) {
+            return [];
+        }
+        const res = await queryFilteredTempFtsBm25(this.db, {
+            rows: tempRows,
+            query,
+            mode: "all",
+            limit: safeLimit,
+            offset: 0,
+        });
+        const out = [];
+        for (const hit of res.hits) {
+            const chunk = hydratedById.get(hit.chunkId);
+            if (chunk) {
+                out.push({ ...chunk, score: hit.score, bm25: hit.bm25 });
+            }
+        }
+        return out.slice(0, safeLimit);
+    }
     /** List authorized readable Library files on disk for exact/regex `match` search. */
     listReadableTargets(opts) {
         assertCanReadLibrary(opts?.canReadLibrary);

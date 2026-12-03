@@ -170,6 +170,13 @@ async function dispatchRpc(
       );
     case "getExploreSummaries":
       return activeHost.getExploreSummaries(access!);
+    case "exploreSnippets":
+      return activeHost.exploreSnippets(
+        access!,
+        args.sourceId as string,
+        args.term as string,
+        args.limit as number | undefined,
+      );
     case "listReadableTargets":
       return activeHost.listReadableTargets(access!);
     case "listEvidenceAnchors":

@@ -233,6 +233,18 @@ export declare class LibraryStorage {
             weight: number;
         }>;
     }>;
+    /**
+     * Read-only co-occurrence evidence: return up to `limit` chunks of one
+     * ACL-visible Library file whose body/heading/title match `term`.
+     */
+    exploreSnippets(input: {
+        fileId: string;
+        term: string;
+        limit?: number;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): Promise<HydratedLibraryChunk[]>;
     /** List authorized readable Library files on disk for exact/regex `match` search. */
     listReadableTargets(opts?: {
         storeKey?: string;

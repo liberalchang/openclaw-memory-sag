@@ -2070,6 +2070,94 @@ export declare const contract: {
                 }>;
             }>]>;
         };
+        explore: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                scope: Type.TOptional<Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                id: Type.TOptional<Type.TString>;
+                limit: Type.TOptional<Type.TInteger>;
+                minScore: Type.TOptional<Type.TNumber>;
+                offset: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TUnion<[Type.TObject<{
+                scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                nodes: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    title: Type.TString;
+                    degree: Type.TInteger;
+                }>>;
+                edges: Type.TArray<Type.TObject<{
+                    from: Type.TString;
+                    to: Type.TString;
+                    score: Type.TNumber;
+                    terms: Type.TArray<Type.TObject<{
+                        term: Type.TString;
+                        score: Type.TNumber;
+                    }>>;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+            }>, Type.TObject<{
+                scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                node: Type.TUnion<[Type.TObject<{
+                    id: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    title: Type.TString;
+                }>, Type.TNull]>;
+                neighbors: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    title: Type.TString;
+                    score: Type.TNumber;
+                    terms: Type.TArray<Type.TObject<{
+                        term: Type.TString;
+                        score: Type.TNumber;
+                    }>>;
+                }>>;
+            }>]>;
+        };
+        explore_evidence: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                fromId: Type.TString;
+                toId: Type.TString;
+                term: Type.TOptional<Type.TString>;
+                limit: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                term: Type.TString;
+                from: Type.TArray<Type.TObject<{
+                    chunkId: Type.TString;
+                    path: Type.TString;
+                    startLine: Type.TInteger;
+                    endLine: Type.TInteger;
+                    text: Type.TString;
+                }>>;
+                to: Type.TArray<Type.TObject<{
+                    chunkId: Type.TString;
+                    path: Type.TString;
+                    startLine: Type.TInteger;
+                    endLine: Type.TInteger;
+                    text: Type.TString;
+                }>>;
+            }>;
+        };
         ontology: {
             kind: "query";
             description: string;

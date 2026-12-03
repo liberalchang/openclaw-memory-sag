@@ -127,6 +127,14 @@ export declare class LibraryClient implements LibraryClientLike {
         relPath: string;
         title: string;
     }>>;
+    exploreSnippets(input: {
+        fileId: string;
+        term: string;
+        limit?: number;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<HydratedLibraryChunk[]>;
     checkAnchorTarget(input: {
         sourceKind?: "vault" | "library";
         sourceId: string;

@@ -98,6 +98,8 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.getVocabulary(access, args.opts);
         case "getExploreSummaries":
             return activeHost.getExploreSummaries(access);
+        case "exploreSnippets":
+            return activeHost.exploreSnippets(access, args.sourceId, args.term, args.limit);
         case "listReadableTargets":
             return activeHost.listReadableTargets(access);
         case "listEvidenceAnchors":

@@ -23,6 +23,8 @@ export const browserContract = {
         annotate: { kind: "action" },
         extract_section: { kind: "action" },
         reconcile_evidence: { kind: "action" },
+        explore: { kind: "query" },
+        explore_evidence: { kind: "query" },
         ontology: { kind: "query" },
         relink: { kind: "action" },
         save_page: { kind: "action" },

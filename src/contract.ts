@@ -885,6 +885,76 @@ const VerifyLifecycleOutputSchema = Type.Object({
   snapshot: Sha256Schema,
 });
 
+const ExploreScopeSchema = Type.Union([
+  Type.Literal("all"),
+  Type.Literal("vault"),
+  Type.Literal("library"),
+]);
+
+const ExploreSourceKindSchema = Type.Union([
+  Type.Literal("vault"),
+  Type.Literal("library"),
+]);
+
+const ExploreSharedTermSchema = Type.Object(
+  {
+    term: Type.String(),
+    score: Type.Number(),
+  },
+  { additionalProperties: false },
+);
+
+const ExploreGraphNodeSchema = Type.Object(
+  {
+    id: Type.String(),
+    sourceKind: ExploreSourceKindSchema,
+    title: Type.String(),
+    degree: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
+const ExploreEdgeSchema = Type.Object(
+  {
+    from: Type.String(),
+    to: Type.String(),
+    score: Type.Number(),
+    terms: Type.Array(ExploreSharedTermSchema, { maxItems: 16 }),
+  },
+  { additionalProperties: false },
+);
+
+const ExploreNodeRefSchema = Type.Object(
+  {
+    id: Type.String(),
+    sourceKind: ExploreSourceKindSchema,
+    title: Type.String(),
+  },
+  { additionalProperties: false },
+);
+
+const ExploreNeighborSchema = Type.Object(
+  {
+    id: Type.String(),
+    sourceKind: ExploreSourceKindSchema,
+    title: Type.String(),
+    score: Type.Number(),
+    terms: Type.Array(ExploreSharedTermSchema, { maxItems: 16 }),
+  },
+  { additionalProperties: false },
+);
+
+const ExploreEvidenceSnippetSchema = Type.Object(
+  {
+    chunkId: Type.String(),
+    path: Type.String(),
+    startLine: Type.Integer(),
+    endLine: Type.Integer(),
+    text: Type.String(),
+  },
+  { additionalProperties: false },
+);
+
 /**
  * Full TypeBox feature contract for `memory-sag` covering all 25 `sag_*`
  * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.
@@ -1995,6 +2065,80 @@ export const contract = defineContract({
           report: ReconcileEvidenceReportSchema,
         }),
       ]),
+    },
+
+    explore: {
+      kind: "query",
+      description:
+        "Read-only local TF-IDF association graph across authorized Vault records and visible Library files; returns paginated nodes/edges or one node's Top-5 neighbours.",
+      tool: {
+        name: "sag_explore",
+        description:
+          "Explore related memory nodes (`scope`: all | vault | library) as a graph, or pass `id` for Top-5 neighbours and shared terms.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          scope: Type.Optional(ExploreScopeSchema),
+          id: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
+          minScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+          offset: Type.Optional(Type.Integer({ minimum: 0 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Union([
+        Type.Object(
+          {
+            scope: ExploreScopeSchema,
+            nodes: Type.Array(ExploreGraphNodeSchema, { maxItems: 500 }),
+            edges: Type.Array(ExploreEdgeSchema),
+            total: Type.Integer({ minimum: 0 }),
+            offset: Type.Integer({ minimum: 0 }),
+            nextOffset: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+          },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
+            scope: ExploreScopeSchema,
+            node: Type.Union([ExploreNodeRefSchema, Type.Null()]),
+            neighbors: Type.Array(ExploreNeighborSchema, { maxItems: 5 }),
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+    },
+
+    explore_evidence: {
+      kind: "query",
+      description:
+        "Read-only co-occurrence snippets for both ends of an Explore edge, filtered to the edge's shared explanatory term.",
+      tool: {
+        name: "sag_explore_evidence",
+        description:
+          "Return matching source snippets from both ends of an Explore relation for one shared term.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          fromId: Type.String({ minLength: 1, maxLength: 200 }),
+          toId: Type.String({ minLength: 1, maxLength: 200 }),
+          term: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object(
+        {
+          term: Type.String(),
+          from: Type.Array(ExploreEvidenceSnippetSchema, { maxItems: 10 }),
+          to: Type.Array(ExploreEvidenceSnippetSchema, { maxItems: 10 }),
+        },
+        { additionalProperties: false },
+      ),
     },
 
     ontology: {

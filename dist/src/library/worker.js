@@ -61,6 +61,8 @@ async function dispatchRpc(activeStorage, method, params) {
             return activeStorage.getExploreSummaries(args);
         case "listReadableTargets":
             return activeStorage.listReadableTargets(args);
+        case "exploreSnippets":
+            return activeStorage.exploreSnippets(args);
         case "checkAnchorTarget":
             return activeStorage.checkAnchorTargetAsync(args);
         default:

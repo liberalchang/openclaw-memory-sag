@@ -133,6 +133,17 @@ async function dispatchRpc(
       return activeStorage.listReadableTargets(
         args as { storeKey?: string; agentId?: string; canReadLibrary?: boolean },
       );
+    case "exploreSnippets":
+      return activeStorage.exploreSnippets(
+        args as {
+          fileId: string;
+          term: string;
+          limit?: number;
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
+        },
+      );
     case "checkAnchorTarget":
       return activeStorage.checkAnchorTargetAsync(
         args as {

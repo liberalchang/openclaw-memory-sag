@@ -91,6 +91,7 @@ export declare class StorageClient implements StoreClientLike {
         limit?: number;
     }): ReturnType<StorageHost["getVocabulary"]>;
     getExploreSummaries(access: VaultStorageAccess): ReturnType<StorageHost["getExploreSummaries"]>;
+    exploreSnippets(access: VaultStorageAccess, sourceId: string, term: string, limit?: number): ReturnType<StorageHost["exploreSnippets"]>;
     listReadableTargets(access: VaultStorageAccess): ReturnType<StorageHost["listReadableTargets"]>;
     listEvidenceAnchors(access: VaultStorageAccess, opts?: {
         recordId?: string;

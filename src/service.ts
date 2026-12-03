@@ -21,6 +21,12 @@ import {
 } from "./config/schema.js";
 import type { ContractInput, ContractOutput, FullOutputContract } from "./contract.js";
 import type { AnchorWarningBadgeOutput } from "./contract.js";
+import { evidenceSnippet, resolveEvidenceTerm, sharedExploreTerms } from "./explore/evidence.js";
+import {
+  buildExploreGraph,
+  getExploreNeighbors,
+  type ExploreNodeInput,
+} from "./explore/graph.js";
 import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
@@ -1170,6 +1176,157 @@ export function createMemorySagService(
         client.reconcileEvidence(pinned, input),
       );
       return maybeProject(context, "reconcile_evidence", res);
+    },
+
+    async explore(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const scope = input.scope ?? "all";
+      if (scope === "library") {
+        requireLibraryRead(access);
+      }
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
+      const limit = Math.max(1, Math.min(500, Math.floor(input.limit ?? 100)));
+      const minScore = Math.max(0, Math.min(1, input.minScore ?? 0.05));
+
+      const includeVault = scope !== "library";
+      const includeLibrary = scope !== "vault" && access.canReadLibrary === true;
+      const storeExists = includeVault ? await checkStoreExists(access.storeKey) : false;
+
+      const nodes: ExploreNodeInput[] = [];
+      if (includeVault && storeExists) {
+        const summaries = await runOnStore(access, (client, pinned) =>
+          client.getExploreSummaries(pinned),
+        );
+        for (const summary of summaries) {
+          nodes.push({
+            id: summary.sourceId,
+            sourceKind: "vault",
+            title: summary.title,
+            terms: summary.terms,
+          });
+        }
+      }
+      if (includeLibrary) {
+        const summaries = await libraryClient.getExploreSummaries(
+          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
+          access.assertCurrent,
+        );
+        for (const summary of summaries) {
+          nodes.push({
+            id: summary.fileId,
+            sourceKind: "library",
+            title: summary.title,
+            terms: summary.terms,
+          });
+        }
+      }
+
+      const graph = buildExploreGraph(nodes, { minScore });
+
+      if (input.id) {
+        const found = graph.nodes.find((node) => node.id === input.id);
+        const neighbors = getExploreNeighbors(graph, input.id).map((neighbor) => ({
+          id: neighbor.id,
+          sourceKind: neighbor.sourceKind,
+          title: neighbor.title,
+          score: neighbor.score,
+          terms: neighbor.terms,
+        }));
+        return maybeProject(context, "explore", {
+          scope,
+          node: found
+            ? { id: found.id, sourceKind: found.sourceKind, title: found.title }
+            : null,
+          neighbors,
+        });
+      }
+
+      const total = graph.nodes.length;
+      const page = graph.nodes.slice(offset, offset + limit);
+      const pageIds = new Set(page.map((node) => node.id));
+      const edges = graph.edges.filter(
+        (edge) => pageIds.has(edge.from) && pageIds.has(edge.to),
+      );
+      return maybeProject(context, "explore", {
+        scope,
+        nodes: page,
+        edges,
+        total,
+        offset,
+        nextOffset: offset + page.length < total ? offset + page.length : null,
+      });
+    },
+
+    async explore_evidence(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const limit = Math.max(1, Math.min(10, Math.floor(input.limit ?? 5)));
+      const storeExists = await checkStoreExists(access.storeKey);
+
+      const nodes: ExploreNodeInput[] = [];
+      if (storeExists) {
+        const summaries = await runOnStore(access, (client, pinned) =>
+          client.getExploreSummaries(pinned),
+        );
+        for (const summary of summaries) {
+          nodes.push({
+            id: summary.sourceId,
+            sourceKind: "vault",
+            title: summary.title,
+            terms: summary.terms,
+          });
+        }
+      }
+      if (access.canReadLibrary === true) {
+        const summaries = await libraryClient.getExploreSummaries(
+          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
+          access.assertCurrent,
+        );
+        for (const summary of summaries) {
+          nodes.push({
+            id: summary.fileId,
+            sourceKind: "library",
+            title: summary.title,
+            terms: summary.terms,
+          });
+        }
+      }
+
+      const byId = new Map(nodes.map((node) => [node.id, node]));
+      const fromNode = byId.get(input.fromId);
+      const toNode = byId.get(input.toId);
+      if (!fromNode || !toNode) {
+        return { term: input.term ?? "", from: [], to: [] };
+      }
+
+      const shared = sharedExploreTerms(fromNode.terms, toNode.terms);
+      const term = resolveEvidenceTerm(shared, input.term);
+      if (!term) {
+        return { term: "", from: [], to: [] };
+      }
+
+      const fetchSnippets = async (node: ExploreNodeInput) => {
+        if (node.sourceKind === "vault") {
+          const chunks = await runOnStore(access, (client, pinned) =>
+            client.exploreSnippets(pinned, node.id, term, limit),
+          );
+          return chunks.map(evidenceSnippet);
+        }
+        const chunks = await libraryClient.exploreSnippets(
+          {
+            fileId: node.id,
+            term,
+            limit,
+            storeKey: access.storeKey,
+            agentId: access.agentId,
+            canReadLibrary: true,
+          },
+          access.assertCurrent,
+        );
+        return chunks.map(evidenceSnippet);
+      };
+
+      const [from, to] = await Promise.all([fetchSnippets(fromNode), fetchSnippets(toNode)]);
+      return { term, from, to };
     },
 
     async ontology(input, context) {

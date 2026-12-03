@@ -1167,9 +1167,103 @@ export class StorageHost {
     }));
   }
 
-  /** Return authorized readable Vault Markdown files for exact/regex `match` search. */
-  async listReadableTargets(
+  /**
+   * Read-only co-occurrence evidence: return up to `limit` chunks of one
+   * partition-scoped source whose body/heading/title match `term`.
+   */
+  async exploreSnippets(
     access: VaultStorageAccess,
+    sourceId: string,
+    term: string,
+    limit = 5,
+  ): Promise<VaultHydratedChunk[]> {
+    access.assertCurrent();
+    const query = term.trim();
+    if (!query || !sourceId) {
+      return [];
+    }
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+
+    const partition = partitionKey(access.scope);
+    const safeLimit = Math.max(1, Math.min(10, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT rowid, chunk_id, title, aliases, heading, start_line, end_line,
+                spans_json, source_hash, updated_ms
+         FROM chunks WHERE partition = ? AND source_id = ? ORDER BY rowid ASC`,
+      )
+      .all(partition, sourceId) as Array<{
+      rowid: number;
+      chunk_id: string;
+      title: string;
+      aliases: string;
+      heading: string;
+      start_line: number;
+      end_line: number;
+      spans_json: string;
+      source_hash: string;
+      updated_ms: number;
+    }>;
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const hydrated = this.hydrateChunks(
+      access,
+      rows.map((row) => ({ chunkId: row.chunk_id, expectedHash: row.source_hash })),
+    );
+    const hydratedById = new Map(hydrated.map((chunk) => [chunk.chunkId, chunk]));
+
+    const tempRows = [];
+    for (const row of rows) {
+      const chunk = hydratedById.get(row.chunk_id);
+      if (!chunk) {
+        continue;
+      }
+      tempRows.push({
+        rowid: row.rowid,
+        chunkId: row.chunk_id,
+        sourceKind: "vault" as const,
+        sourceId,
+        title: row.title,
+        aliases: row.aliases,
+        heading: row.heading,
+        startLine: row.start_line,
+        endLine: row.end_line,
+        spansJson: row.spans_json,
+        sourceHash: row.source_hash,
+        updatedMs: row.updated_ms,
+        titleTok: await tokenizeForIndex(row.title),
+        aliasesTok: await tokenizeForIndex(row.aliases),
+        headingTok: await tokenizeForIndex(row.heading),
+        bodyTok: await tokenizeForIndex(chunk.text),
+      });
+    }
+    if (tempRows.length === 0) {
+      return [];
+    }
+
+    access.assertCurrent();
+    const res = await queryFilteredTempFtsBm25(this.db, {
+      rows: tempRows,
+      query,
+      mode: "all",
+      limit: safeLimit,
+      offset: 0,
+    });
+    const out: VaultHydratedChunk[] = [];
+    for (const hit of res.hits) {
+      const chunk = hydratedById.get(hit.chunkId);
+      if (chunk) {
+        out.push({ ...chunk, score: hit.score, bm25: hit.bm25 });
+      }
+    }
+    return out.slice(0, safeLimit);
+  }
+
+  /** Return authorized readable Vault Markdown files for exact/regex `match` search. */
+  async listReadableTargets(    access: VaultStorageAccess,
   ): Promise<Array<{ id: string; sourceKind: "vault"; path: string; relPath: string; title: string }>> {
     access.assertCurrent();
     const partition = partitionKey(access.scope);
