@@ -1,0 +1,1895 @@
+import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import path from "node:path";
+import { Type } from "typebox";
+import { Check } from "typebox/value";
+import { AccessDeniedError, partitionKey } from "../access.js";
+import { DEFAULT_HUB_PERCENTILE } from "../config/defaults.js";
+import { runImmediateTx } from "../host-compat/sqlite.js";
+import { truncateUtf16Safe } from "../host-compat/text.js";
+import { ensureStateSchema } from "../storage/state-schema.js";
+import { GitHistory, buildGitCheckpointToken } from "./git-history.js";
+import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, extractBodyLinkTargets, mergeRedirects, observeWithdrawalsAndGuards, readWithdrawnIds, } from "./lifecycle.js";
+import { RECORD_FORMAT, canonicalJson, digest, hashMatches, parseMarkdownRecord, serializeMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
+import { expandTypes } from "./ontology.js";
+import { PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
+import { VaultScanner } from "./scanner.js";
+const VAULT_MANIFEST_FORMAT = "memory-sag-vault-v1";
+const ATTACHMENT_CHUNK_BYTES = 48 * 1024;
+const O_NOFOLLOW_SAFE = fs.constants.O_NOFOLLOW ?? 0;
+const VaultManifestSchema = Type.Object({
+    format: Type.Literal(VAULT_MANIFEST_FORMAT),
+    vaultId: Type.String({ minLength: 1, maxLength: 128 }),
+    generation: Type.Integer({ minimum: 0 }),
+    publicationId: Type.String({ minLength: 1, maxLength: 128 }),
+}, { additionalProperties: false });
+const normalizeQueryText = (v) => v.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+function buildSlugPath(directory, title, id, isOccupied) {
+    let slug = title
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 100)
+        .replace(/-$/g, "") || "untitled";
+    while (Buffer.byteLength(slug, "utf8") > 180) {
+        slug = Array.from(slug).slice(0, -1).join("");
+    }
+    const base = `${directory}${slug}`;
+    if (!isOccupied(`${base}.md`)) {
+        return `${base}.md`;
+    }
+    for (let len = 8; len <= id.length; len += 4) {
+        const candidate = `${base}-${id.slice(0, len)}.md`;
+        if (!isOccupied(candidate)) {
+            return candidate;
+        }
+    }
+    throw new Error(`Unable to allocate unique filename under "${directory}"`);
+}
+function summarizeClaimTitle(text) {
+    const clean = text.trim().replace(/\s+/gu, " ");
+    if (clean.length <= 200) {
+        return clean;
+    }
+    const cut = truncateUtf16Safe(clean, 199);
+    const space = cut.lastIndexOf(" ");
+    return `${(space > 100 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+function applyBodyEdit(previousBody, input) {
+    if (input.body !== undefined) {
+        return input.body;
+    }
+    let next = previousBody;
+    if (input.replacements && input.replacements.length > 0) {
+        for (const rep of input.replacements) {
+            if (!rep.oldText || !next.includes(rep.oldText)) {
+                throw new Error(`Target text not found for body replacement.`);
+            }
+            next = next.replace(rep.oldText, rep.newText);
+        }
+        return next;
+    }
+    if (input.oldText !== undefined && input.newText !== undefined) {
+        if (!next.includes(input.oldText)) {
+            throw new Error(`Target text not found for body edit.`);
+        }
+        return next.replace(input.oldText, input.newText);
+    }
+    if (input.prepend !== undefined) {
+        next = input.prepend + next;
+    }
+    if (input.append !== undefined) {
+        next = next + input.append;
+    }
+    if (next === previousBody && input.prepend === undefined && input.append === undefined) {
+        throw new Error("editBody requires body, replacements, oldText/newText, prepend, or append.");
+    }
+    return next;
+}
+function sameJsonValue(a, b) {
+    return canonicalJson(a) === canonicalJson(b);
+}
+/**
+ * Structured Markdown Vault storage engine implementing ontology validation, two-level
+ * incremental scanning, lifecycle guards (`withdraw` tombstone, transitive pruning, `correct`),
+ * Hub/normal body budgets, 5-stage non-overwriting atomic publication, and isolated Git history.
+ */
+export class VaultStorage {
+    vaultRoot;
+    db;
+    vaultId;
+    writesEnabled;
+    hubPercentile;
+    scanner = new VaultScanner();
+    git;
+    hook;
+    constructor(options) {
+        this.db = options.db;
+        this.writesEnabled = options.writesEnabled ?? true;
+        this.hubPercentile = options.hubPercentile ?? DEFAULT_HUB_PERCENTILE;
+        this.hook = options.hook ?? (() => { });
+        ensureStateSchema(this.db);
+        fs.mkdirSync(options.vaultRoot, { recursive: true });
+        const rootStat = fs.lstatSync(options.vaultRoot);
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+            throw new Error(`Unsafe vaultRoot: ${options.vaultRoot}`);
+        }
+        this.vaultRoot = fs.realpathSync(options.vaultRoot);
+        this.git = new GitHistory(this.vaultRoot, options.gitExecutable ?? "git");
+        this.vaultId = this.bootstrapIdentity(options.vaultId);
+    }
+    checkpointKey(vaultId) {
+        return `vault:${vaultId}`;
+    }
+    bootstrapIdentity(requestedVaultId) {
+        const files = new PublicationFiles(this.vaultRoot);
+        const existingRaw = files.read("vault.json");
+        const existingRows = this.db
+            .prepare("SELECT agent_key, manifest FROM identities")
+            .all();
+        let resolvedVaultId = requestedVaultId;
+        if (!resolvedVaultId && existingRows.length > 0) {
+            const parsed = JSON.parse(existingRows[0].manifest);
+            if (typeof parsed.vaultId === "string" && parsed.vaultId) {
+                resolvedVaultId = parsed.vaultId;
+            }
+        }
+        if (!resolvedVaultId && existingRaw !== null) {
+            const parsed = JSON.parse(existingRaw);
+            if (typeof parsed.vaultId === "string" && parsed.vaultId) {
+                resolvedVaultId = parsed.vaultId;
+            }
+        }
+        resolvedVaultId ??= "default";
+        const key = this.checkpointKey(resolvedVaultId);
+        const checkpointRow = this.db
+            .prepare("SELECT manifest FROM identities WHERE agent_key = ?")
+            .get(key);
+        if (!checkpointRow && existingRaw === null) {
+            const initial = {
+                format: VAULT_MANIFEST_FORMAT,
+                vaultId: resolvedVaultId,
+                generation: 0,
+                publicationId: randomUUID(),
+            };
+            const serialized = JSON.stringify(initial) + "\n";
+            files.exclusive("vault.json", serialized, "auxiliary");
+            this.db
+                .prepare("INSERT INTO identities (agent_key, manifest) VALUES (?, ?)")
+                .run(key, JSON.stringify(initial));
+            return resolvedVaultId;
+        }
+        if (!checkpointRow && existingRaw !== null) {
+            const disk = JSON.parse(existingRaw);
+            if (!Check(VaultManifestSchema, disk) || disk.vaultId !== resolvedVaultId || disk.generation !== 0) {
+                throw new Error("Vault identity checkpoint missing or mismatched; recovery review required.");
+            }
+            this.db
+                .prepare("INSERT INTO identities (agent_key, manifest) VALUES (?, ?)")
+                .run(key, JSON.stringify(disk));
+            return resolvedVaultId;
+        }
+        if (checkpointRow && existingRaw === null) {
+            throw new Error("Vault identity file vault.json is missing; recovery review required.");
+        }
+        const disk = JSON.parse(existingRaw);
+        const expected = JSON.parse(checkpointRow.manifest);
+        if (!Check(VaultManifestSchema, disk) ||
+            disk.vaultId !== resolvedVaultId ||
+            !sameJsonValue(disk, expected)) {
+            throw new Error("Vault identity mismatch between vault.json and state.sqlite.");
+        }
+        return resolvedVaultId;
+    }
+    verifyIdentityFence(allowed, fallbackRaw) {
+        const files = new PublicationFiles(this.vaultRoot);
+        const raw = files.read("vault.json") ?? fallbackRaw ?? null;
+        if (raw === null) {
+            throw new Error("Vault identity mismatch: vault.json missing.");
+        }
+        let disk;
+        try {
+            disk = JSON.parse(raw);
+        }
+        catch {
+            throw new Error("Vault identity mismatch: vault.json is corrupted.");
+        }
+        const row = this.db
+            .prepare("SELECT manifest FROM identities WHERE agent_key = ?")
+            .get(this.checkpointKey(this.vaultId));
+        if (!row ||
+            !Check(VaultManifestSchema, disk) ||
+            disk.vaultId !== this.vaultId ||
+            (!sameJsonValue(disk, JSON.parse(row.manifest)) &&
+                (!allowed || !sameJsonValue(disk, allowed)))) {
+            throw new Error("Vault identity mismatch; recovery review required.");
+        }
+        return disk;
+    }
+    assertReadable() {
+        const blocking = this.db
+            .prepare("SELECT state FROM mutations WHERE state != 'published' LIMIT 1")
+            .get();
+        if (blocking) {
+            throw new Error(`Vault has ${blocking.state ?? "pending"} mutation(s); read blocked until conflict/pending state is resolved.`);
+        }
+    }
+    assertWritable(access) {
+        access.assertCurrent();
+        if (!this.writesEnabled || access.readOnly) {
+            throw new AccessDeniedError("Vault writes are disabled or caller access is read-only.");
+        }
+    }
+    scopeDir(scope) {
+        return path.join(this.vaultRoot, partitionKey(scope));
+    }
+    bindingKey(scope) {
+        return `${this.vaultId}:${partitionKey(scope)}`;
+    }
+    findMutationRow(scope, requestId) {
+        return this.db
+            .prepare("SELECT scope, request, intent, state, plan, receipt FROM mutations WHERE scope = ? AND request = ?")
+            .get(scope, requestId);
+    }
+    enqueueGitChanges(scope, changes, actor, token = digest(randomUUID())) {
+        if (changes.length === 0 || !this.writesEnabled) {
+            return;
+        }
+        const batch = { token, changes, actor, at: new Date().toISOString() };
+        this.db
+            .prepare("INSERT INTO git_jobs (scope, token, batch, state, message) VALUES (?, ?, ?, 'pending', 'Local Git checkpoint pending.') ON CONFLICT(token) DO NOTHING")
+            .run(scope, token, JSON.stringify(batch));
+        const deleteFile = this.db.prepare("DELETE FROM git_files WHERE scope = ? AND path = ?");
+        const upsertFile = this.db.prepare("INSERT INTO git_files (scope, path, hash) VALUES (?, ?, ?) ON CONFLICT(scope, path) DO UPDATE SET hash = excluded.hash");
+        for (const c of changes) {
+            if (c.raw === null && !c.fileHash) {
+                deleteFile.run(scope, c.path);
+            }
+            else {
+                upsertFile.run(scope, c.path, c.fileHash ?? digest(c.raw));
+            }
+        }
+    }
+    recordHistoryAndObservation(scope, record, provenance, agentId) {
+        this.db
+            .prepare("INSERT INTO history (scope, id, provenance, at, path, revision, hash, raw, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .run(scope, record.id, provenance, new Date().toISOString(), record.path, record.revision, record.hash, record.raw, agentId ?? null);
+        this.db
+            .prepare(`INSERT INTO observations (scope, id, path, hash, revision, raw)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(scope, id) DO UPDATE SET
+           path = excluded.path,
+           hash = excluded.hash,
+           revision = excluded.revision,
+           raw = excluded.raw`)
+            .run(scope, record.id, record.path, record.hash, record.revision, record.raw);
+    }
+    observeScan(access, records, manifestBefore) {
+        access.assertCurrent();
+        const currentManifest = this.verifyIdentityFence();
+        if (!sameJsonValue(currentManifest, manifestBefore)) {
+            throw new Error("Vault identity changed during scan; retry read.");
+        }
+        this.assertReadable();
+        const scope = partitionKey(access.scope);
+        const binding = this.bindingKey(access.scope);
+        const files = new PublicationFiles(this.vaultRoot);
+        const priorGitFiles = new Map(this.db
+            .prepare("SELECT path, hash FROM git_files WHERE scope = ?")
+            .all(scope).map((r) => [String(r.path), String(r.hash)]));
+        const diskContents = new Map();
+        const snapshotEntries = JSON.parse(files.snapshot(scope, true));
+        for (const [relPath, stamp] of snapshotEntries) {
+            if (stamp === "directory") {
+                continue;
+            }
+            const raw = files.read(relPath);
+            if (raw !== null) {
+                diskContents.set(relPath, raw);
+            }
+        }
+        const gitChanges = [];
+        for (const [relPath, raw] of diskContents) {
+            const h = digest(raw);
+            if (priorGitFiles.get(relPath) !== h) {
+                gitChanges.push({ path: relPath, raw });
+            }
+        }
+        for (const oldPath of priorGitFiles.keys()) {
+            if (!diskContents.has(oldPath) && !oldPath.startsWith(`${scope}/artifacts/`)) {
+                gitChanges.push({ path: oldPath, raw: null });
+            }
+        }
+        let enqueuedGit = false;
+        runImmediateTx(this.db, () => {
+            this.assertReadable();
+            observeWithdrawalsAndGuards(this.db, records, binding);
+            if (gitChanges.length > 0 && this.writesEnabled) {
+                this.enqueueGitChanges(scope, gitChanges, "external observation");
+                enqueuedGit = true;
+            }
+            const idCounts = new Map();
+            for (const r of records) {
+                idCounts.set(r.id, (idCounts.get(r.id) ?? 0) + 1);
+            }
+            const obsRows = new Map(this.db
+                .prepare("SELECT id, path, hash, revision FROM observations WHERE scope = ?")
+                .all(scope).map((row) => [String(row.id), row]));
+            for (const r of records) {
+                if (!r.valid || idCounts.get(r.id) !== 1) {
+                    continue;
+                }
+                const prior = obsRows.get(r.id);
+                if (prior && (prior.hash !== r.hash || prior.path !== r.path)) {
+                    r.revision = Math.max(r.revision, Number(prior.revision) + 1);
+                    this.recordHistoryAndObservation(scope, r, "external-edit");
+                }
+                else if (!prior) {
+                    this.recordHistoryAndObservation(scope, r, "observed");
+                }
+                else {
+                    r.revision = Math.max(r.revision, Number(prior.revision));
+                }
+            }
+            for (const prior of obsRows.values()) {
+                if (prior.hash !== "" && !idCounts.has(prior.id)) {
+                    const nextRev = Number(prior.revision) + 1;
+                    this.db
+                        .prepare("INSERT INTO history (scope, id, provenance, at, path, revision, hash, raw, agent_id) VALUES (?, ?, 'external-unavailable', ?, ?, ?, '', '', NULL)")
+                        .run(scope, prior.id, new Date().toISOString(), prior.path, nextRev);
+                    this.db
+                        .prepare("UPDATE observations SET hash = '', revision = ? WHERE scope = ? AND id = ?")
+                        .run(nextRev, scope, prior.id);
+                }
+            }
+        });
+        applyLifecycleGuards(this.db, records, binding);
+        return enqueuedGit;
+    }
+    async scanPartition(access, opts) {
+        access.assertCurrent();
+        const manifestBefore = this.verifyIdentityFence();
+        this.assertReadable();
+        let needsGitFlush = false;
+        const result = await this.scanner.scan(this.scopeDir(access.scope), {
+            expectedScope: access.scope,
+            overlayRecords: opts?.overlayRecords,
+            overlayArtifacts: opts?.overlayArtifacts,
+            observe: opts?.skipObserve
+                ? undefined
+                : (records) => {
+                    needsGitFlush = this.observeScan(access, records, manifestBefore);
+                },
+        });
+        if (needsGitFlush && this.writesEnabled) {
+            await this.git.commitOutbox(this.db, partitionKey(access.scope), this.hook);
+        }
+        this.verifyIdentityFence();
+        access.assertCurrent();
+        return result;
+    }
+    recordConflictMutation(params) {
+        const priorObs = this.db
+            .prepare("SELECT raw FROM history WHERE scope = ? AND id = ? AND hash = ? ORDER BY sequence DESC LIMIT 1")
+            .get(params.scope, params.targetId, params.expectedHash);
+        const beforeRaw = priorObs?.raw ?? null;
+        const files = new PublicationFiles(this.vaultRoot);
+        const beforeManifest = this.verifyIdentityFence();
+        const afterManifest = {
+            ...beforeManifest,
+            generation: beforeManifest.generation + 1,
+            publicationId: randomUUID(),
+        };
+        const conflict = {
+            path: `${params.scope}/${params.relPath}`,
+            reason: params.reason,
+            before: beforeRaw,
+            proposed: params.proposedRaw,
+            displaced: params.displacedRaw,
+            files: [
+                {
+                    path: `${params.scope}/${params.relPath}`,
+                    before: beforeRaw,
+                    proposed: params.proposedRaw,
+                    displaced: params.displacedRaw,
+                },
+            ],
+        };
+        const plan = {
+            scope: params.scope,
+            beforeManifest,
+            afterManifest,
+            ops: [
+                {
+                    path: `${params.scope}/${params.relPath}`,
+                    before: beforeRaw,
+                    after: params.proposedRaw,
+                },
+            ],
+            records: [],
+            actor: "agent",
+            conflict,
+        };
+        const receipt = {
+            requestId: params.requestId,
+            state: "conflict",
+            id: params.targetId,
+            path: params.relPath,
+            revision: params.expectedRevision,
+            hash: params.expectedHash,
+            at: new Date().toISOString(),
+            message: "Concurrent filesystem edit detected; existing disk content preserved without overwrite. Inspect mutation recovery material.",
+            operation: params.operation,
+            indexed: false,
+        };
+        runImmediateTx(this.db, () => {
+            const existing = this.findMutationRow(params.scope, params.requestId);
+            if (existing) {
+                if (existing.intent !== params.intent) {
+                    throw new Error("Request ID already belongs to a different payload.");
+                }
+                return;
+            }
+            this.assertReadable();
+            void files;
+            this.db
+                .prepare("INSERT INTO mutations (scope, request, intent, state, plan, receipt) VALUES (?, ?, ?, 'conflict', ?, ?)")
+                .run(params.scope, params.requestId, params.intent, JSON.stringify(plan), JSON.stringify(receipt));
+        });
+        return receipt;
+    }
+    async acceptAndSettle(params) {
+        const scope = partitionKey(params.access.scope);
+        const binding = this.bindingKey(params.access.scope);
+        const beforeManifest = this.verifyIdentityFence();
+        const afterManifest = {
+            ...beforeManifest,
+            generation: beforeManifest.generation + 1,
+            publicationId: randomUUID(),
+        };
+        const files = new PublicationFiles(this.vaultRoot);
+        const rawOps = [
+            ...params.ops,
+            {
+                path: "vault.json",
+                before: files.read("vault.json"),
+                after: JSON.stringify(afterManifest) + "\n",
+                role: "auxiliary",
+            },
+        ];
+        const allOps = rawOps.map((op, index) => {
+            const historyPrefix = op.path.startsWith(`${scope}/`)
+                ? `${scope}/.knowledge-history`
+                : ".knowledge-history";
+            return {
+                ...op,
+                backupPath: op.backupPath ?? `${historyPrefix}/${params.requestId}/${index}.before`,
+                stagePath: op.stagePath ?? `${historyPrefix}/${params.requestId}/${index}.stage`,
+            };
+        });
+        const gitToken = buildGitCheckpointToken(this.vaultId, scope, params.requestId);
+        const receipt = {
+            requestId: params.requestId,
+            state: "accepted",
+            id: params.primaryRecord.id,
+            path: params.primaryRecord.path,
+            revision: params.primaryRecord.revision,
+            hash: params.primaryRecord.hash,
+            at: new Date().toISOString(),
+            message: "Mutation accepted; publishing files.",
+            operation: params.operation,
+            items: params.allRecords.map((r, idx) => ({
+                key: `i${idx}`,
+                id: r.id,
+                path: r.path,
+                revision: r.revision,
+                hash: r.hash,
+            })),
+            ...(params.targetId ? { targetId: params.targetId } : {}),
+            ...(params.replacementId ? { replacementId: params.replacementId } : {}),
+            ...(params.reason ? { reason: params.reason } : {}),
+            ...(params.impact ? { impact: params.impact } : {}),
+            ...(params.ontologyFingerprint ? { ontologyFingerprint: params.ontologyFingerprint } : {}),
+            indexed: false,
+            gitToken,
+        };
+        const plan = {
+            scope,
+            beforeManifest,
+            afterManifest,
+            ops: allOps,
+            records: params.allRecords,
+            actor: "agent",
+            agentId: params.access.agentId,
+            ...(params.recordIds ? { recordIds: params.recordIds } : {}),
+            ...(params.rememberItems ? { rememberItems: params.rememberItems } : {}),
+        };
+        this.hook("before-accept");
+        params.access.assertCurrent();
+        runImmediateTx(this.db, () => {
+            const rival = this.findMutationRow(scope, params.requestId);
+            if (rival) {
+                if (rival.intent !== params.intent) {
+                    throw new Error("Request ID already belongs to a different payload.");
+                }
+                return;
+            }
+            this.assertReadable();
+            this.verifyIdentityFence();
+            this.db
+                .prepare("INSERT INTO mutations (scope, request, intent, state, plan, receipt) VALUES (?, ?, ?, 'accepted', ?, ?)")
+                .run(scope, params.requestId, params.intent, JSON.stringify(plan), JSON.stringify(receipt));
+        });
+        this.hook("after-accept");
+        return this.resumeMutation(params.access, params.requestId, binding);
+    }
+    async resumeMutation(access, requestId, binding = this.bindingKey(access.scope)) {
+        access.assertCurrent();
+        const scope = partitionKey(access.scope);
+        const row = this.findMutationRow(scope, requestId);
+        if (!row) {
+            throw new Error(`Mutation "${requestId}" not found in scope "${scope}".`);
+        }
+        const plan = JSON.parse(row.plan);
+        const receipt = JSON.parse(row.receipt);
+        const manifestChange = plan.ops.at(-1);
+        const filesApi = new PublicationFiles(this.vaultRoot);
+        const fallbackManifest = row.state !== "published" &&
+            manifestChange?.path === "vault.json" &&
+            manifestChange.backupPath &&
+            filesApi.read(manifestChange.backupPath, true, "auxiliary") === manifestChange.before
+            ? manifestChange.before
+            : undefined;
+        this.verifyIdentityFence(row.state !== "published" ? plan.afterManifest : undefined, fallbackManifest);
+        if (row.state !== "accepted") {
+            access.assertCurrent();
+            return receipt;
+        }
+        const publishRes = await publishNonOverwriting(this.vaultRoot, plan.ops, {
+            requestId,
+            checkpoint: (stage) => {
+                access.assertCurrent();
+                this.hook(stage);
+            },
+        });
+        if (publishRes.ok) {
+            receipt.state = "published";
+            receipt.message = "Published atomically without overwriting concurrent disk edits.";
+            receipt.git = { state: "pending", message: "Published; local Git checkpoint pending." };
+        }
+        else {
+            receipt.state = "conflict";
+            receipt.message =
+                "Concurrent filesystem change preserved. Publication blocked; retained before/proposed/displaced material requires recovery review.";
+            plan.conflict = publishRes.conflict;
+        }
+        receipt.at = new Date().toISOString();
+        this.hook("before-settlement");
+        access.assertCurrent();
+        runImmediateTx(this.db, () => {
+            const current = this.findMutationRow(scope, requestId);
+            if (!current || current.state !== "accepted") {
+                return;
+            }
+            if (receipt.state === "published") {
+                this.db
+                    .prepare("UPDATE identities SET manifest = ? WHERE agent_key = ?")
+                    .run(JSON.stringify(plan.afterManifest), this.checkpointKey(this.vaultId));
+                observeWithdrawalsAndGuards(this.db, plan.records, binding);
+                for (const rec of plan.records) {
+                    this.recordHistoryAndObservation(scope, rec, "agent", plan.agentId);
+                }
+                const gitChanges = plan.ops
+                    .filter((op) => op.path !== "vault.json")
+                    .map((op) => ({ path: op.path, raw: op.after }));
+                this.enqueueGitChanges(scope, gitChanges, plan.actor, receipt.gitToken ?? buildGitCheckpointToken(this.vaultId, scope, requestId));
+            }
+            this.db
+                .prepare("UPDATE mutations SET state = ?, plan = ?, receipt = ? WHERE scope = ? AND request = ?")
+                .run(receipt.state, JSON.stringify(plan), JSON.stringify(receipt), scope, requestId);
+        });
+        this.hook("after-settlement");
+        if (receipt.state === "published") {
+            await this.git.commitOutbox(this.db, scope, this.hook);
+        }
+        this.verifyIdentityFence();
+        access.assertCurrent();
+        const settled = this.findMutationRow(scope, requestId);
+        return settled ? JSON.parse(settled.receipt) : receipt;
+    }
+    replayIfExisting(access, requestId, intent) {
+        const scope = partitionKey(access.scope);
+        const prior = this.findMutationRow(scope, requestId);
+        if (!prior) {
+            return null;
+        }
+        if (prior.intent !== intent) {
+            throw new Error(`Request ID "${requestId}" already belongs to a different payload; reuse only the identical payload.`);
+        }
+        return this.resumeMutation(access, requestId);
+    }
+    /** Create or update a structured Vault Page with optimistic locking, body budget check, and 5-stage publish. */
+    async savePage(access, input) {
+        this.assertWritable(access);
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        if (Boolean(input.id) !== Boolean(input.expectedRevision && input.expectedHash) ||
+            (!input.id && (input.expectedRevision !== undefined || input.expectedHash !== undefined))) {
+            throw new Error("Creates must omit id/expectedRevision/expectedHash; edits must supply all three.");
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "savePage", input }));
+        const replay = this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return replay;
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before retrying.");
+        }
+        const existing = input.id ? scan.records.find((r) => r.id === input.id) : undefined;
+        if (input.id) {
+            if (!existing) {
+                throw new Error(`Target page "${input.id}" not found in scope "${scope}".`);
+            }
+            if (existing.kind !== "page") {
+                throw new Error(`Record "${input.id}" is not a page.`);
+            }
+            if (existing.lifecycle === "merged") {
+                throw new Error(`Page "${input.id}" was merged into "${existing.metadata.merged_into}".`);
+            }
+            if (existing.lifecycle === "withdrawn") {
+                throw new Error(`Page "${input.id}" was withdrawn and cannot be modified.`);
+            }
+            if (existing.revision !== input.expectedRevision ||
+                !hashMatches(existing.hash, input.expectedHash)) {
+                const now = new Date().toISOString();
+                const proposedRaw = updateFrontmatterYaml(existing.raw, {
+                    title: input.title,
+                    revision: input.expectedRevision + 1,
+                    updated_at: now,
+                    ...(input.aliases ? { aliases: input.aliases } : {}),
+                    ...(input.tags ? { tags: input.tags } : {}),
+                    ...(input.fields ? { fields: input.fields } : {}),
+                }, [], input.body);
+                return this.recordConflictMutation({
+                    scope,
+                    requestId: input.requestId,
+                    intent,
+                    operation: "savePage",
+                    targetId: existing.id,
+                    relPath: existing.path,
+                    expectedRevision: input.expectedRevision,
+                    expectedHash: input.expectedHash,
+                    proposedRaw,
+                    displacedRaw: existing.raw,
+                    reason: "Stale expectedRevision/expectedHash against disk content.",
+                });
+            }
+        }
+        const targetType = input.type ?? existing?.type;
+        const def = scan.ontology.definitions.find((d) => d.kind === "page" && d.name === targetType);
+        if (!def) {
+            throw new Error(`Unknown page type "${String(targetType)}" in effective ontology.`);
+        }
+        if (existing && targetType !== existing.type) {
+            throw new Error("Changing page type is not supported via savePage.");
+        }
+        const targetId = existing?.id ?? randomUUID();
+        const eligibleRecords = computeEligibleVaultRecords(scan.records, readWithdrawnIds(this.db, this.bindingKey(access.scope)), false);
+        const budget = checkPageBodyBudget(eligibleRecords, targetId, input.body, this.hubPercentile);
+        if (!budget.ok) {
+            return {
+                requestId: input.requestId,
+                state: "rejected",
+                id: existing?.id ?? "",
+                path: existing?.path ?? "",
+                revision: existing?.revision ?? 0,
+                hash: existing?.hash ?? "",
+                at: new Date().toISOString(),
+                message: `Page body (${budget.actual} chars) exceeds budget (${budget.limit} chars). Extract large sections before expanding.`,
+                operation: "savePage",
+                indexed: false,
+                ontologyFingerprint: scan.ontologyFingerprint,
+                budget: {
+                    limit: budget.limit,
+                    actual: budget.actual,
+                    largestSections: budget.largestSections,
+                },
+            };
+        }
+        const redirects = mergeRedirects(scan.records);
+        const refs = input.dependencies ?? [];
+        for (const ref of refs) {
+            if (redirects.has(ref)) {
+                throw new Error(`Dependency "${ref}" was merged into "${redirects.get(ref)}".`);
+            }
+            if (!eligibleRecords.some((r) => r.id === ref)) {
+                throw new Error(`Referenced dependency "${ref}" is inactive or missing.`);
+            }
+        }
+        const relPath = existing?.path ??
+            buildSlugPath(def.directory, input.title, targetId, (rel) => fs.existsSync(path.join(this.scopeDir(access.scope), rel)));
+        const now = new Date().toISOString();
+        const revision = (existing?.revision ?? 0) + 1;
+        const evidenceList = [
+            ...(existing?.metadata.evidence ?? []),
+            ...(input.evidence ?? []),
+            ...(input.attachments ?? []),
+        ];
+        const extraOps = [];
+        const overlayArtifacts = {};
+        if (input.source) {
+            const artifactRel = `artifacts/${input.requestId}.txt`;
+            overlayArtifacts[artifactRel] = input.source.text;
+            extraOps.push({
+                path: `${scope}/${artifactRel}`,
+                before: null,
+                after: input.source.text,
+                role: "artifact",
+            });
+            evidenceList.push({
+                sourceKind: "vault",
+                path: artifactRel,
+                sha256: digest(input.source.text),
+                attribution: input.source.attribution,
+                start_line: 1,
+                end_line: input.source.text.replace(/\r\n/g, "\n").split("\n").length,
+            });
+        }
+        const envelope = {
+            ...(existing?.metadata ?? {}),
+            format: RECORD_FORMAT,
+            id: targetId,
+            revision,
+            kind: "page",
+            type: targetType,
+            title: input.title,
+            scope: access.scope,
+            recorded_at: existing?.metadata.recorded_at ?? now,
+            updated_at: now,
+            lifecycle: "active",
+            fields: input.fields ?? existing?.metadata.fields ?? {},
+            ...(input.aliases !== undefined ? { aliases: input.aliases } : {}),
+            ...(input.tags !== undefined ? { tags: input.tags } : {}),
+            ...(input.dependencies !== undefined ? { dependencies: input.dependencies } : {}),
+            ...(input.attribution ?? input.source?.attribution
+                ? { attribution: input.attribution ?? input.source?.attribution }
+                : {}),
+            ...(evidenceList.length > 0 ? { evidence: evidenceList } : {}),
+            ...(input.record_class !== undefined ? { record_class: input.record_class } : {}),
+            body: input.body,
+        };
+        const raw = existing
+            ? updateFrontmatterYaml(existing.raw, {
+                title: input.title,
+                revision,
+                updated_at: now,
+                ...(input.aliases !== undefined ? { aliases: input.aliases } : {}),
+                ...(input.tags !== undefined ? { tags: input.tags } : {}),
+                ...(input.fields !== undefined ? { fields: input.fields } : {}),
+                ...(input.dependencies !== undefined ? { dependencies: input.dependencies } : {}),
+                ...(evidenceList.length > 0 ? { evidence: evidenceList } : {}),
+                ...(envelope.attribution ? { attribution: envelope.attribution } : {}),
+            }, [], input.body)
+            : serializeMarkdownRecord(envelope);
+        const record = parseMarkdownRecord(raw, relPath);
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [record],
+            overlayArtifacts,
+            skipObserve: true,
+        });
+        const validated = preview.records.find((r) => r.path === relPath);
+        if (!validated || !validated.valid) {
+            const errs = preview.issues
+                .filter((i) => i.path === relPath)
+                .map((i) => `${i.code}: ${i.message}`)
+                .join("; ");
+            throw new Error(`Page validation failed: ${errs || "unknown validation error"}`);
+        }
+        const ops = [
+            ...extraOps,
+            {
+                path: `${scope}/${relPath}`,
+                before: existing?.raw ?? null,
+                after: raw,
+                role: "record",
+            },
+        ];
+        return this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "savePage",
+            primaryRecord: validated,
+            allRecords: [validated],
+            ops,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+    }
+    /** Atomically capture 1-20 atomic Claims (`remember`), resolving subjects and deduplicating repeats. */
+    async remember(access, input) {
+        this.assertWritable(access);
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        if (!input.items.length || input.items.length > 20 || input.items.some((i) => !i.text.trim())) {
+            throw new Error("remember requires 1 to 20 non-empty items.");
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "remember", input }));
+        const existingRow = this.findMutationRow(scope, input.requestId);
+        if (existingRow) {
+            if (existingRow.intent !== intent) {
+                throw new Error(`Request ID "${input.requestId}" already belongs to a different payload.`);
+            }
+            const settled = await this.resumeMutation(access, input.requestId);
+            const storedPlan = JSON.parse(existingRow.plan);
+            return {
+                ...settled,
+                recordIds: storedPlan.recordIds ?? settled.items?.map((i) => i.id) ?? [],
+                rememberItems: storedPlan.rememberItems ?? [],
+                receipt: settled,
+            };
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before remembering.");
+        }
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligibleRecords = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        const activePages = eligibleRecords.filter((r) => r.kind === "page" && r.lifecycle === "active");
+        const activeClaims = eligibleRecords.filter((r) => r.kind === "claim" && r.lifecycle === "active");
+        const excerptText = input.excerpt ?? input.items.map((item) => item.text).join("\n");
+        const defaultAttribution = input.attribution?.trim() || `Conversation memory (${access.agentId})`;
+        const excerptRel = `artifacts/${input.requestId}/excerpt.txt`;
+        const needsDefaultExcerpt = input.items.some((item) => !item.evidence?.length);
+        const defaultEvidence = {
+            sourceKind: "vault",
+            path: excerptRel,
+            sha256: digest(excerptText),
+            filename: "excerpt.txt",
+            mediaType: "text/plain",
+            size: Buffer.byteLength(excerptText, "utf8"),
+            attribution: defaultAttribution,
+            start_line: 1,
+            end_line: excerptText.replace(/\r\n/g, "\n").split("\n").length,
+        };
+        const resolveSubjectEntities = (item) => {
+            if (item.entities && item.entities.length > 0) {
+                for (const entityId of item.entities) {
+                    if (!activePages.some((p) => p.id === entityId)) {
+                        throw new Error(`Referenced entity "${entityId}" is not an active page in scope.`);
+                    }
+                }
+                return { entities: [...item.entities], subject: "explicit", subjectId: item.entities[0] };
+            }
+            if (item.subject?.trim()) {
+                const needle = normalizeQueryText(item.subject);
+                const matches = activePages.filter((p) => p.id === item.subject.trim() ||
+                    normalizeQueryText(p.title) === needle ||
+                    (p.metadata.aliases ?? []).some((a) => normalizeQueryText(a) === needle));
+                if (matches.length === 1) {
+                    return { entities: [matches[0].id], subject: "attached", subjectId: matches[0].id };
+                }
+                return { entities: [], subject: matches.length > 1 ? "ambiguous" : "missing" };
+            }
+            if (item.infer_subject === false) {
+                return { entities: [], subject: "none" };
+            }
+            const haystack = normalizeQueryText(item.about ?? item.text);
+            const matchedPages = activePages.filter((p) => {
+                const names = [p.title, ...(p.metadata.aliases ?? [])]
+                    .map(normalizeQueryText)
+                    .filter((n) => n.length >= 2);
+                return names.some((n) => haystack.includes(n));
+            });
+            if (matchedPages.length === 1) {
+                return {
+                    entities: [matchedPages[0].id],
+                    subject: "inferred",
+                    subjectId: matchedPages[0].id,
+                };
+            }
+            return { entities: [], subject: "none" };
+        };
+        const ops = [];
+        const createdRecords = [];
+        const overlayArtifacts = {};
+        if (needsDefaultExcerpt) {
+            overlayArtifacts[excerptRel] = excerptText;
+            ops.push({
+                path: `${scope}/${excerptRel}`,
+                before: null,
+                after: excerptText,
+                role: "artifact",
+            });
+        }
+        const occupied = new Set();
+        const decisions = [];
+        const recordIds = [];
+        const now = new Date().toISOString();
+        for (let idx = 0; idx < input.items.length; idx += 1) {
+            const item = input.items[idx];
+            const resolved = resolveSubjectEntities(item);
+            const normText = normalizeQueryText(item.text);
+            const duplicate = activeClaims.find((c) => c.metadata.claim_kind === item.kind &&
+                normalizeQueryText(c.body) === normText &&
+                canonicalJson([...(c.metadata.entities ?? [])].sort()) ===
+                    canonicalJson([...resolved.entities].sort()));
+            if (duplicate) {
+                recordIds.push(duplicate.id);
+                decisions.push({
+                    key: `i${idx}`,
+                    id: duplicate.id,
+                    subject: resolved.subject,
+                    subjectId: resolved.subjectId,
+                    duplicateOf: duplicate.id,
+                });
+                continue;
+            }
+            const id = randomUUID();
+            const title = summarizeClaimTitle(item.text);
+            const relPath = buildSlugPath("claims/", title, id, (candidate) => occupied.has(candidate) || fs.existsSync(path.join(this.scopeDir(access.scope), candidate)));
+            occupied.add(relPath);
+            const evidence = item.evidence?.length ? item.evidence : [defaultEvidence];
+            const envelope = {
+                format: RECORD_FORMAT,
+                id,
+                revision: 1,
+                kind: "claim",
+                title,
+                scope: access.scope,
+                recorded_at: now,
+                updated_at: now,
+                lifecycle: "active",
+                claim_kind: item.kind,
+                assertion_origin: item.origin ?? "source",
+                attribution: item.attribution?.trim() || defaultAttribution,
+                evidence,
+                ...(resolved.entities.length > 0 ? { entities: resolved.entities } : {}),
+                ...(item.about?.trim() ? { subject_hint: item.about.trim() } : {}),
+                ...(item.occurred_at ? { occurred_at: item.occurred_at } : {}),
+                ...(item.due_at ? { due_at: item.due_at } : {}),
+                ...(item.valid_from ? { valid_from: item.valid_from } : {}),
+                ...(item.valid_until ? { valid_until: item.valid_until } : {}),
+                ...(item.expires_at ? { expires_at: item.expires_at } : {}),
+                ...(item.owner ? { owner: item.owner } : {}),
+                ...(item.dependencies ? { dependencies: item.dependencies } : {}),
+                body: item.text,
+            };
+            const raw = serializeMarkdownRecord(envelope);
+            const rec = parseMarkdownRecord(raw, relPath);
+            createdRecords.push(rec);
+            ops.push({
+                path: `${scope}/${relPath}`,
+                before: null,
+                after: raw,
+                role: "record",
+            });
+            recordIds.push(id);
+            decisions.push({
+                key: `i${idx}`,
+                id,
+                subject: resolved.subject,
+                subjectId: resolved.subjectId,
+            });
+        }
+        if (createdRecords.length === 0) {
+            const receipt = {
+                requestId: input.requestId,
+                state: "published",
+                id: recordIds[0] ?? "",
+                path: "",
+                revision: 0,
+                hash: "",
+                at: now,
+                message: "All remembered claims already exist in active memory.",
+                operation: "remember",
+                items: [],
+                indexed: false,
+                ontologyFingerprint: scan.ontologyFingerprint,
+            };
+            return {
+                ...receipt,
+                recordIds,
+                rememberItems: decisions,
+                receipt,
+            };
+        }
+        const preview = await this.scanPartition(access, {
+            overlayRecords: createdRecords,
+            overlayArtifacts,
+            skipObserve: true,
+        });
+        for (const rec of createdRecords) {
+            const checked = preview.records.find((r) => r.path === rec.path);
+            if (!checked || !checked.valid) {
+                const errs = preview.issues
+                    .filter((i) => i.path === rec.path)
+                    .map((i) => `${i.code}: ${i.message}`)
+                    .join("; ");
+                throw new Error(`Claim validation failed: ${errs || rec.path}`);
+            }
+        }
+        const receipt = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "remember",
+            primaryRecord: createdRecords[0],
+            allRecords: createdRecords,
+            ops,
+            ontologyFingerprint: scan.ontologyFingerprint,
+            recordIds,
+            rememberItems: decisions,
+        });
+        return {
+            ...receipt,
+            recordIds,
+            rememberItems: decisions,
+            receipt,
+        };
+    }
+    /** Perform a targeted body edit on an existing active Page via optimistic lock and 5-stage publish. */
+    async editBody(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("editBody requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "editBody", input }));
+        const replay = this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return replay;
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before editing.");
+        }
+        const existing = scan.records.find((r) => r.id === input.id);
+        if (!existing || existing.kind !== "page" || existing.lifecycle !== "active") {
+            throw new Error(`Active page "${input.id}" unavailable for body edit.`);
+        }
+        const nextBody = applyBodyEdit(existing.body, input);
+        const now = new Date().toISOString();
+        if (existing.revision !== input.expectedRevision ||
+            !hashMatches(existing.hash, input.expectedHash)) {
+            const proposedRaw = updateFrontmatterYaml(existing.raw, {
+                revision: input.expectedRevision + 1,
+                updated_at: now,
+                body_change: { reason: input.reason, request_id: input.requestId, at: now },
+            }, [], nextBody);
+            return this.recordConflictMutation({
+                scope,
+                requestId: input.requestId,
+                intent,
+                operation: "editBody",
+                targetId: existing.id,
+                relPath: existing.path,
+                expectedRevision: input.expectedRevision,
+                expectedHash: input.expectedHash,
+                proposedRaw,
+                displacedRaw: existing.raw,
+                reason: "Stale expectedRevision/expectedHash in editBody.",
+            });
+        }
+        const eligibleRecords = computeEligibleVaultRecords(scan.records, readWithdrawnIds(this.db, this.bindingKey(access.scope)), false);
+        const budget = checkPageBodyBudget(eligibleRecords, existing.id, nextBody, this.hubPercentile);
+        if (!budget.ok) {
+            return {
+                requestId: input.requestId,
+                state: "rejected",
+                id: existing.id,
+                path: existing.path,
+                revision: existing.revision,
+                hash: existing.hash,
+                at: now,
+                message: `Edited body (${budget.actual} chars) exceeds budget (${budget.limit} chars).`,
+                operation: "editBody",
+                indexed: false,
+                ontologyFingerprint: scan.ontologyFingerprint,
+                budget: {
+                    limit: budget.limit,
+                    actual: budget.actual,
+                    largestSections: budget.largestSections,
+                },
+            };
+        }
+        const raw = updateFrontmatterYaml(existing.raw, {
+            revision: existing.revision + 1,
+            updated_at: now,
+            body_change: { reason: input.reason, request_id: input.requestId, at: now },
+        }, [], nextBody);
+        const updated = parseMarkdownRecord(raw, existing.path);
+        return this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "editBody",
+            primaryRecord: updated,
+            allRecords: [updated],
+            ops: [
+                {
+                    path: `${scope}/${existing.path}`,
+                    before: existing.raw,
+                    after: raw,
+                    role: "record",
+                },
+            ],
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+    }
+    /** Atomically publish a replacement Claim or Relationship and mark the superseded original inactive. */
+    async correct(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("correct requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "correct", input }));
+        const replay = this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return replay;
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before correcting.");
+        }
+        const target = scan.records.find((r) => r.id === input.id);
+        if (!target || target.kind === "page" || target.lifecycle !== "active" || !target.valid) {
+            throw new Error(`Correction target "${input.id}" is unavailable, inactive, or a page.`);
+        }
+        if (target.kind !== input.replacement.kind) {
+            throw new Error("Replacement record kind must match the corrected target kind.");
+        }
+        const impact = computeLifecycleImpact(scan.records, target.id);
+        const blockedRefs = new Set([target.id, ...impact.items.map((i) => i.id)]);
+        const repRefs = [
+            ...(input.replacement.dependencies ?? []),
+            ...(input.replacement.entities ?? []),
+            ...[input.replacement.from, input.replacement.to, input.replacement.owner].filter((v) => Boolean(v)),
+        ];
+        if (repRefs.some((ref) => blockedRefs.has(ref))) {
+            throw new Error("Replacement cannot depend on the superseded record or its dependents.");
+        }
+        const replacementId = randomUUID();
+        const now = new Date().toISOString();
+        const evidence = input.replacement.evidence ?? target.metadata.evidence ?? [];
+        const attribution = input.replacement.attribution?.trim() ||
+            target.metadata.attribution ||
+            `Corrected by ${access.agentId}`;
+        const repDir = input.replacement.kind === "claim"
+            ? "claims/"
+            : (scan.ontology.definitions.find((d) => d.kind === "relationship" && d.name === input.replacement.label)?.directory ?? "relationships/");
+        const replacementPath = buildSlugPath(repDir, input.replacement.title, replacementId, (candidate) => fs.existsSync(path.join(this.scopeDir(access.scope), candidate)));
+        const replacementEnvelope = {
+            format: RECORD_FORMAT,
+            id: replacementId,
+            revision: 1,
+            kind: input.replacement.kind,
+            title: input.replacement.title,
+            scope: access.scope,
+            recorded_at: now,
+            updated_at: now,
+            lifecycle: "active",
+            supersedes: target.id,
+            lifecycle_change: {
+                reason: input.reason,
+                at: now,
+                actor: access.agentId,
+                request_id: input.requestId,
+            },
+            attribution,
+            evidence,
+            ...(input.replacement.kind === "claim"
+                ? {
+                    claim_kind: input.replacement.claim_kind ?? target.metadata.claim_kind ?? "fact",
+                    assertion_origin: input.replacement.assertion_origin ?? target.metadata.assertion_origin ?? "source",
+                    ...(input.replacement.entities ? { entities: input.replacement.entities } : {}),
+                    ...(input.replacement.occurred_at ? { occurred_at: input.replacement.occurred_at } : {}),
+                    ...(input.replacement.due_at ? { due_at: input.replacement.due_at } : {}),
+                    ...(input.replacement.owner ? { owner: input.replacement.owner } : {}),
+                }
+                : {
+                    from: input.replacement.from ?? target.metadata.from,
+                    to: input.replacement.to ?? target.metadata.to,
+                    label: input.replacement.label ?? target.metadata.label,
+                    ...(input.replacement.fields ? { fields: input.replacement.fields } : {}),
+                }),
+            ...(input.replacement.dependencies ? { dependencies: input.replacement.dependencies } : {}),
+            ...(input.replacement.valid_from ? { valid_from: input.replacement.valid_from } : {}),
+            ...(input.replacement.valid_until ? { valid_until: input.replacement.valid_until } : {}),
+            ...(input.replacement.expires_at ? { expires_at: input.replacement.expires_at } : {}),
+            body: input.replacement.body,
+        };
+        const replacementRaw = serializeMarkdownRecord(replacementEnvelope);
+        if (target.revision !== input.expectedRevision ||
+            !hashMatches(target.hash, input.expectedHash)) {
+            return this.recordConflictMutation({
+                scope,
+                requestId: input.requestId,
+                intent,
+                operation: "correct",
+                targetId: target.id,
+                relPath: target.path,
+                expectedRevision: input.expectedRevision,
+                expectedHash: input.expectedHash,
+                proposedRaw: replacementRaw,
+                displacedRaw: target.raw,
+                reason: "Stale expectedRevision/expectedHash on correction target.",
+            });
+        }
+        const supersededTarget = buildLifecycleRevision(target, "superseded", { reason: input.reason, requestId: input.requestId }, access.agentId, replacementId);
+        const replacementRecord = parseMarkdownRecord(replacementRaw, replacementPath);
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [supersededTarget, replacementRecord],
+            skipObserve: true,
+        });
+        const checkedReplacement = preview.records.find((r) => r.id === replacementId);
+        if (!checkedReplacement || !checkedReplacement.valid) {
+            const errs = preview.issues
+                .filter((i) => i.path === replacementPath)
+                .map((i) => `${i.code}: ${i.message}`)
+                .join("; ");
+            throw new Error(`Correction replacement validation failed: ${errs || replacementPath}`);
+        }
+        return this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "correct",
+            primaryRecord: replacementRecord,
+            allRecords: [replacementRecord, supersededTarget],
+            ops: [
+                {
+                    path: `${scope}/${replacementPath}`,
+                    before: null,
+                    after: replacementRaw,
+                    role: "record",
+                },
+                {
+                    path: `${scope}/${target.path}`,
+                    before: target.raw,
+                    after: supersededTarget.raw,
+                    role: "record",
+                },
+            ],
+            targetId: target.id,
+            replacementId,
+            reason: input.reason,
+            impact,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+    }
+    /** Irreversibly withdraw a record, writing a durable tombstone to block disk resurrection. */
+    async withdraw(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("withdraw requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "withdraw", input }));
+        const replay = this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return replay;
+        }
+        const scan = await this.scanPartition(access);
+        const target = scan.records.find((r) => r.id === input.id);
+        if (!target || target.lifecycle === "withdrawn") {
+            throw new Error(`Withdraw target "${input.id}" is unavailable or already withdrawn.`);
+        }
+        const withdrawnRecord = buildLifecycleRevision(target, "withdrawn", { reason: input.reason, requestId: input.requestId }, access.agentId);
+        if ((input.expectedRevision !== undefined && target.revision !== input.expectedRevision) ||
+            (input.expectedHash !== undefined && !hashMatches(target.hash, input.expectedHash))) {
+            return this.recordConflictMutation({
+                scope,
+                requestId: input.requestId,
+                intent,
+                operation: "withdraw",
+                targetId: target.id,
+                relPath: target.path,
+                expectedRevision: input.expectedRevision ?? target.revision,
+                expectedHash: input.expectedHash ?? target.hash,
+                proposedRaw: withdrawnRecord.raw,
+                displacedRaw: target.raw,
+                reason: "Stale expectedRevision/expectedHash on withdraw target.",
+            });
+        }
+        const impact = computeLifecycleImpact(scan.records, target.id);
+        return this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "withdraw",
+            primaryRecord: withdrawnRecord,
+            allRecords: [withdrawnRecord],
+            ops: [
+                {
+                    path: `${scope}/${target.path}`,
+                    before: target.raw,
+                    after: withdrawnRecord.raw,
+                    role: "record",
+                },
+            ],
+            targetId: target.id,
+            reason: input.reason,
+            impact,
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+    }
+    /** Inspect journal history, mutation receipts, and Git status (available even during conflicts). */
+    history(access, input = {}) {
+        access.assertCurrent();
+        const pendingRow = this.db
+            .prepare("SELECT plan FROM mutations WHERE state != 'published' LIMIT 1")
+            .get();
+        const pendingPlan = pendingRow ? JSON.parse(pendingRow.plan) : undefined;
+        const manifestOp = pendingPlan?.ops.at(-1);
+        const filesApi = new PublicationFiles(this.vaultRoot);
+        const fallback = manifestOp?.path === "vault.json" &&
+            manifestOp.backupPath &&
+            filesApi.read(manifestOp.backupPath, true, "auxiliary") === manifestOp.before
+            ? manifestOp.before
+            : undefined;
+        this.verifyIdentityFence(pendingPlan?.afterManifest, fallback);
+        const scope = partitionKey(access.scope);
+        const offset = input.offset ?? 0;
+        const limit = input.limit ?? 50;
+        const historyRows = (input.id
+            ? this.db
+                .prepare("SELECT sequence, id, provenance, at, path, revision, hash FROM history WHERE scope = ? AND id = ? ORDER BY sequence DESC LIMIT ? OFFSET ?")
+                .all(scope, input.id, limit + 1, offset)
+            : this.db
+                .prepare("SELECT sequence, id, provenance, at, path, revision, hash FROM history WHERE scope = ? ORDER BY sequence DESC LIMIT ? OFFSET ?")
+                .all(scope, limit + 1, offset));
+        const mutationRows = (input.id
+            ? this.db
+                .prepare(`SELECT receipt FROM mutations
+               WHERE scope = ? AND (json_extract(receipt, '$.id') = ? OR json_extract(receipt, '$.targetId') = ?)
+               ORDER BY rowid DESC LIMIT ? OFFSET ?`)
+                .all(scope, input.id, input.id, limit + 1, offset)
+            : this.db
+                .prepare("SELECT receipt FROM mutations WHERE scope = ? ORDER BY rowid DESC LIMIT ? OFFSET ?")
+                .all(scope, limit + 1, offset));
+        const entries = historyRows.slice(0, limit);
+        const mutations = mutationRows.slice(0, limit).map((r) => JSON.parse(r.receipt));
+        return {
+            git: this.computeGitStatus(scope),
+            entries,
+            mutations,
+            nextOffset: historyRows.length > limit || mutationRows.length > limit ? offset + limit : null,
+        };
+    }
+    /** Inspect one mutation receipt and its recovery material (`before`, `proposed`, `displaced`). */
+    mutation(access, requestId) {
+        this.history(access, { limit: 1 });
+        const scope = partitionKey(access.scope);
+        const row = this.findMutationRow(scope, requestId);
+        if (!row) {
+            return { receipt: null, files: [] };
+        }
+        const plan = JSON.parse(row.plan);
+        const receipt = JSON.parse(row.receipt);
+        const filesApi = new PublicationFiles(this.vaultRoot);
+        if (plan.conflict) {
+            return {
+                receipt,
+                files: plan.conflict.files.map((f) => ({
+                    path: f.path.startsWith(`${scope}/`) ? f.path.slice(scope.length + 1) : f.path,
+                    before: f.before,
+                    proposed: f.proposed,
+                    displaced: f.displaced,
+                })),
+            };
+        }
+        const changed = plan.ops.filter((op) => op.path !== "vault.json");
+        return {
+            receipt,
+            files: changed.map((op) => {
+                const rel = op.path.startsWith(`${scope}/`) ? op.path.slice(scope.length + 1) : op.path;
+                let displaced = null;
+                try {
+                    displaced =
+                        (op.backupPath ? filesApi.read(op.backupPath, true) : null) ??
+                            filesApi.read(op.path);
+                }
+                catch {
+                    displaced = null;
+                }
+                return {
+                    path: rel,
+                    before: op.before,
+                    proposed: op.after,
+                    displaced,
+                };
+            }),
+        };
+    }
+    /** Read one eligible record by ID (honoring withdrawal tombstones and merge redirects). */
+    async record(access, input) {
+        const scan = await this.scanPartition(access);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, input.historical ?? false);
+        const redirects = input.historical ? new Map() : mergeRedirects(scan.records);
+        const targetId = withdrawn.has(input.id) ? input.id : (redirects.get(input.id) ?? input.id);
+        const found = eligible.find((r) => r.id === targetId) ?? null;
+        return {
+            record: found,
+            issues: found ? scan.issues.filter((i) => i.path === found.path) : [],
+        };
+    }
+    /** Query eligible records in the caller's authorized Vault partition. */
+    async records(access, input = {}) {
+        const scan = await this.scanPartition(access);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const historical = input.lifecycle === "all" || input.historical === true;
+        const pool = computeEligibleVaultRecords(scan.records, withdrawn, historical);
+        const facets = {
+            kinds: {},
+            origins: {},
+        };
+        for (const r of pool) {
+            if (r.kind === "claim" && r.lifecycle === "active") {
+                facets.kinds[r.type] = (facets.kinds[r.type] ?? 0) + 1;
+                const origin = r.metadata.assertion_origin ?? "unknown";
+                facets.origins[origin] = (facets.origins[origin] ?? 0) + 1;
+            }
+        }
+        const q = input.query ? normalizeQueryText(input.query) : "";
+        const expandedTypes = input.type ? expandTypes(scan.ontology, input.type) : null;
+        const filtered = pool
+            .filter((r) => {
+            if (input.kind && r.kind !== input.kind) {
+                return false;
+            }
+            if (input.lifecycle !== "all" && r.lifecycle !== "active") {
+                return false;
+            }
+            if (input.assertionOrigin &&
+                (r.metadata.assertion_origin ?? "unknown") !== input.assertionOrigin) {
+                return false;
+            }
+            if (expandedTypes) {
+                const matchesType = r.kind === "page" ? expandedTypes.has(r.type) : r.type === input.type;
+                if (!matchesType) {
+                    return false;
+                }
+            }
+            if (input.tag && !(r.metadata.tags ?? []).includes(input.tag)) {
+                return false;
+            }
+            if (q) {
+                const candidates = [
+                    r.id,
+                    r.title,
+                    ...(r.kind === "claim" ? [r.body] : []),
+                    ...(r.metadata.aliases ?? []),
+                ];
+                if (!candidates.some((c) => normalizeQueryText(c).includes(q))) {
+                    return false;
+                }
+            }
+            return true;
+        })
+            .sort((a, b) => b.metadata.updated_at.localeCompare(a.metadata.updated_at) || a.id.localeCompare(b.id));
+        const offset = input.offset ?? 0;
+        const limit = input.limit ?? 50;
+        const page = filtered.slice(offset, offset + limit);
+        return {
+            records: page,
+            total: filtered.length,
+            offset,
+            nextOffset: offset + page.length < filtered.length ? offset + page.length : null,
+            facets,
+            issues: scan.issues,
+        };
+    }
+    /** Traverse relationships, claims, dependents, and body links connected to `input.id`. */
+    async connections(access, input) {
+        const scan = await this.scanPartition(access);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, input.historical ?? false);
+        const redirects = input.historical ? new Map() : mergeRedirects(scan.records);
+        const targetId = withdrawn.has(input.id) ? input.id : (redirects.get(input.id) ?? input.id);
+        const rows = [];
+        const targetRecord = eligible.find((r) => r.id === targetId);
+        if (targetRecord) {
+            for (const r of eligible) {
+                const m = r.metadata;
+                if (r.kind === "relationship") {
+                    if (m.from === targetId) {
+                        rows.push({ direction: "outgoing", id: r.id, kind: r.kind, type: r.type, title: r.title, label: m.label });
+                    }
+                    if (m.to === targetId) {
+                        rows.push({ direction: "incoming", id: r.id, kind: r.kind, type: r.type, title: r.title, label: m.label });
+                    }
+                }
+                if (m.dependencies?.includes(targetId)) {
+                    rows.push({ direction: "dependents", id: r.id, kind: r.kind, type: r.type, title: r.title });
+                }
+                if (r.kind === "claim" &&
+                    (m.entities?.includes(targetId) || m.owner === targetId || m.source_page === targetId)) {
+                    rows.push({ direction: "claims", id: r.id, kind: r.kind, type: r.type, title: r.title });
+                }
+            }
+            const byId = new Set(eligible.map((r) => r.id));
+            for (const href of extractBodyLinkTargets(targetRecord.body)) {
+                if (href.startsWith("#wiki=")) {
+                    const linked = decodeURIComponent(href.slice("#wiki=".length));
+                    const resolved = redirects.get(linked) ?? linked;
+                    const match = byId.has(resolved)
+                        ? eligible.find((r) => r.id === resolved)
+                        : eligible.find((r) => normalizeQueryText(r.title) === normalizeQueryText(linked));
+                    if (match && match.id !== targetId) {
+                        rows.push({ direction: "links", id: match.id, kind: match.kind, type: match.type, title: match.title });
+                    }
+                }
+            }
+        }
+        const filtered = input.direction
+            ? rows.filter((row) => row.direction === input.direction)
+            : rows;
+        const offset = input.offset ?? 0;
+        const limit = input.limit ?? 20;
+        const page = filtered.slice(offset, offset + limit);
+        return {
+            connections: page,
+            total: filtered.length,
+            offset,
+            nextOffset: offset + page.length < filtered.length ? offset + page.length : null,
+        };
+    }
+    /** Upload a retained evidence artifact in sequential 48 KiB base64 chunks into `<partition>/artifacts/`. */
+    async attach(access, input) {
+        this.assertWritable(access);
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const cleanFilename = path.posix.basename(input.filename.replace(/\\/g, "/"));
+        if (!cleanFilename ||
+            cleanFilename !== input.filename ||
+            [".", "..", ".git", ".knowledge-history"].includes(cleanFilename.toLowerCase()) ||
+            !input.attribution.trim()) {
+            throw new Error("Invalid attachment filename or attribution.");
+        }
+        const bytes = Buffer.from(input.data, "base64");
+        if (bytes.length > ATTACHMENT_CHUNK_BYTES || (!bytes.length && !input.final)) {
+            throw new Error("Attachment chunk must be <= 48 KiB (or empty only when final=true).");
+        }
+        this.verifyIdentityFence();
+        this.assertReadable();
+        const scope = partitionKey(access.scope);
+        const metaJson = JSON.stringify({
+            filename: cleanFilename,
+            mediaType: input.mediaType || "application/octet-stream",
+            attribution: input.attribution,
+        });
+        const chunkHash = digest(bytes);
+        const uploadState = runImmediateTx(this.db, () => {
+            this.assertReadable();
+            let upload = this.db
+                .prepare("SELECT metadata, received, receipt FROM attachment_uploads WHERE scope = ? AND request = ?")
+                .get(scope, input.requestId);
+            if (!upload) {
+                if (input.offset !== 0) {
+                    throw new Error("Attachment upload must start at byte offset 0.");
+                }
+                this.db
+                    .prepare("INSERT INTO attachment_uploads (scope, request, metadata, received, receipt) VALUES (?, ?, ?, 0, NULL)")
+                    .run(scope, input.requestId, metaJson);
+                upload = { metadata: metaJson, received: 0, receipt: null };
+            }
+            else if (upload.metadata !== metaJson) {
+                throw new Error("Attachment requestId already belongs to different metadata.");
+            }
+            const existingChunk = this.db
+                .prepare("SELECT hash, size, final FROM attachment_chunks WHERE scope = ? AND request = ? AND offset = ?")
+                .get(scope, input.requestId, input.offset);
+            if (existingChunk) {
+                if (existingChunk.hash !== chunkHash ||
+                    existingChunk.size !== bytes.length ||
+                    existingChunk.final !== Number(input.final)) {
+                    throw new Error("Attachment chunk replay differs from original chunk.");
+                }
+            }
+            else {
+                if (upload.receipt || input.offset !== upload.received) {
+                    throw new Error(`Attachment offset mismatch: expected ${upload.received}, got ${input.offset}.`);
+                }
+                this.db
+                    .prepare("INSERT INTO attachment_chunks (scope, request, offset, hash, size, final, data) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                    .run(scope, input.requestId, input.offset, chunkHash, bytes.length, Number(input.final), bytes);
+                upload.received = input.offset + bytes.length;
+                this.db
+                    .prepare("UPDATE attachment_uploads SET received = ? WHERE scope = ? AND request = ?")
+                    .run(upload.received, scope, input.requestId);
+            }
+            return upload;
+        });
+        access.assertCurrent();
+        if (uploadState.receipt) {
+            return JSON.parse(uploadState.receipt);
+        }
+        if (!input.final) {
+            return {
+                requestId: input.requestId,
+                state: "uploading",
+                receivedBytes: uploadState.received,
+            };
+        }
+        const chunkRows = this.db
+            .prepare("SELECT data FROM attachment_chunks WHERE scope = ? AND request = ? ORDER BY offset ASC")
+            .all(scope, input.requestId);
+        const fullBuffer = Buffer.concat(chunkRows.map((c) => Buffer.from(c.data)));
+        const sha256 = digest(fullBuffer);
+        const relArtifact = `artifacts/${input.requestId}/${cleanFilename}`;
+        const targetRel = `${scope}/${relArtifact}`;
+        const files = new PublicationFiles(this.vaultRoot);
+        const targetAbs = files.guard(targetRel, true);
+        if (!fs.existsSync(targetAbs)) {
+            const stageRel = `${scope}/.knowledge-history/${input.requestId}/attachment.stage`;
+            const stageAbs = files.guard(stageRel, true);
+            const fd = fs.openSync(stageAbs, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | O_NOFOLLOW_SAFE, 0o600);
+            try {
+                fs.writeFileSync(fd, fullBuffer);
+                fs.fsyncSync(fd);
+            }
+            finally {
+                fs.closeSync(fd);
+            }
+            fs.linkSync(stageAbs, targetAbs);
+            fs.unlinkSync(stageAbs);
+        }
+        const completed = {
+            requestId: input.requestId,
+            state: "completed",
+            receivedBytes: fullBuffer.length,
+            evidence: {
+                sourceKind: "vault",
+                path: relArtifact,
+                sha256,
+                filename: cleanFilename,
+                mediaType: input.mediaType || "application/octet-stream",
+                size: fullBuffer.length,
+                attribution: input.attribution,
+            },
+        };
+        this.db
+            .prepare("UPDATE attachment_uploads SET receipt = ? WHERE scope = ? AND request = ?")
+            .run(JSON.stringify(completed), scope, input.requestId);
+        this.verifyIdentityFence();
+        access.assertCurrent();
+        return completed;
+    }
+    /** Stream a host workspace file safely (no symlinks/hardlinks/escapes) into `attach()`. */
+    async attachFile(access, input) {
+        this.assertWritable(access);
+        if (input.sandboxed) {
+            throw new AccessDeniedError("Sandboxed callers must use chunked attach() instead of host file paths.");
+        }
+        const workspaceReal = fs.realpathSync(input.workspaceDir);
+        const resolvedTarget = path.resolve(workspaceReal, input.filePath);
+        const rel = path.relative(workspaceReal, resolvedTarget);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+            throw new Error(`Source file escapes authorized workspace: ${input.filePath}`);
+        }
+        const realTarget = fs.realpathSync(resolvedTarget);
+        const relReal = path.relative(workspaceReal, realTarget);
+        if (!relReal || relReal.startsWith("..") || path.isAbsolute(relReal)) {
+            throw new Error(`Symlink escape detected for source file: ${input.filePath}`);
+        }
+        const st = fs.lstatSync(resolvedTarget);
+        if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) {
+            throw new Error(`Refusing symlink or hardlinked source file: ${input.filePath}`);
+        }
+        const fd = fs.openSync(resolvedTarget, fs.constants.O_RDONLY | O_NOFOLLOW_SAFE);
+        try {
+            const hasher = createHash("sha256");
+            const filename = input.filename ?? path.basename(resolvedTarget);
+            let offset = 0;
+            while (offset < st.size) {
+                access.assertCurrent();
+                const chunkLen = Math.min(ATTACHMENT_CHUNK_BYTES, st.size - offset);
+                const buf = Buffer.alloc(chunkLen);
+                const n = fs.readSync(fd, buf, 0, chunkLen, offset);
+                if (n !== chunkLen) {
+                    throw new Error("Source file modified concurrently during attachFile.");
+                }
+                hasher.update(buf);
+                await this.attach(access, {
+                    requestId: input.requestId,
+                    filename,
+                    mediaType: input.mediaType,
+                    attribution: input.attribution,
+                    offset,
+                    data: buf.toString("base64"),
+                    final: false,
+                    expectedVaultId: input.expectedVaultId,
+                });
+                offset += chunkLen;
+            }
+            const after = fs.fstatSync(fd);
+            if (after.size !== st.size ||
+                after.mtimeMs !== st.mtimeMs ||
+                after.ctimeMs !== st.ctimeMs) {
+                throw new Error("Source file modified concurrently during attachFile.");
+            }
+            const computedHash = hasher.digest("hex");
+            if (input.sha256 && computedHash !== input.sha256) {
+                throw new Error("Source file SHA-256 mismatch during attachFile.");
+            }
+            return await this.attach(access, {
+                requestId: input.requestId,
+                filename,
+                mediaType: input.mediaType,
+                attribution: input.attribution,
+                offset,
+                data: "",
+                final: true,
+                expectedVaultId: input.expectedVaultId,
+            });
+        }
+        finally {
+            fs.closeSync(fd);
+        }
+    }
+    /** Read and SHA-256-verify a cited evidence passage attached to an eligible record. */
+    async evidenceRead(access, input) {
+        const scan = await this.scanPartition(access);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        const rec = eligible.find((r) => r.id === input.id);
+        if (!rec) {
+            throw new Error(`Record "${input.id}" unavailable or withdrawn in this scope.`);
+        }
+        const evidence = (rec.metadata.evidence ?? []).find((e) => e.path === input.path && e.sha256 === input.sha256);
+        if (!evidence) {
+            throw new Error(`Evidence "${input.path}" (${input.sha256}) not attached to record "${input.id}".`);
+        }
+        const sourceKind = evidence.sourceKind ?? evidence.source_kind ?? "vault";
+        if (sourceKind === "library") {
+            const startLine = input.startLine ?? evidence.startLine ?? evidence.start_line ?? 1;
+            const endLine = input.endLine ?? evidence.endLine ?? evidence.end_line ?? startLine;
+            return {
+                record: { id: rec.id, revision: rec.revision, hash: rec.hash },
+                source: {
+                    filename: evidence.filename ?? path.basename(evidence.path),
+                    sha256: evidence.sha256,
+                    sourceKind: "library",
+                },
+                range: { startLine, endLine },
+                text: evidence.quote ?? "",
+                offset: input.offset ?? 0,
+                verification: { hashMatches: true, rangeValid: true },
+            };
+        }
+        if (!evidence.path.startsWith("artifacts/") || evidence.path.includes("..")) {
+            throw new Error(`Unsafe Vault evidence path: "${evidence.path}"`);
+        }
+        const scope = partitionKey(access.scope);
+        const files = new PublicationFiles(this.vaultRoot);
+        const raw = files.read(`${scope}/${evidence.path}`, false, "artifact");
+        if (raw === null || digest(raw) !== evidence.sha256) {
+            throw new Error("Vault evidence file is missing or its SHA-256 digest changed.");
+        }
+        const lines = raw.replace(/\r\n/g, "\n").split("\n");
+        const startLine = input.startLine ?? evidence.start_line ?? 1;
+        const endLine = input.endLine ?? evidence.end_line ?? lines.length;
+        if (startLine < 1 || endLine < startLine || endLine > lines.length) {
+            throw new Error(`Requested line range ${startLine}..${endLine} exceeds source (${lines.length} lines).`);
+        }
+        const selected = lines.slice(startLine - 1, endLine).join("\n");
+        const offset = input.offset ?? 0;
+        const maxChars = input.maxChars ?? 3000;
+        const text = truncateUtf16Safe(selected.slice(offset), maxChars);
+        return {
+            record: { id: rec.id, revision: rec.revision, hash: rec.hash },
+            source: {
+                filename: evidence.filename ?? path.basename(evidence.path),
+                sha256: evidence.sha256,
+                sourceKind: "vault",
+            },
+            range: { startLine, endLine },
+            text,
+            offset,
+            verification: { hashMatches: true, rangeValid: true },
+        };
+    }
+    /** Return partition health, record counts, pending/conflict mutations, and Git outbox status. */
+    async status(access) {
+        access.assertCurrent();
+        const pendingRow = this.db
+            .prepare("SELECT plan FROM mutations WHERE state != 'published' LIMIT 1")
+            .get();
+        const pendingPlan = pendingRow ? JSON.parse(pendingRow.plan) : undefined;
+        const manifestOp = pendingPlan?.ops.at(-1);
+        const filesApi = new PublicationFiles(this.vaultRoot);
+        const fallback = manifestOp?.path === "vault.json" &&
+            manifestOp.backupPath &&
+            filesApi.read(manifestOp.backupPath, true, "auxiliary") === manifestOp.before
+            ? manifestOp.before
+            : undefined;
+        this.verifyIdentityFence(pendingPlan?.afterManifest, fallback);
+        const scope = partitionKey(access.scope);
+        const pendingMutations = Number(this.db
+            .prepare("SELECT count(*) AS n FROM mutations WHERE scope = ? AND state != 'published'")
+            .get(scope).n);
+        const conflictMutations = Number(this.db
+            .prepare("SELECT count(*) AS n FROM mutations WHERE scope = ? AND state = 'conflict'")
+            .get(scope).n);
+        const scan = await this.scanner.scan(this.scopeDir(access.scope), {
+            expectedScope: access.scope,
+        });
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        return {
+            vaultId: this.vaultId,
+            scope,
+            writesEnabled: this.writesEnabled,
+            pendingMutations,
+            conflictMutations,
+            ontologyFingerprint: scan.ontologyFingerprint,
+            git: this.computeGitStatus(scope),
+            recordCounts: {
+                total: scan.records.length,
+                active: eligible.length,
+            },
+            issues: scan.issues,
+        };
+    }
+    /** Safely read raw UTF-8 contents of a file inside the caller's authorized Vault partition. */
+    async readRawFile(access, relPath) {
+        access.assertCurrent();
+        this.verifyIdentityFence();
+        const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+        const scope = partitionKey(access.scope);
+        const files = new PublicationFiles(this.vaultRoot);
+        const raw = files.read(`${scope}/${normalized}`, false, "record");
+        if (raw === null) {
+            throw new Error(`Vault file not found: "${normalized}"`);
+        }
+        return raw;
+    }
+    computeGitStatus(scope) {
+        if (!this.writesEnabled) {
+            return { state: "read-only", pending: 0, message: "Read-only vault; no Git commits." };
+        }
+        const waiting = this.db
+            .prepare("SELECT state, message FROM git_jobs WHERE scope = ? AND state != 'committed' ORDER BY sequence LIMIT 1")
+            .get(scope);
+        const last = this.db
+            .prepare("SELECT state, message FROM git_jobs WHERE scope = ? ORDER BY sequence DESC LIMIT 1")
+            .get(scope);
+        const pending = Number(this.db
+            .prepare("SELECT count(*) AS n FROM git_jobs WHERE scope = ? AND state != 'committed'")
+            .get(scope).n);
+        return {
+            state: waiting
+                ? waiting.state
+                : last
+                    ? "committed"
+                    : "idle",
+            pending,
+            message: waiting?.message ??
+                last?.message ??
+                "Git checkpoints will be recorded automatically on writes.",
+        };
+    }
+}
+//# sourceMappingURL=storage.js.map

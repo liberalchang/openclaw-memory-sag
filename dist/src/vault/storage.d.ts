@@ -1,0 +1,380 @@
+import type { DatabaseSync } from "node:sqlite";
+import { type VaultAccess } from "../access.js";
+import { type GitStatusSnapshot } from "./git-history.js";
+import { computeLifecycleImpact } from "./lifecycle.js";
+import { type AssertionOrigin, type ClaimKind, type LoadedRecord, type RecordKind, type VaultEvidence } from "./model.js";
+import { type ScanIssue } from "./scanner.js";
+/** Flexible caller access token compatible with `VaultAccess` (defaulting `readOnly` to `false`). */
+export type VaultStorageAccess = Omit<VaultAccess, "readOnly"> & {
+    readOnly?: boolean;
+};
+export type VaultStorageOptions = {
+    vaultRoot: string;
+    db: DatabaseSync;
+    vaultId?: string;
+    writesEnabled?: boolean;
+    hubPercentile?: number;
+    gitExecutable?: string;
+    hook?: (stage: string) => void;
+};
+export type PageBudgetRejection = {
+    limit: number;
+    actual: number;
+    largestSections: Array<{
+        heading: string;
+        chars: number;
+    }>;
+};
+export type VaultReceipt = {
+    requestId: string;
+    state: "accepted" | "published" | "conflict" | "rejected";
+    id: string;
+    path: string;
+    revision: number;
+    hash: string;
+    at: string;
+    message: string;
+    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw";
+    items?: Array<{
+        key: string;
+        id: string;
+        path: string;
+        revision: number;
+        hash: string;
+    }>;
+    targetId?: string;
+    replacementId?: string;
+    reason?: string;
+    impact?: ReturnType<typeof computeLifecycleImpact>;
+    ontologyFingerprint?: string;
+    indexed: false;
+    git?: {
+        state: "pending" | "unavailable" | "committed";
+        commit?: string;
+        message: string;
+    };
+    gitToken?: string;
+    budget?: PageBudgetRejection;
+};
+export type SavePageInput = {
+    requestId: string;
+    expectedVaultId?: string;
+    expectedOntologyFingerprint?: string;
+    id?: string;
+    expectedRevision?: number;
+    expectedHash?: string;
+    type?: string;
+    title: string;
+    body: string;
+    aliases?: string[];
+    tags?: string[];
+    fields?: Record<string, unknown>;
+    dependencies?: string[];
+    evidence?: VaultEvidence[];
+    attachments?: VaultEvidence[];
+    attribution?: string;
+    source?: {
+        text: string;
+        attribution: string;
+    };
+    record_class?: "production" | "fixture";
+};
+export type RememberItemInput = {
+    kind: ClaimKind;
+    text: string;
+    entities?: string[];
+    subject?: string;
+    about?: string;
+    infer_subject?: boolean;
+    origin?: AssertionOrigin;
+    occurred_at?: string;
+    due_at?: string;
+    valid_from?: string;
+    valid_until?: string;
+    expires_at?: string;
+    owner?: string;
+    attribution?: string;
+    evidence?: VaultEvidence[];
+    dependencies?: string[];
+};
+export type RememberInput = {
+    requestId: string;
+    expectedVaultId?: string;
+    expectedOntologyFingerprint?: string;
+    excerpt?: string;
+    attribution?: string;
+    items: RememberItemInput[];
+};
+export type RememberItemDecision = {
+    key: string;
+    id: string;
+    subject: "attached" | "inferred" | "explicit" | "none" | "ambiguous" | "missing";
+    subjectId?: string;
+    duplicateOf?: string;
+};
+export type RememberOutput = VaultReceipt & {
+    recordIds: string[];
+    rememberItems: RememberItemDecision[];
+    receipt: VaultReceipt;
+};
+export type EditBodyInput = {
+    requestId: string;
+    id: string;
+    expectedRevision: number;
+    expectedHash: string;
+    expectedVaultId?: string;
+    expectedOntologyFingerprint?: string;
+    reason: string;
+    body?: string;
+    oldText?: string;
+    newText?: string;
+    replacements?: Array<{
+        oldText: string;
+        newText: string;
+    }>;
+    append?: string;
+    prepend?: string;
+};
+export type CorrectInput = {
+    requestId: string;
+    id: string;
+    expectedRevision: number;
+    expectedHash: string;
+    expectedVaultId?: string;
+    expectedOntologyFingerprint?: string;
+    reason: string;
+    replacement: {
+        kind: "claim" | "relationship";
+        title: string;
+        body: string;
+        claim_kind?: ClaimKind;
+        assertion_origin?: AssertionOrigin;
+        attribution?: string;
+        evidence?: VaultEvidence[];
+        entities?: string[];
+        dependencies?: string[];
+        from?: string;
+        to?: string;
+        label?: string;
+        fields?: Record<string, unknown>;
+        occurred_at?: string;
+        due_at?: string;
+        valid_from?: string;
+        valid_until?: string;
+        expires_at?: string;
+        owner?: string;
+    };
+};
+export type WithdrawInput = {
+    requestId: string;
+    id: string;
+    expectedRevision?: number;
+    expectedHash?: string;
+    expectedVaultId?: string;
+    reason: string;
+};
+export type AttachInput = {
+    requestId: string;
+    filename: string;
+    mediaType?: string;
+    attribution: string;
+    offset: number;
+    data: string;
+    final: boolean;
+    expectedVaultId?: string;
+};
+export type AttachFileInput = {
+    requestId: string;
+    filePath: string;
+    workspaceDir: string;
+    sha256?: string;
+    filename?: string;
+    mediaType?: string;
+    attribution: string;
+    expectedVaultId?: string;
+    sandboxed?: boolean;
+};
+export type AttachOutput = {
+    requestId: string;
+    state: "uploading" | "completed";
+    receivedBytes: number;
+    evidence?: VaultEvidence;
+};
+export type EvidenceReadInput = {
+    id: string;
+    path: string;
+    sha256: string;
+    startLine?: number;
+    endLine?: number;
+    offset?: number;
+    maxChars?: number;
+};
+export type RecordsQueryInput = {
+    kind?: RecordKind;
+    type?: string;
+    tag?: string;
+    query?: string;
+    assertionOrigin?: string;
+    lifecycle?: "active" | "all";
+    historical?: boolean;
+    offset?: number;
+    limit?: number;
+};
+export type ConnectionsQueryInput = {
+    id: string;
+    direction?: "outgoing" | "incoming" | "dependents" | "claims" | "links" | "backlinks";
+    historical?: boolean;
+    offset?: number;
+    limit?: number;
+};
+/**
+ * Structured Markdown Vault storage engine implementing ontology validation, two-level
+ * incremental scanning, lifecycle guards (`withdraw` tombstone, transitive pruning, `correct`),
+ * Hub/normal body budgets, 5-stage non-overwriting atomic publication, and isolated Git history.
+ */
+export declare class VaultStorage {
+    readonly vaultRoot: string;
+    readonly db: DatabaseSync;
+    readonly vaultId: string;
+    readonly writesEnabled: boolean;
+    readonly hubPercentile: number;
+    private readonly scanner;
+    private readonly git;
+    private readonly hook;
+    constructor(options: VaultStorageOptions);
+    private checkpointKey;
+    private bootstrapIdentity;
+    private verifyIdentityFence;
+    private assertReadable;
+    private assertWritable;
+    private scopeDir;
+    private bindingKey;
+    private findMutationRow;
+    private enqueueGitChanges;
+    private recordHistoryAndObservation;
+    private observeScan;
+    private scanPartition;
+    private recordConflictMutation;
+    private acceptAndSettle;
+    private resumeMutation;
+    private replayIfExisting;
+    /** Create or update a structured Vault Page with optimistic locking, body budget check, and 5-stage publish. */
+    savePage(access: VaultStorageAccess, input: SavePageInput): Promise<VaultReceipt>;
+    /** Atomically capture 1-20 atomic Claims (`remember`), resolving subjects and deduplicating repeats. */
+    remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput>;
+    /** Perform a targeted body edit on an existing active Page via optimistic lock and 5-stage publish. */
+    editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
+    /** Atomically publish a replacement Claim or Relationship and mark the superseded original inactive. */
+    correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;
+    /** Irreversibly withdraw a record, writing a durable tombstone to block disk resurrection. */
+    withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt>;
+    /** Inspect journal history, mutation receipts, and Git status (available even during conflicts). */
+    history(access: VaultStorageAccess, input?: {
+        offset?: number;
+        limit?: number;
+        id?: string;
+    }): {
+        git: GitStatusSnapshot;
+        entries: Array<{
+            sequence: number;
+            id: string;
+            provenance: string;
+            at: string;
+            path: string;
+            revision: number;
+            hash: string;
+        }>;
+        mutations: VaultReceipt[];
+        nextOffset: number | null;
+    };
+    /** Inspect one mutation receipt and its recovery material (`before`, `proposed`, `displaced`). */
+    mutation(access: VaultStorageAccess, requestId: string): {
+        receipt: VaultReceipt | null;
+        files: Array<{
+            path: string;
+            before: string | null;
+            proposed: string;
+            displaced: string | null;
+        }>;
+    };
+    /** Read one eligible record by ID (honoring withdrawal tombstones and merge redirects). */
+    record(access: VaultStorageAccess, input: {
+        id: string;
+        historical?: boolean;
+    }): Promise<{
+        record: LoadedRecord | null;
+        issues: ScanIssue[];
+    }>;
+    /** Query eligible records in the caller's authorized Vault partition. */
+    records(access: VaultStorageAccess, input?: RecordsQueryInput): Promise<{
+        records: LoadedRecord[];
+        total: number;
+        offset: number;
+        nextOffset: number | null;
+        facets: {
+            kinds: Record<string, number>;
+            origins: Record<string, number>;
+        };
+        issues: ScanIssue[];
+    }>;
+    /** Traverse relationships, claims, dependents, and body links connected to `input.id`. */
+    connections(access: VaultStorageAccess, input: ConnectionsQueryInput): Promise<{
+        connections: Array<{
+            direction: string;
+            id: string;
+            kind: RecordKind;
+            type: string;
+            title: string;
+            label?: string;
+        }>;
+        total: number;
+        offset: number;
+        nextOffset: number | null;
+    }>;
+    /** Upload a retained evidence artifact in sequential 48 KiB base64 chunks into `<partition>/artifacts/`. */
+    attach(access: VaultStorageAccess, input: AttachInput): Promise<AttachOutput>;
+    /** Stream a host workspace file safely (no symlinks/hardlinks/escapes) into `attach()`. */
+    attachFile(access: VaultStorageAccess, input: AttachFileInput): Promise<AttachOutput>;
+    /** Read and SHA-256-verify a cited evidence passage attached to an eligible record. */
+    evidenceRead(access: VaultStorageAccess, input: EvidenceReadInput): Promise<{
+        record: {
+            id: string;
+            revision: number;
+            hash: string;
+        };
+        source: {
+            filename: string;
+            sha256: string;
+            sourceKind: "vault" | "library";
+        };
+        range: {
+            startLine: number;
+            endLine: number;
+        };
+        text: string;
+        offset: number;
+        verification: {
+            hashMatches: boolean;
+            rangeValid: boolean;
+        };
+    }>;
+    /** Return partition health, record counts, pending/conflict mutations, and Git outbox status. */
+    status(access: VaultStorageAccess): Promise<{
+        vaultId: string;
+        scope: string;
+        writesEnabled: boolean;
+        pendingMutations: number;
+        conflictMutations: number;
+        ontologyFingerprint: string;
+        git: GitStatusSnapshot;
+        recordCounts: {
+            total: number;
+            active: number;
+        };
+        issues: ScanIssue[];
+    }>;
+    /** Safely read raw UTF-8 contents of a file inside the caller's authorized Vault partition. */
+    readRawFile(access: VaultStorageAccess, relPath: string): Promise<string>;
+    private computeGitStatus;
+}
+//# sourceMappingURL=storage.d.ts.map

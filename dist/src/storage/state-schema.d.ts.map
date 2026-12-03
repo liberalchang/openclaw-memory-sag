@@ -1,0 +1,1 @@
+{"version":3,"file":"state-schema.d.ts","sourceRoot":"","sources":["../../../src/storage/state-schema.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,YAAY,EAAE,MAAM,aAAa,CAAC;AAChD,OAAO,EAAqC,KAAK,gBAAgB,EAAE,MAAM,0BAA0B,CAAC;AAepG;;;GAGG;AACH,eAAO,MAAM,YAAY,EAAE,gBAwH1B,CAAC;AAEF,+FAA+F;AAC/F,wBAAgB,iBAAiB,CAAC,EAAE,EAAE,YAAY,GAAG,IAAI,CAExD"}
