@@ -32,6 +32,7 @@ export type Principal = {
   scope: Partition;
   readOnly: boolean;
   grant?: GrantAccess;
+  fromConversation?: boolean;
   sessionId?: string;
   sessionKey?: string;
   assertCurrent?: () => void;
@@ -184,6 +185,7 @@ function resolveSessionAudience(params: {
       agentId,
       scope: { visibility: "private" },
       readOnly: !writesEnabled,
+      fromConversation: false,
       storeKey,
       canReadLibrary: true,
       assertCurrent: assertCurrent ?? (() => {}),
@@ -212,6 +214,7 @@ function resolveSessionAudience(params: {
         scope: { visibility: "private" },
         readOnly: true,
         grant,
+        fromConversation: true,
         sessionId,
         ...(sessionKey ? { sessionKey } : {}),
         storeKey,
@@ -230,6 +233,7 @@ function resolveSessionAudience(params: {
         scope: { visibility: "private" },
         readOnly: !writesEnabled,
         grant,
+        fromConversation: true,
         sessionId,
         ...(sessionKey ? { sessionKey } : {}),
         storeKey,
@@ -247,6 +251,7 @@ function resolveSessionAudience(params: {
       agentId,
       scope: { visibility: "conversation", sessionId },
       readOnly: !writesEnabled,
+      fromConversation: true,
       sessionId,
       ...(sessionKey ? { sessionKey } : {}),
       storeKey,
@@ -315,6 +320,7 @@ function resolveOperatorAccess(params: {
     agentId,
     scope: { visibility: "private" },
     readOnly: !hasAdmin || !writesEnabled,
+    fromConversation: false,
     ...(sessionKey ? { sessionKey } : {}),
     storeKey,
     canReadLibrary: true,
@@ -411,6 +417,10 @@ export function resolveFeaturePrincipal(
     });
   }
 
+  if (merged.source !== "cli" && merged.source !== "service" && merged.source !== "internal") {
+    throw new AccessDeniedError(`Unsupported feature invocation source "${String(merged.source)}".`);
+  }
+
   // Trusted host callers: "cli" | "service" | "internal"
   if (merged.audience) {
     const audience = parseAudience(merged.audience);
@@ -435,6 +445,7 @@ export function resolveFeaturePrincipal(
     agentId,
     scope: { visibility: "private" },
     readOnly: !writesEnabled,
+    fromConversation: false,
     ...(merged.sessionId ? { sessionId: merged.sessionId } : {}),
     ...(merged.sessionKey ? { sessionKey: merged.sessionKey } : {}),
     storeKey,

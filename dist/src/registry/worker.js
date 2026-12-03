@@ -1,40 +1,42 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { installWorkerSdkImportHook } from "../host-compat/worker.js";
-import { RegistryHost } from "./host.js";
-const data = (workerData ?? {});
-if (data.sdkUrls) {
-    installWorkerSdkImportHook(data.sdkUrls);
-}
 if (!parentPort) {
     throw new Error("Registry worker must be launched as a node:worker_threads Worker.");
 }
 const port = parentPort;
-const host = new RegistryHost(data.stateDir);
-function dispatchRpc(method, params) {
+const data = (workerData ?? {});
+// Install forwarded OpenClaw SDK import hooks BEFORE importing any module that touches openclaw/plugin-sdk/*.
+if (data.sdkUrls) {
+    installWorkerSdkImportHook(data.sdkUrls);
+}
+// Buffer early messages received while dynamically importing RegistryHost.
+const bufferedMessages = [];
+let host = null;
+function dispatchRpc(activeHost, method, params) {
     const args = (params ?? {});
     switch (method) {
         case "inspectStatus":
-            return host.inspectStatus(args);
+            return activeHost.inspectStatus(args);
         case "snapshot":
-            return host.snapshot(args);
+            return activeHost.snapshot(args);
         case "ensureStore":
-            return host.ensureStore(args.agentId, args.storeKey, args.opts);
+            return activeHost.ensureStore(args.agentId, args.storeKey, args.opts);
         case "listStores":
-            return host.listStores(args);
+            return activeHost.listStores(args);
         case "setGrant":
-            return host.setGrant(args);
+            return activeHost.setGrant(args);
         case "removeGrant":
-            return host.removeGrant(args.sessionKey);
+            return activeHost.removeGrant(args.sessionKey);
         case "listGrants":
-            return host.listGrants();
+            return activeHost.listGrants();
         case "grantFor":
-            return host.grantFor(args.sessionKey);
+            return activeHost.grantFor(args.sessionKey);
         case "beginCutover":
-            return host.beginCutover(args);
+            return activeHost.beginCutover(args);
         case "finishCutover":
-            return host.finishCutover(args.cutoverId, args.opts);
+            return activeHost.finishCutover(args.cutoverId, args.opts);
         case "abortCutover":
-            host.abortCutover(args.cutoverId, args.reason);
+            activeHost.abortCutover(args.cutoverId, args.reason);
             return null;
         default:
             throw new Error(`Unknown registry worker RPC method "${method}".`);
@@ -43,15 +45,15 @@ function dispatchRpc(method, params) {
 function sendMessage(msg) {
     port.postMessage(msg);
 }
-port.on("message", (msg) => {
+function handleMessage(activeHost, msg) {
     if (msg.type === "shutdown") {
-        host.close();
+        activeHost.close();
         port.close();
         return;
     }
     if (msg.type === "rpc") {
         try {
-            const result = dispatchRpc(msg.method, msg.params);
+            const result = dispatchRpc(activeHost, msg.method, msg.params);
             sendMessage({ type: "rpc-result", id: msg.id, ok: true, result });
         }
         catch (err) {
@@ -67,6 +69,39 @@ port.on("message", (msg) => {
             });
         }
     }
+}
+port.on("message", (msg) => {
+    if (!host) {
+        bufferedMessages.push(msg);
+        return;
+    }
+    handleMessage(host, msg);
 });
-sendMessage({ type: "ready" });
+async function startWorker() {
+    const { RegistryHost: RegistryHostCtor } = await import("./host.js");
+    host = new RegistryHostCtor(data.stateDir);
+    while (bufferedMessages.length > 0) {
+        const queued = bufferedMessages.shift();
+        handleMessage(host, queued);
+    }
+    sendMessage({ type: "ready" });
+}
+startWorker().catch((err) => {
+    const errorObj = err instanceof Error ? err : new Error(String(err));
+    for (const queued of bufferedMessages) {
+        if (queued.type === "rpc") {
+            sendMessage({
+                type: "rpc-result",
+                id: queued.id,
+                ok: false,
+                error: {
+                    message: errorObj.message,
+                    name: errorObj.name,
+                },
+            });
+        }
+    }
+    bufferedMessages.length = 0;
+    throw errorObj;
+});
 //# sourceMappingURL=worker.js.map

@@ -60,6 +60,8 @@ export declare class Stores {
     private config;
     private agentToStore;
     private runtimes;
+    private pendingRuntimes;
+    private inFlightForPrincipal;
     private grantsCache;
     private grantsSynced;
     private _libraryClient;
@@ -94,6 +96,7 @@ export declare class Stores {
     private syncGrantsCache;
     private ensureGrantsSynced;
     private ensureRuntimeForRecord;
+    private resolvePrincipalAttempt;
     /**
      * Lazily provision/resolve the target Store for `principal` and return a pinned
      * `VaultAccess` whose `assertCurrent()` fails synchronously upon revocation or cutover.

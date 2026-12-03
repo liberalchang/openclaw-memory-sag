@@ -1,57 +1,61 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { installWorkerSdkImportHook } from "../host-compat/worker.js";
 import type { HostMessage, WorkerMessage } from "../stores/protocol.js";
-import { RegistryHost, type BeginCutoverInput, type SetGrantInput } from "./host.js";
+import type { BeginCutoverInput, RegistryHost, SetGrantInput } from "./host.js";
 
 type RegistryWorkerData = {
   stateDir: string;
   sdkUrls?: Record<string, string>;
 };
 
-const data = (workerData ?? {}) as RegistryWorkerData;
-if (data.sdkUrls) {
-  installWorkerSdkImportHook(data.sdkUrls);
-}
-
 if (!parentPort) {
   throw new Error("Registry worker must be launched as a node:worker_threads Worker.");
 }
 
 const port = parentPort;
-const host = new RegistryHost(data.stateDir);
+const data = (workerData ?? {}) as RegistryWorkerData;
 
-function dispatchRpc(method: string, params: unknown): unknown {
+// Install forwarded OpenClaw SDK import hooks BEFORE importing any module that touches openclaw/plugin-sdk/*.
+if (data.sdkUrls) {
+  installWorkerSdkImportHook(data.sdkUrls);
+}
+
+// Buffer early messages received while dynamically importing RegistryHost.
+const bufferedMessages: HostMessage[] = [];
+let host: RegistryHost | null = null;
+
+function dispatchRpc(activeHost: RegistryHost, method: string, params: unknown): unknown {
   const args = (params ?? {}) as Record<string, unknown>;
   switch (method) {
     case "inspectStatus":
-      return host.inspectStatus(args as { defaultAgent?: string });
+      return activeHost.inspectStatus(args as { defaultAgent?: string });
     case "snapshot":
-      return host.snapshot(args as { defaultAgent?: string });
+      return activeHost.snapshot(args as { defaultAgent?: string });
     case "ensureStore":
-      return host.ensureStore(
+      return activeHost.ensureStore(
         args.agentId as string,
         args.storeKey as string,
         args.opts as { label?: string } | undefined,
       );
     case "listStores":
-      return host.listStores(args as { includeRetired?: boolean });
+      return activeHost.listStores(args as { includeRetired?: boolean });
     case "setGrant":
-      return host.setGrant(args as unknown as SetGrantInput);
+      return activeHost.setGrant(args as unknown as SetGrantInput);
     case "removeGrant":
-      return host.removeGrant(args.sessionKey as string);
+      return activeHost.removeGrant(args.sessionKey as string);
     case "listGrants":
-      return host.listGrants();
+      return activeHost.listGrants();
     case "grantFor":
-      return host.grantFor(args.sessionKey as string);
+      return activeHost.grantFor(args.sessionKey as string);
     case "beginCutover":
-      return host.beginCutover(args as unknown as BeginCutoverInput);
+      return activeHost.beginCutover(args as unknown as BeginCutoverInput);
     case "finishCutover":
-      return host.finishCutover(
+      return activeHost.finishCutover(
         args.cutoverId as string,
         args.opts as { retireUnused?: boolean } | undefined,
       );
     case "abortCutover":
-      host.abortCutover(args.cutoverId as string, args.reason as string | undefined);
+      activeHost.abortCutover(args.cutoverId as string, args.reason as string | undefined);
       return null;
     default:
       throw new Error(`Unknown registry worker RPC method "${method}".`);
@@ -62,16 +66,16 @@ function sendMessage(msg: WorkerMessage): void {
   port.postMessage(msg);
 }
 
-port.on("message", (msg: HostMessage) => {
+function handleMessage(activeHost: RegistryHost, msg: HostMessage): void {
   if (msg.type === "shutdown") {
-    host.close();
+    activeHost.close();
     port.close();
     return;
   }
 
   if (msg.type === "rpc") {
     try {
-      const result = dispatchRpc(msg.method, msg.params);
+      const result = dispatchRpc(activeHost, msg.method, msg.params);
       sendMessage({ type: "rpc-result", id: msg.id, ok: true, result });
     } catch (err) {
       const errorObj = err instanceof Error ? err : new Error(String(err));
@@ -86,6 +90,41 @@ port.on("message", (msg: HostMessage) => {
       });
     }
   }
+}
+
+port.on("message", (msg: HostMessage) => {
+  if (!host) {
+    bufferedMessages.push(msg);
+    return;
+  }
+  handleMessage(host, msg);
 });
 
-sendMessage({ type: "ready" });
+async function startWorker(): Promise<void> {
+  const { RegistryHost: RegistryHostCtor } = await import("./host.js");
+  host = new RegistryHostCtor(data.stateDir);
+  while (bufferedMessages.length > 0) {
+    const queued = bufferedMessages.shift()!;
+    handleMessage(host, queued);
+  }
+  sendMessage({ type: "ready" });
+}
+
+startWorker().catch((err) => {
+  const errorObj = err instanceof Error ? err : new Error(String(err));
+  for (const queued of bufferedMessages) {
+    if (queued.type === "rpc") {
+      sendMessage({
+        type: "rpc-result",
+        id: queued.id,
+        ok: false,
+        error: {
+          message: errorObj.message,
+          name: errorObj.name,
+        },
+      });
+    }
+  }
+  bufferedMessages.length = 0;
+  throw errorObj;
+});

@@ -53,6 +53,38 @@ describe("Registry worker, SharedArrayBuffer auth, and lazy store allocation", (
           Atomics.notify(view, 0);
         }),
       ).not.toThrow();
+
+      // Verify compiled registry worker installs SDK hook before dynamically importing ./host.js
+      const compiledWorker = readFileSync(
+        path.resolve(process.cwd(), "dist/src/registry/worker.js"),
+        "utf8",
+      );
+      expect(compiledWorker).not.toMatch(/^\s*import\s+[^;]*from\s+["']\.\/host\.js["']/m);
+      const hookIdx = compiledWorker.indexOf("installWorkerSdkImportHook");
+      const hostImportIdx = compiledWorker.indexOf('import("./host.js")');
+      expect(hookIdx).toBeGreaterThan(-1);
+      expect(hostImportIdx).toBeGreaterThan(hookIdx);
+
+      // Verify runtime SDK import hook intercepts openclaw/plugin-sdk/routing before ./host.js evaluates
+      const hookDir = mkdtempSync(path.join(tmpdir(), "sag-sdk-hook-"));
+      const mockRoutingPath = path.join(hookDir, "routing.mjs");
+      writeFileSync(
+        mockRoutingPath,
+        'export function normalizeAgentId(id) { return `${id.trim().toLowerCase()}-sdk`; }\n',
+        "utf8",
+      );
+      const hookedReg = new RegistryClient({
+        stateDir: path.join(hookDir, "state"),
+        idleTimeoutMs: 60_000,
+        sdkUrls: { "openclaw/plugin-sdk/routing": pathToFileURL(mockRoutingPath).href },
+      });
+      try {
+        const hookedStore = await hookedReg.ensureStore("main", "default");
+        expect(hookedStore.agents).toEqual(["main-sdk"]);
+      } finally {
+        await hookedReg.dispose();
+        rmSync(hookDir, { recursive: true, force: true });
+      }
     } finally {
       await reg.dispose();
       rmSync(stateDir, { recursive: true, force: true });
@@ -295,6 +327,142 @@ describe("Registry worker, SharedArrayBuffer auth, and lazy store allocation", (
     } finally {
       release();
       await worker.terminate();
+    }
+  });
+
+  it("allows operator session-action on granted conversation sessionKey, deduplicates concurrent cold-start createStoreClient, and serializes concurrent forPrincipal vs cutover", async () => {
+    const stateDir = mkdtempSync(path.join(tmpdir(), "sag-stores-race-"));
+    const cfg = parsePluginConfig({
+      stores: {
+        legacy: { label: "Legacy", agents: ["research"] },
+      },
+    });
+    let clientFactoryCalls = 0;
+    const disposedClients: string[] = [];
+    const stores = new Stores({
+      stateDir,
+      config: cfg,
+      idleTimeoutMs: 60_000,
+      createStoreClient: async (record) => {
+        clientFactoryCalls += 1;
+        await new Promise((r) => setTimeout(r, 40));
+        return {
+          vaultId: record.vaultId,
+          dispose: () => {
+            disposedClients.push(record.vaultId);
+          },
+        };
+      },
+    });
+
+    try {
+      // 1. Operator session-action with sessionKey of a granted conversation must NOT be revoked
+      await stores.setGrant({ sessionKey: "tg:group:77", access: "read", grantedBy: "admin" });
+      const opPrincipal = resolveFeaturePrincipal({
+        source: "session-action",
+        agentId: "main",
+        client: { scopes: ["operator.read"] },
+        sessionKey: "tg:group:77",
+        operatorRead: true,
+        write: false,
+      });
+      const opPinned = await stores.forPrincipal(opPrincipal);
+      expect(() => opPinned.access.assertCurrent()).not.toThrow();
+
+      // 2. Two concurrent cold-start forPrincipal calls for "legacy" must call createStoreClient once
+      clientFactoryCalls = 0;
+      const privA = resolveFeaturePrincipal({
+        source: "tool",
+        agentId: "research",
+        audience: { kind: "owner-private" },
+        write: false,
+      });
+      const privB = resolveFeaturePrincipal({
+        source: "tool",
+        agentId: "research",
+        audience: { kind: "owner-private" },
+        write: false,
+      });
+      const [resA, resB] = await Promise.all([
+        stores.forPrincipal(privA),
+        stores.forPrincipal(privB),
+      ]);
+      expect(clientFactoryCalls).toBe(1);
+      expect(resA.store).toBe(resB.store);
+      expect(resA.store.isFenced).toBe(false);
+
+      // 3. Concurrent forPrincipal vs cutover() never returns a fenced/retired runtime
+      const cutoverPromise = stores.cutover({
+        stores: {
+          work: { label: "Work", agents: ["research"] },
+        },
+        reason: "race-check",
+      });
+      const postPrincipal = resolveFeaturePrincipal({
+        source: "tool",
+        agentId: "research",
+        audience: { kind: "owner-private" },
+        write: false,
+      });
+      const [cutRes, resolvedAfter] = await Promise.all([
+        cutoverPromise,
+        stores.forPrincipal(postPrincipal),
+      ]);
+      expect(cutRes.retiredStoreKeys).toContain("legacy");
+      expect(resolvedAfter.access.storeKey).toBe("work");
+      expect(resolvedAfter.store.isFenced).toBe(false);
+      expect(resolvedAfter.store.isDisposed).toBe(false);
+      expect(() => resolvedAfter.access.assertCurrent()).not.toThrow();
+      expect(disposedClients).toContain(resA.store.vaultId);
+
+      // 4. Mid-flight forPrincipal suspended before cutover() begins must restart post-cutover without returning stale/fenced store
+      let notifyMidFlight!: () => void;
+      const midFlightEntered = new Promise<void>((resolve) => {
+        notifyMidFlight = resolve;
+      });
+      let releaseMidFlight!: () => void;
+      const midFlightGate = new Promise<void>((resolve) => {
+        releaseMidFlight = resolve;
+      });
+      const origEnsureStore = stores.registry.ensureStore.bind(stores.registry);
+      let intercepted = false;
+      vi.spyOn(stores.registry, "ensureStore").mockImplementation(async (agentId, storeKey, opts) => {
+        if (!intercepted && agentId === "research" && storeKey === "work") {
+          intercepted = true;
+          notifyMidFlight();
+          await midFlightGate;
+        }
+        return origEnsureStore(agentId, storeKey, opts);
+      });
+
+      const racingPrincipal = resolveFeaturePrincipal({
+        source: "tool",
+        agentId: "research",
+        audience: { kind: "owner-private" },
+        write: false,
+      });
+      const racingPromise = stores.forPrincipal(racingPrincipal);
+      await midFlightEntered;
+
+      const cutover2Promise = stores.cutover({
+        stores: {
+          archive: { label: "Archive", agents: ["research"] },
+        },
+        reason: "mid-flight-race",
+      });
+      // Release mid-flight ensureStore after cutover2 has fenced
+      await new Promise((r) => setTimeout(r, 30));
+      releaseMidFlight();
+
+      const [cutRes2, racingResolved] = await Promise.all([cutover2Promise, racingPromise]);
+      expect(cutRes2.retiredStoreKeys).toContain("work");
+      expect(racingResolved.access.storeKey).toBe("archive");
+      expect(racingResolved.store.isFenced).toBe(false);
+      expect(racingResolved.store.isDisposed).toBe(false);
+      expect(() => racingResolved.access.assertCurrent()).not.toThrow();
+    } finally {
+      await stores.dispose();
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 });

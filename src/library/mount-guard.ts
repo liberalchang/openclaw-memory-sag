@@ -116,7 +116,9 @@ async function assertPathNotForbidden(
     const stateReal = await tryRealpath(stateDir);
     if (
       isSameOrChildPath(stateDir, candidateResolved) ||
-      isSameOrChildPath(stateReal, candidateResolved)
+      isSameOrChildPath(stateReal, candidateResolved) ||
+      isSameOrChildPath(candidateResolved, stateDir) ||
+      isSameOrChildPath(candidateResolved, stateReal)
     ) {
       throw new Error(`Forbidden OpenClaw state directory mount path: "${candidateResolved}".`);
     }

@@ -29,6 +29,7 @@ export type Principal = {
     scope: Partition;
     readOnly: boolean;
     grant?: GrantAccess;
+    fromConversation?: boolean;
     sessionId?: string;
     sessionKey?: string;
     assertCurrent?: () => void;

@@ -4,6 +4,7 @@ import path from "node:path";
 import ignore from "ignore";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AccessDeniedError,
   pinPrincipal,
   resolveFeaturePrincipal,
   resolveMemoryPrincipal,
@@ -74,6 +75,24 @@ describe("ACL isolation and mount guardrails", () => {
         write: false,
       }),
     ).toThrow(/audience/i);
+
+    expect(() =>
+      resolveFeaturePrincipal({
+        source: "unknown-source" as never,
+        agentId: "main",
+        storeKey: "default",
+        write: false,
+      }),
+    ).toThrow(AccessDeniedError);
+
+    expect(() =>
+      resolveFeaturePrincipal({
+        source: undefined as never,
+        agentId: "main",
+        storeKey: "default",
+        write: false,
+      }),
+    ).toThrow(AccessDeniedError);
 
     expect(() =>
       resolveFeaturePrincipal({
@@ -193,7 +212,16 @@ describe("ACL isolation and mount guardrails", () => {
 
     const base = mkdtempSync(path.join(tmpdir(), "sag-mnt-"));
     const otherBase = mkdtempSync(path.join(tmpdir(), "sag-other-"));
+    const nestedStateDir = path.join(otherBase, "nested", "openclaw-state");
+    mkdirSync(nestedStateDir, { recursive: true });
     try {
+      await expect(validateMountPath(otherBase, { stateDir: nestedStateDir })).rejects.toThrow(
+        /forbidden|state/i,
+      );
+      await expect(
+        validateMountPath(path.join(otherBase, "nested"), { stateDir: nestedStateDir }),
+      ).rejects.toThrow(/forbidden|state/i);
+
       const mountDir = path.join(base, "docs");
       const otherDir = path.join(otherBase, "outside-docs");
       const outsideFile = path.join(base, "secret.txt");

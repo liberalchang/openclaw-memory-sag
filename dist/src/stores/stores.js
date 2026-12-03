@@ -39,6 +39,8 @@ export class Stores {
     config;
     agentToStore;
     runtimes = new Map();
+    pendingRuntimes = new Map();
+    inFlightForPrincipal = new Set();
     grantsCache = new Map();
     grantsSynced = false;
     _libraryClient;
@@ -152,47 +154,81 @@ export class Stores {
         await this.listGrants();
     }
     async ensureRuntimeForRecord(record) {
-        const existing = this.runtimes.get(record.storeKey);
-        if (existing && existing.vaultId === record.vaultId && !existing.isDisposed) {
-            return existing;
+        while (true) {
+            const existing = this.runtimes.get(record.storeKey);
+            if (existing && existing.vaultId === record.vaultId && !existing.isDisposed) {
+                return existing;
+            }
+            const inFlight = this.pendingRuntimes.get(record.storeKey);
+            if (inFlight) {
+                const pendingRuntime = await inFlight.catch(() => undefined);
+                if (pendingRuntime && pendingRuntime.vaultId === record.vaultId && !pendingRuntime.isDisposed) {
+                    return pendingRuntime;
+                }
+                continue;
+            }
+            const createPromise = (async () => {
+                const stale = this.runtimes.get(record.storeKey);
+                if (stale && !stale.isDisposed) {
+                    await stale.dispose();
+                }
+                const runtime = new StoreRuntime({
+                    storeKey: record.storeKey,
+                    vaultId: record.vaultId,
+                    storeDir: record.storeDir,
+                    stateDbPath: record.stateDbPath,
+                    vaultDir: record.vaultDir,
+                });
+                const unsubscribe = runtime.onChanged((event) => {
+                    this.emitChanged({ type: "store", storeKey: record.storeKey, payload: event });
+                });
+                try {
+                    if (this.createStoreClient) {
+                        const client = await this.createStoreClient(record, runtime);
+                        runtime.attachClient(client);
+                    }
+                    this.runtimes.set(record.storeKey, runtime);
+                    return runtime;
+                }
+                catch (err) {
+                    unsubscribe();
+                    await runtime.dispose().catch(() => { });
+                    throw err;
+                }
+            })();
+            this.pendingRuntimes.set(record.storeKey, createPromise);
+            try {
+                return await createPromise;
+            }
+            finally {
+                if (this.pendingRuntimes.get(record.storeKey) === createPromise) {
+                    this.pendingRuntimes.delete(record.storeKey);
+                }
+            }
         }
-        if (existing && !existing.isDisposed) {
-            await existing.dispose();
-        }
-        const runtime = new StoreRuntime({
-            storeKey: record.storeKey,
-            vaultId: record.vaultId,
-            storeDir: record.storeDir,
-            stateDbPath: record.stateDbPath,
-            vaultDir: record.vaultDir,
-        });
-        runtime.onChanged((event) => {
-            this.emitChanged({ type: "store", storeKey: record.storeKey, payload: event });
-        });
-        if (this.createStoreClient) {
-            const client = await this.createStoreClient(record, runtime);
-            runtime.attachClient(client);
-        }
-        this.runtimes.set(record.storeKey, runtime);
-        return runtime;
     }
-    /**
-     * Lazily provision/resolve the target Store for `principal` and return a pinned
-     * `VaultAccess` whose `assertCurrent()` fails synchronously upon revocation or cutover.
-     */
-    async forPrincipal(principal) {
+    async resolvePrincipalAttempt(principal) {
         if (this.disposed) {
             throw new Error("Stores manager has been disposed.");
         }
-        while (this.cutoverGate) {
-            await this.cutoverGate;
-        }
-        if (this.disposed) {
-            throw new Error("Stores manager has been disposed.");
+        if (this.cutoverGate) {
+            return null;
         }
         await this.ensureGrantsSynced();
-        if (principal.sessionKey) {
+        if (this.disposed) {
+            throw new Error("Stores manager has been disposed.");
+        }
+        if (this.cutoverGate) {
+            return null;
+        }
+        const isConversationGrantPrincipal = Boolean(principal.fromConversation ||
+            principal.grant !== undefined ||
+            principal.scope.visibility === "conversation");
+        if (isConversationGrantPrincipal && principal.sessionKey) {
             const liveGrant = await this.grantFor(principal.sessionKey);
+            if (this.cutoverGate) {
+                return null;
+            }
             if (principal.grant !== liveGrant) {
                 throw new AuthorityRevokedError(`${AUTHORITY_REVOKED}: conversation grant for "${principal.sessionKey}" changed.`);
             }
@@ -202,10 +238,26 @@ export class Stores {
         const record = await this.registry.ensureStore(agentId, storeKey, {
             label: this.config.stores[storeKey]?.label,
         });
+        if (this.disposed) {
+            throw new Error("Stores manager has been disposed.");
+        }
+        if (this.cutoverGate || this.resolveStore(agentId) !== storeKey) {
+            return null;
+        }
         const store = await this.ensureRuntimeForRecord(record);
+        if (this.disposed) {
+            throw new Error("Stores manager has been disposed.");
+        }
+        if (this.cutoverGate ||
+            this.resolveStore(agentId) !== storeKey ||
+            store.isFenced ||
+            store.isDisposed ||
+            store.vaultId !== record.vaultId) {
+            return null;
+        }
         const expectedVaultId = record.vaultId;
         const expectedGrant = principal.grant;
-        const expectedSessionKey = principal.sessionKey;
+        const expectedSessionKey = isConversationGrantPrincipal ? principal.sessionKey : undefined;
         const assertCurrent = () => {
             if (this.disposed) {
                 throw new AuthorityRevokedError(`${AUTHORITY_REVOKED}: stores manager disposed.`);
@@ -230,6 +282,34 @@ export class Stores {
         });
         return { store, access };
     }
+    /**
+     * Lazily provision/resolve the target Store for `principal` and return a pinned
+     * `VaultAccess` whose `assertCurrent()` fails synchronously upon revocation or cutover.
+     */
+    async forPrincipal(principal) {
+        while (true) {
+            if (this.disposed) {
+                throw new Error("Stores manager has been disposed.");
+            }
+            while (this.cutoverGate) {
+                await this.cutoverGate;
+                if (this.disposed) {
+                    throw new Error("Stores manager has been disposed.");
+                }
+            }
+            const attempt = this.resolvePrincipalAttempt(principal);
+            this.inFlightForPrincipal.add(attempt);
+            try {
+                const result = await attempt;
+                if (result !== null) {
+                    return result;
+                }
+            }
+            finally {
+                this.inFlightForPrincipal.delete(attempt);
+            }
+        }
+    }
     /** Inspect Registry and grant state without creating any physical Store on disk. */
     async snapshot() {
         const snap = await this.registry.snapshot({ defaultAgent: this.defaultAgent });
@@ -253,12 +333,21 @@ export class Stores {
         this.cutoverGate = new Promise((resolve) => {
             releaseGate = resolve;
         });
-        // Stage 1: Fence
+        // Stage 1: Fence new forPrincipal entries and existing runtimes, then drain in-flight resolutions.
         for (const runtime of this.runtimes.values()) {
             runtime.fence();
         }
         let cutoverId = null;
         try {
+            while (this.inFlightForPrincipal.size > 0 || this.pendingRuntimes.size > 0) {
+                await Promise.allSettled([
+                    ...this.inFlightForPrincipal,
+                    ...this.pendingRuntimes.values(),
+                ]);
+            }
+            for (const runtime of this.runtimes.values()) {
+                runtime.fence();
+            }
             const begun = await this.registry.beginCutover({
                 stores: input.stores,
                 defaultAgent: this.defaultAgent,
@@ -351,6 +440,9 @@ export class Stores {
             return;
         }
         this.disposed = true;
+        if (this.pendingRuntimes.size > 0) {
+            await Promise.allSettled([...this.pendingRuntimes.values()]);
+        }
         const runtimes = [...this.runtimes.values()];
         this.runtimes.clear();
         await Promise.all(runtimes.map((rt) => rt.dispose()));
