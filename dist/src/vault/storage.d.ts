@@ -433,6 +433,12 @@ export declare class VaultStorage {
      * a published mutation journal row plus the checkpoint row, so replay recovers it.
      */
     private settleConversationCheckpointOnly;
+    /**
+     * Refresh the listing observation on an existing published checkpoint without
+     * changing its `through`, request id, or receipt (and without touching mutations).
+     */
+    private refreshConversationCheckpointListedAt;
+    private conversationIntentBaseOf;
     private findMutationRow;
     private enqueueGitChanges;
     private recordHistoryAndObservation;

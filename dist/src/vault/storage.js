@@ -20,7 +20,7 @@ import { buildAnnotationRevision, evidenceKey, hasEffectiveAnnotationChanges, is
 import { projectOntologyView, } from "../ontology/view.js";
 import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
-import { assertFinishConversationInput, conversationWindowRequestId, planConversations as planConversationsPure, } from "./conversations.js";
+import { assertFinishConversationInput, conversationWindowRequestId, finishConversationPayloadIntent, planConversations as planConversationsPure, } from "./conversations.js";
 const VAULT_MANIFEST_FORMAT = "memory-sag-vault-v1";
 const ATTACHMENT_CHUNK_BYTES = 48 * 1024;
 const O_NOFOLLOW_SAFE = fs.constants.O_NOFOLLOW ?? 0;
@@ -383,6 +383,9 @@ export class VaultStorage {
                     actor: "agent",
                     agentId: params.access.agentId,
                     conversationCheckpoint,
+                    ...(params.conversationIntentBase
+                        ? { conversationIntentBase: params.conversationIntentBase }
+                        : {}),
                 };
                 this.db
                     .prepare("INSERT INTO mutations (scope, request, intent, state, plan, receipt) VALUES (?, ?, ?, 'published', ?, ?)")
@@ -398,6 +401,20 @@ export class VaultStorage {
             }, settled);
         });
         return settled;
+    }
+    /**
+     * Refresh the listing observation on an existing published checkpoint without
+     * changing its `through`, request id, or receipt (and without touching mutations).
+     */
+    refreshConversationCheckpointListedAt(params) {
+        runImmediateTx(this.db, () => {
+            this.db
+                .prepare("UPDATE conversation_checkpoints_v1 SET listed_at = ?, updated_at = ? WHERE binding = ? AND session_key = ? AND request_id = ?")
+                .run(params.listedAt, Date.now(), params.binding, params.sessionKey, params.requestId);
+        });
+    }
+    conversationIntentBaseOf(row) {
+        return JSON.parse(row.plan).conversationIntentBase;
     }
     findMutationRow(scope, requestId) {
         return this.db
@@ -681,6 +698,9 @@ export class VaultStorage {
             ...(params.sourceReceipt ? { sourceReceipt: params.sourceReceipt } : {}),
             ...(params.conversationCheckpoint
                 ? { conversationCheckpoint: params.conversationCheckpoint }
+                : {}),
+            ...(params.conversationIntentBase
+                ? { conversationIntentBase: params.conversationIntentBase }
                 : {}),
         };
         this.hook("before-accept");
@@ -1191,6 +1211,9 @@ export class VaultStorage {
                     sessionKey: checkpoint.sessionKey,
                     through: checkpoint.through,
                     ...(checkpoint.listedAt !== undefined ? { listedAt: checkpoint.listedAt } : {}),
+                    ...(opts?.conversationIntentBase
+                        ? { conversationIntentBase: opts.conversationIntentBase }
+                        : {}),
                     message: "Read the conversation window; all learned claims already exist.",
                     receiptId: recordIds[0] ?? "",
                 })
@@ -1243,6 +1266,9 @@ export class VaultStorage {
             rememberItems: decisions,
             ...(opts?.conversationCheckpoint
                 ? { conversationCheckpoint: opts.conversationCheckpoint }
+                : {}),
+            ...(opts?.conversationIntentBase
+                ? { conversationIntentBase: opts.conversationIntentBase }
                 : {}),
         });
         return {
@@ -1310,12 +1336,27 @@ export class VaultStorage {
         const binding = this.bindingKey(access.scope);
         const requestId = conversationWindowRequestId(this.vaultId, access.agentId, input.sessionKey, input.through);
         const intent = digest(canonicalJson({ operation: "finishConversation", input }));
+        const baseIntent = finishConversationPayloadIntent(input);
         const existing = this.readConversationCheckpointRow(binding, input.sessionKey);
         if (existing) {
             if (existing.request_id === requestId) {
                 const prior = this.findMutationRow(scope, requestId);
-                if (prior && prior.intent !== intent) {
-                    throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
+                if (prior) {
+                    const priorBase = this.conversationIntentBaseOf(prior);
+                    // Compare the window payload without `listedAt`; only the listing
+                    // observation may change after publication.
+                    if (priorBase !== undefined ? priorBase !== baseIntent : prior.intent !== intent) {
+                        throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
+                    }
+                    if (input.listedAt !== undefined && existing.listed_at !== input.listedAt) {
+                        this.refreshConversationCheckpointListedAt({
+                            binding,
+                            sessionKey: input.sessionKey,
+                            requestId,
+                            listedAt: input.listedAt,
+                        });
+                        existing.listed_at = input.listedAt;
+                    }
                 }
                 const receipt = JSON.parse(existing.receipt_json);
                 return {
@@ -1330,7 +1371,9 @@ export class VaultStorage {
             // after a newer window has advanced the checkpoint cursor.
             const stalePrior = this.findMutationRow(scope, requestId);
             if (stalePrior) {
-                if (stalePrior.intent !== intent) {
+                const staleBase = this.conversationIntentBaseOf(stalePrior);
+                // A changed listing observation does not make an old window a different payload.
+                if (staleBase !== undefined ? staleBase !== baseIntent : stalePrior.intent !== intent) {
                     throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
                 }
                 if (stalePrior.state === "published") {
@@ -1349,8 +1392,11 @@ export class VaultStorage {
             }
         }
         const priorMutation = this.findMutationRow(scope, requestId);
-        if (priorMutation && priorMutation.intent !== intent) {
-            throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
+        if (priorMutation) {
+            const priorBase = this.conversationIntentBaseOf(priorMutation);
+            if (priorBase !== undefined ? priorBase !== baseIntent : priorMutation.intent !== intent) {
+                throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
+            }
         }
         if (input.lessons.length === 0) {
             const receipt = this.settleConversationCheckpointOnly({
@@ -1361,6 +1407,7 @@ export class VaultStorage {
                 sessionKey: input.sessionKey,
                 through: input.through,
                 ...(input.listedAt !== undefined ? { listedAt: input.listedAt } : {}),
+                conversationIntentBase: baseIntent,
                 message: "Read the conversation window; no new lessons were learned.",
             });
             return {
@@ -1411,6 +1458,7 @@ export class VaultStorage {
                 ...(input.listedAt !== undefined ? { listedAt: input.listedAt } : {}),
                 requestId,
             },
+            conversationIntentBase: baseIntent,
         });
         return {
             ok: out.receipt.state === "published",

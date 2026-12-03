@@ -456,6 +456,95 @@ describe("conversation scribe storage", () => {
     expect(pending.previousCursors).toEqual([{ sessionKey: "sess-listed", through: 5_000 }]);
   });
 
+  it("refreshes listedAt for a published window with zero new records or mutations", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    const base = {
+      sessionKey: "sess-list-refresh",
+      through: 1_000,
+      lessons: [lesson("Refreshable claim", "Refreshable excerpt")],
+    };
+    const first = await vault.finishConversation(access, { ...base, listedAt: 5_000 });
+    expect(first.alreadyPublished).toBeUndefined();
+
+    const pending = await vault.planConversations(access, {
+      sources: [{ sessionKey: "sess-list-refresh", updatedAt: 6_000 }],
+    });
+    expect(pending.pending).toEqual(["sess-list-refresh"]);
+
+    const recordsBefore = (await vault.records(access, {})).records.length;
+    const mutationsBefore = rowCount(db, "mutations");
+
+    const refreshed = await vault.finishConversation(access, { ...base, listedAt: 6_000 });
+    expect(refreshed.alreadyPublished).toBe(true);
+    expect(refreshed.receipt.requestId).toBe(first.receipt.requestId);
+    expect(rowCount(db, "mutations")).toBe(mutationsBefore);
+    expect((await vault.records(access, {})).records).toHaveLength(recordsBefore);
+    expect(checkpointRow(db, "sess-list-refresh")?.through).toBe(1_000);
+    expect(checkpointRow(db, "sess-list-refresh")?.listed_at).toBe(6_000);
+
+    const covered = await vault.planConversations(access, {
+      sources: [{ sessionKey: "sess-list-refresh", updatedAt: 6_000 }],
+    });
+    expect(covered.pending).toEqual([]);
+    expect(covered.covered).toHaveLength(1);
+
+    // The stored payload intent survives repeated listing refreshes.
+    const again = await vault.finishConversation(access, { ...base, listedAt: 7_000 });
+    expect(again.alreadyPublished).toBe(true);
+    expect(checkpointRow(db, "sess-list-refresh")?.listed_at).toBe(7_000);
+    expect(rowCount(db, "mutations")).toBe(mutationsBefore);
+  });
+
+  it("still rejects a non-listedAt change on a published window", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    await vault.finishConversation(access, {
+      sessionKey: "sess-list-reject",
+      through: 1_000,
+      listedAt: 5_000,
+      lessons: [lesson("Original claim", "Original excerpt")],
+    });
+    const mutationsBefore = rowCount(db, "mutations");
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "sess-list-reject",
+        through: 1_000,
+        listedAt: 6_000,
+        lessons: [lesson("Changed claim", "Changed excerpt")],
+      }),
+    ).rejects.toThrow(/different payload/i);
+    expect(rowCount(db, "mutations")).toBe(mutationsBefore);
+    expect(checkpointRow(db, "sess-list-reject")?.listed_at).toBe(5_000);
+  });
+
+  it("keeps checkpoints monotonic across refreshed and newer windows", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    const older = {
+      sessionKey: "sess-monotonic",
+      through: 1_000,
+      listedAt: 5_000,
+      lessons: [lesson("Monotonic older", "Older excerpt")],
+    };
+    await vault.finishConversation(access, older);
+    await vault.finishConversation(access, { ...older, listedAt: 6_000 });
+    await vault.finishConversation(access, {
+      sessionKey: "sess-monotonic",
+      through: 2_000,
+      listedAt: 9_000,
+      lessons: [lesson("Monotonic newer", "Newer excerpt")],
+    });
+    expect(checkpointRow(db, "sess-monotonic")?.through).toBe(2_000);
+    expect(checkpointRow(db, "sess-monotonic")?.listed_at).toBe(9_000);
+
+    // A stale replay of the refreshed older window leaves the newer cursor intact.
+    const stale = await vault.finishConversation(access, { ...older, listedAt: 6_000 });
+    expect(stale.alreadyPublished).toBe(true);
+    expect(checkpointRow(db, "sess-monotonic")?.through).toBe(2_000);
+    expect(checkpointRow(db, "sess-monotonic")?.listed_at).toBe(9_000);
+  });
+
   it("isolates checkpoints by vault binding in one database", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-bind-"));
     const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));

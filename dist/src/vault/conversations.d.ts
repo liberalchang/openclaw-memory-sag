@@ -80,6 +80,8 @@ export declare function assertSessionKeyForAgent(sessionKey: string, agentId: st
 export declare function assertFinishConversationInput(input: FinishConversationInput, agentId: string): void;
 /** Validate every lesson's required text and excerpt, including the excerpt byte budget. */
 export declare function assertFinishLessons(lessons: FinishLessonInput[]): void;
+/** Hash only the window payload, excluding the listing observation (`listedAt`). */
+export declare function finishConversationPayloadIntent(input: FinishConversationInput): string;
 /**
  * Derive the deterministic, stable UUID request id for one conversation window.
  * Replaying the same agent/vault/session/through window reuses the same publication.

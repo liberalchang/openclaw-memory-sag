@@ -48,6 +48,11 @@ export function assertFinishLessons(lessons) {
         }
     }
 }
+/** Hash only the window payload, excluding the listing observation (`listedAt`). */
+export function finishConversationPayloadIntent(input) {
+    const { listedAt: _listedAt, ...rest } = input;
+    return digest(canonicalJson({ operation: "finishConversation", input: rest }));
+}
 /**
  * Derive the deterministic, stable UUID request id for one conversation window.
  * Replaying the same agent/vault/session/through window reuses the same publication.
