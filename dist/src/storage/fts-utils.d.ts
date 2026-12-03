@@ -20,6 +20,46 @@ export type FtsRawHit = {
 export declare function buildFtsMatchExpr(literals: readonly string[], mode: FtsMatchMode): string;
 /** Tokenize a raw query string into FTS5-safe literal terms with stopword fallback. */
 export declare function resolveQueryTerms(query: string): Promise<string[]>;
+/** Normalize SQLite FTS5 negative BM25 score into `(0, 1]` descending relevance. */
+export declare function normalizeBm25Score(rawBm25: number): number;
+/** Validate a SQL table/column identifier against SQL injection. */
+export declare function assertSafeIdent(name: string): string;
+export type HistoryFtsRawHit = {
+    entryId: string;
+    recordId: string;
+    supersededBy: string | null;
+    title: string;
+    heading: string;
+    body: string;
+    path: string;
+    sourceHash: string;
+    updatedMs: number;
+    bm25: number;
+    score: number;
+};
+/**
+ * Execute weighted Contentless FTS5 Okapi BM25 `(8, 6, 3, 1)` against `ftsTable`
+ * joined to `chunksTable` for a pre-built FTS5 match expression and optional `rowids` filter.
+ */
+export declare function executeWeightedFtsQuery(db: DatabaseSync, params: {
+    ftsTable: string;
+    chunksTable: string;
+    partition?: string;
+    expr: string;
+    limit?: number;
+    offset?: number;
+    rowids?: readonly number[];
+}): FtsRawHit[];
+/**
+ * Execute weighted `(8, 6, 3, 1)` FTS5 BM25 over a Vault partition's `history_fts_*` table
+ * joined to `history_fts_entries` to surface superseded `via` chains.
+ */
+export declare function executeHistoryFtsQuery(db: DatabaseSync, params: {
+    historyFtsTable: string;
+    historyEntriesTable?: string;
+    partition: string;
+    expr: string;
+}): HistoryFtsRawHit[];
 /**
  * Reset SQLite's connection-level `last_insert_rowid` after FTS5 `contentless_delete=1` writes
  * so subsequent `node:sqlite` `.run()` calls never hit `ERR_OUT_OF_RANGE` on shadow rowids.

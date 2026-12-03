@@ -19,15 +19,112 @@ export async function resolveQueryTerms(query) {
     }
     return tokenizeQueryLiterals(query, false);
 }
-function normalizeBm25Score(rawBm25) {
+/** Normalize SQLite FTS5 negative BM25 score into `(0, 1]` descending relevance. */
+export function normalizeBm25Score(rawBm25) {
     const magnitude = Math.max(0, -rawBm25);
     return magnitude / (1 + magnitude);
 }
-function assertSafeIdent(name) {
+/** Validate a SQL table/column identifier against SQL injection. */
+export function assertSafeIdent(name) {
     if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
         throw new Error(`Invalid SQL identifier: "${name}"`);
     }
     return name;
+}
+/**
+ * Execute weighted Contentless FTS5 Okapi BM25 `(8, 6, 3, 1)` against `ftsTable`
+ * joined to `chunksTable` for a pre-built FTS5 match expression and optional `rowids` filter.
+ */
+export function executeWeightedFtsQuery(db, params) {
+    const fts = assertSafeIdent(params.ftsTable);
+    const chunks = assertSafeIdent(params.chunksTable);
+    if (!params.expr) {
+        return [];
+    }
+    if (params.rowids && params.rowids.length === 0) {
+        return [];
+    }
+    const wherePartition = params.partition ? "AND c.partition = ?" : "";
+    const buildSql = (extraWhere, withLimitOffset) => `
+    SELECT
+      f.rowid AS rowid,
+      c.chunk_id AS chunkId,
+      c.source_kind AS sourceKind,
+      c.source_id AS sourceId,
+      c.title AS title,
+      c.aliases AS aliases,
+      c.heading AS heading,
+      c.start_line AS startLine,
+      c.end_line AS endLine,
+      c.spans_json AS spansJson,
+      c.source_hash AS sourceHash,
+      c.updated_ms AS updatedMs,
+      bm25("${fts}", 8.0, 6.0, 3.0, 1.0) AS bm25
+    FROM "${fts}" AS f
+    JOIN "${chunks}" AS c ON c.rowid = f.rowid
+    WHERE "${fts}" MATCH ? ${wherePartition} ${extraWhere}
+    ORDER BY bm25 ASC, c.updated_ms DESC, c.chunk_id ASC
+    ${withLimitOffset ? "LIMIT ? OFFSET ?" : ""}
+  `;
+    if (params.rowids) {
+        const ROWID_BATCH = 400;
+        const collected = [];
+        for (let i = 0; i < params.rowids.length; i += ROWID_BATCH) {
+            const slice = params.rowids.slice(i, i + ROWID_BATCH);
+            const placeholders = slice.map(() => "?").join(", ");
+            const sql = buildSql(`AND f.rowid IN (${placeholders})`, false);
+            const args = params.partition
+                ? [params.expr, params.partition, ...slice]
+                : [params.expr, ...slice];
+            const rows = db.prepare(sql).all(...args);
+            for (const row of rows) {
+                collected.push({ ...row, score: normalizeBm25Score(Number(row.bm25)) });
+            }
+        }
+        collected.sort((a, b) => Number(a.bm25) - Number(b.bm25) ||
+            b.updatedMs - a.updatedMs ||
+            a.chunkId.localeCompare(b.chunkId));
+        const offset = Math.max(0, Math.floor(params.offset ?? 0));
+        const limit = params.limit !== undefined ? Math.max(1, Math.floor(params.limit)) : undefined;
+        return limit !== undefined ? collected.slice(offset, offset + limit) : collected.slice(offset);
+    }
+    const limit = Math.max(1, Math.floor(params.limit ?? 50));
+    const offset = Math.max(0, Math.floor(params.offset ?? 0));
+    const sql = buildSql("", true);
+    const args = params.partition
+        ? [params.expr, params.partition, limit, offset]
+        : [params.expr, limit, offset];
+    const rows = db.prepare(sql).all(...args);
+    return rows.map((row) => ({
+        ...row,
+        score: normalizeBm25Score(Number(row.bm25)),
+    }));
+}
+/**
+ * Execute weighted `(8, 6, 3, 1)` FTS5 BM25 over a Vault partition's `history_fts_*` table
+ * joined to `history_fts_entries` to surface superseded `via` chains.
+ */
+export function executeHistoryFtsQuery(db, params) {
+    if (!params.expr) {
+        return [];
+    }
+    const hFts = assertSafeIdent(params.historyFtsTable);
+    const hEntries = assertSafeIdent(params.historyEntriesTable ?? "history_fts_entries");
+    const rows = db
+        .prepare(`SELECT e.entry_id AS entryId, e.record_id AS recordId, e.superseded_by AS supersededBy,
+              e.title AS title, e.heading AS heading, e.body AS body,
+              e.path AS path, e.source_hash AS sourceHash, e.updated_ms AS updatedMs,
+              bm25("${hFts}", 8.0, 6.0, 3.0, 1.0) AS bm25
+       FROM "${hFts}" AS hf
+       JOIN "${hEntries}" AS e ON e.rowid = hf.rowid
+       WHERE "${hFts}" MATCH ? AND e.partition = ?
+       ORDER BY bm25 ASC, e.updated_ms DESC, e.entry_id ASC`)
+        .all(params.expr, params.partition);
+    return rows.map((row) => ({
+        ...row,
+        bm25: Number(row.bm25),
+        score: normalizeBm25Score(Number(row.bm25)),
+    }));
 }
 /**
  * Reset SQLite's connection-level `last_insert_rowid` after FTS5 `contentless_delete=1` writes
@@ -54,48 +151,20 @@ export function deleteFtsRowsByRowIds(db, ftsTable, rowids) {
  * joined to `chunksTable` via matching SQLite `rowid`, with automatic `all -> any` fallback.
  */
 export async function queryWeightedFtsBm25(db, params) {
-    const fts = assertSafeIdent(params.ftsTable);
-    const chunks = assertSafeIdent(params.chunksTable);
     const terms = await resolveQueryTerms(params.query);
     if (terms.length === 0) {
         return { hits: [], terms: [], matchMode: params.mode ?? "all" };
     }
     const limit = Math.max(1, Math.floor(params.limit ?? 50));
     const offset = Math.max(0, Math.floor(params.offset ?? 0));
-    const runMatch = (mode) => {
-        const expr = buildFtsMatchExpr(terms, mode);
-        if (!expr) {
-            return [];
-        }
-        const wherePartition = params.partition ? "AND c.partition = ?" : "";
-        const sql = `
-      SELECT
-        f.rowid AS rowid,
-        c.chunk_id AS chunkId,
-        c.source_kind AS sourceKind,
-        c.source_id AS sourceId,
-        c.title AS title,
-        c.aliases AS aliases,
-        c.heading AS heading,
-        c.start_line AS startLine,
-        c.end_line AS endLine,
-        c.spans_json AS spansJson,
-        c.source_hash AS sourceHash,
-        c.updated_ms AS updatedMs,
-        bm25("${fts}", 8.0, 6.0, 3.0, 1.0) AS bm25
-      FROM "${fts}" AS f
-      JOIN "${chunks}" AS c ON c.rowid = f.rowid
-      WHERE "${fts}" MATCH ? ${wherePartition}
-      ORDER BY bm25 ASC, c.updated_ms DESC, c.chunk_id ASC
-      LIMIT ? OFFSET ?
-    `;
-        const args = params.partition ? [expr, params.partition, limit, offset] : [expr, limit, offset];
-        const rows = db.prepare(sql).all(...args);
-        return rows.map((row) => ({
-            ...row,
-            score: normalizeBm25Score(Number(row.bm25)),
-        }));
-    };
+    const runMatch = (mode) => executeWeightedFtsQuery(db, {
+        ftsTable: params.ftsTable,
+        chunksTable: params.chunksTable,
+        partition: params.partition,
+        expr: buildFtsMatchExpr(terms, mode),
+        limit,
+        offset,
+    });
     if (params.mode === "any") {
         return { hits: runMatch("any"), terms, matchMode: "any" };
     }
