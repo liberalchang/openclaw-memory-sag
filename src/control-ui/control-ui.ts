@@ -24,6 +24,7 @@ import {
 } from "./view-frame.js";
 import { renderBrowseView } from "./views/browse-view.js";
 import { renderDetailView } from "./views/detail-view.js";
+import { renderExploreView } from "./views/explore-view.js";
 import { renderLibraryView } from "./views/library-view.js";
 import { renderRecentView } from "./views/recent-view.js";
 import { renderSearchView } from "./views/search-view.js";
@@ -226,7 +227,7 @@ export default defineControlUiPlugin({
 
         const tabButtons = new Map<SagTab, HTMLButtonElement>();
         const tabCounts = new Map<SagTab, HTMLSpanElement>();
-        for (const tabId of ["recent", "browse", "library", "search", "settings"] as const) {
+        for (const tabId of ["recent", "browse", "library", "search", "explore", "settings"] as const) {
           const btn = button(t(`sag.page.tabs.${tabId}`), () => ui.navigate(tabId), "sag-tab");
           btn.dataset.tab = tabId;
           if (tabId === "browse" || tabId === "library") {
@@ -380,6 +381,7 @@ export default defineControlUiPlugin({
             ui.clearNotice();
             s.tab = tab;
             s.selectedId = "";
+            s.exploreSelectedId = "";
             if (tab !== "library") {
               s.selectedFileId = "";
             }
@@ -421,6 +423,10 @@ export default defineControlUiPlugin({
               return true;
             }
             s.scopeMismatch = computeVaultMismatch();
+            if (s.tab !== "explore") {
+              s.exploreController?.destroy();
+              s.exploreController = undefined;
+            }
             ui.writeLocation();
             const gen = ++s.generation;
             const nextView = ui.viewKey();
@@ -468,6 +474,8 @@ export default defineControlUiPlugin({
                 await renderLibraryView(ui, gen, staging);
               } else if (s.tab === "search") {
                 await renderSearchView(ui, gen, staging);
+              } else if (s.tab === "explore") {
+                await renderExploreView(ui, gen, staging);
               } else {
                 await renderRecentView(ui, gen, staging);
               }
@@ -670,6 +678,9 @@ export default defineControlUiPlugin({
             ++s.generation;
             ++s.suggestGeneration;
             if (s.suggestTimer) clearTimeout(s.suggestTimer);
+            if (s.exploreTimer) clearTimeout(s.exploreTimer);
+            s.exploreController?.destroy();
+            s.exploreController = undefined;
             clearInterval(resyncTimer);
             document.removeEventListener("keydown", onKeyDown);
             changes.dispose();

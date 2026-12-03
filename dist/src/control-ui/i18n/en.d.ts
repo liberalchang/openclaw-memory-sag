@@ -42,6 +42,7 @@ export declare const enMessages: {
                 readonly browse: "Browse";
                 readonly library: "Library";
                 readonly search: "Search";
+                readonly explore: "Explore";
                 readonly settings: "Settings";
             };
             readonly agentLabel: "Agent view";
@@ -206,6 +207,56 @@ export declare const enMessages: {
             readonly frontierIds: "Frontier IDs";
             readonly suggestionsHeader: "Quick lookup matches";
             readonly noSuggestions: "No title or filename matches.";
+        };
+        readonly explore: {
+            readonly heading: "Relation explorer";
+            readonly scopeLabel: "Scope";
+            readonly scopes: {
+                readonly all: "All";
+                readonly vault: "Vault";
+                readonly library: "Library";
+            };
+            readonly stats: "Nodes {nodes} · Edges {edges}";
+            readonly minScore: "Min similarity";
+            readonly refresh: "Refresh";
+            readonly graphLabel: "Association graph with {nodes} nodes and {edges} edges. Switch to list view for keyboard navigation.";
+            readonly legendVault: "Vault";
+            readonly legendLibrary: "Library";
+            readonly listView: "List view";
+            readonly graphView: "Graph view";
+            readonly nodesHeading: "Nodes";
+            readonly edgesHeading: "Edges";
+            readonly columns: {
+                readonly title: "Title";
+                readonly type: "Type";
+                readonly degree: "Degree";
+                readonly from: "From";
+                readonly to: "To";
+                readonly score: "Score";
+                readonly terms: "Shared terms";
+            };
+            readonly detailHeading: "Selected node";
+            readonly noSelection: "Select a node in the graph or list to see details and neighbours.";
+            readonly degree: "Degree {degree}";
+            readonly topNeighbors: "Top neighbours";
+            readonly noNeighbors: "No neighbours above the threshold.";
+            readonly sharedTerms: "Shared terms";
+            readonly noSharedTerms: "No shared terms.";
+            readonly locateInGraph: "Locate in graph";
+            readonly viewEvidence: "View co-occurrence";
+            readonly evidenceHeading: "Co-occurrence evidence for “{term}”";
+            readonly evidenceFrom: "From: {title}";
+            readonly evidenceTo: "To: {title}";
+            readonly noEvidence: "No matching snippets for this term.";
+            readonly closeEvidence: "Close evidence";
+            readonly evidenceLoading: "Loading evidence…";
+            readonly nodeSelected: "Selected {title}.";
+            readonly selectionCleared: "Selection cleared.";
+            readonly emptyTitle: "No associations yet";
+            readonly emptyBody: "Capture Vault records or upload Library documents to build an association graph.";
+            readonly loadFailed: "Failed to load the association graph.";
+            readonly evidenceFailed: "Failed to load co-occurrence evidence.";
+            readonly termScore: "{term} ({score})";
         };
         readonly record: {
             readonly readOnlyNotice: "Read-only Vault inspector — direct browser edits/deletes are disabled. Use Ask Agent to update or correct.";

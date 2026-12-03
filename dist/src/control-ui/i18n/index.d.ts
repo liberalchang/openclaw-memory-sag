@@ -44,6 +44,7 @@ export declare function selectMessages(locale: string): {
                 readonly browse: string;
                 readonly library: string;
                 readonly search: string;
+                readonly explore: string;
                 readonly settings: string;
             };
             readonly agentLabel: string;
@@ -208,6 +209,56 @@ export declare function selectMessages(locale: string): {
             readonly frontierIds: string;
             readonly suggestionsHeader: string;
             readonly noSuggestions: string;
+        };
+        readonly explore: {
+            readonly heading: string;
+            readonly scopeLabel: string;
+            readonly scopes: {
+                readonly all: string;
+                readonly vault: string;
+                readonly library: string;
+            };
+            readonly stats: string;
+            readonly minScore: string;
+            readonly refresh: string;
+            readonly graphLabel: string;
+            readonly legendVault: string;
+            readonly legendLibrary: string;
+            readonly listView: string;
+            readonly graphView: string;
+            readonly nodesHeading: string;
+            readonly edgesHeading: string;
+            readonly columns: {
+                readonly title: string;
+                readonly type: string;
+                readonly degree: string;
+                readonly from: string;
+                readonly to: string;
+                readonly score: string;
+                readonly terms: string;
+            };
+            readonly detailHeading: string;
+            readonly noSelection: string;
+            readonly degree: string;
+            readonly topNeighbors: string;
+            readonly noNeighbors: string;
+            readonly sharedTerms: string;
+            readonly noSharedTerms: string;
+            readonly locateInGraph: string;
+            readonly viewEvidence: string;
+            readonly evidenceHeading: string;
+            readonly evidenceFrom: string;
+            readonly evidenceTo: string;
+            readonly noEvidence: string;
+            readonly closeEvidence: string;
+            readonly evidenceLoading: string;
+            readonly nodeSelected: string;
+            readonly selectionCleared: string;
+            readonly emptyTitle: string;
+            readonly emptyBody: string;
+            readonly loadFailed: string;
+            readonly evidenceFailed: string;
+            readonly termScore: string;
         };
         readonly record: {
             readonly readOnlyNotice: string;

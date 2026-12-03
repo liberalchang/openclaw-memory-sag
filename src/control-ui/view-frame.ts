@@ -103,6 +103,11 @@ export type SagViewState = {
   matchWholeWord: boolean;
   libraryOriginFilter: "" | "upload" | "mounted";
   libraryStatusFilter: "" | "ready" | "needs_ocr" | "error" | "pending";
+  exploreMinScore: number;
+  exploreListMode: boolean;
+  exploreSelectedId: string;
+  exploreTimer?: ReturnType<typeof setTimeout>;
+  exploreController?: { destroy: () => void };
 };
 
 export type SagUiController = {
@@ -181,6 +186,9 @@ export function createViewState(
     matchWholeWord: false,
     libraryOriginFilter: "",
     libraryStatusFilter: "",
+    exploreMinScore: 0.05,
+    exploreListMode: false,
+    exploreSelectedId: "",
   };
 }
 
