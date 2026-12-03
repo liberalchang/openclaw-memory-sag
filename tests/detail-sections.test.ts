@@ -8,6 +8,7 @@ import {
   renderOntologySection,
   renderTimelineSection,
 } from "../src/control-ui/views/detail-sections.js";
+import { renderDetailView } from "../src/control-ui/views/detail-view.js";
 import type { SagUiController } from "../src/control-ui/view-frame.js";
 
 type AnyUi = SagUiController;
@@ -181,8 +182,65 @@ describe("Browse lifecycle badges and via chains", () => {
 
     await renderBrowseView(ui, 1, target);
 
-    const via = target.querySelector(".sag-via-target");
+    expect(target.querySelector(".sag-via-target")).toBeNull();
+    expect(target.querySelector(".sag-via-chain button")).toBeNull();
+    const via = target.querySelector(".sag-via-target-missing");
     expect(via?.textContent).toBe("rec-missing");
+  });
+
+  it("suppresses the merged survivor arrow when the target is not in the result set", async () => {
+    const { ui } = fakeBrowseUi([
+      browseRecord({
+        id: "rec-merged",
+        title: "Merged",
+        lifecycle: "merged",
+        mergedInto: "rec-missing",
+      }),
+    ]);
+    const target = document.createElement("div");
+
+    await renderBrowseView(ui, 1, target);
+
+    const badge = target.querySelector(".sag-lifecycle-merged")!;
+    expect(badge.textContent).not.toContain("→");
+    expect(badge.getAttribute("title")).toBeNull();
+  });
+
+  it("renders history-mode badges and via chains for non-active records", async () => {
+    const { ui, invoke } = fakeBrowseUi(
+      [
+        browseRecord({
+          id: "rec-old",
+          title: "Old decision",
+          lifecycle: "superseded",
+          supersededBy: "rec-new",
+        }),
+        browseRecord({ id: "rec-new", title: "New decision", lifecycle: "active" }),
+      ],
+      { includeHistory: true },
+    );
+    const target = document.createElement("div");
+
+    await renderBrowseView(ui, 1, target);
+
+    expect(invoke).toHaveBeenCalledWith(
+      "records_detail",
+      expect.objectContaining({ lifecycle: "all" }),
+    );
+    expect(target.querySelector(".sag-lifecycle-superseded")).not.toBeNull();
+    expect(target.querySelector(".sag-via-target")?.textContent).toBe("New decision");
+  });
+
+  it("re-renders badges in zh-CN after a locale switch", async () => {
+    const records = [browseRecord({ id: "rec-a", title: "Alpha", lifecycle: "active" })];
+    const target = document.createElement("div");
+    bindLocale({ locale: "en" });
+    await renderBrowseView(fakeBrowseUi(records).ui, 1, target);
+    expect(target.querySelector(".sag-lifecycle-badge")?.textContent).toBe("Active");
+
+    bindLocale({ locale: "zh-CN" });
+    await renderBrowseView(fakeBrowseUi(records).ui, 1, target);
+    expect(target.querySelector(".sag-lifecycle-badge")?.textContent).toContain("有效");
   });
 
   it("requests lifecycle=all only when Include history is checked", async () => {
@@ -298,11 +356,13 @@ describe("Detail timeline section", () => {
       throw new Error("unexpected");
     });
 
-    const section = await renderTimelineSection(ui, "rec-a", 1);
+    const section = renderTimelineSection(ui, "rec-a", 1);
 
+    await vi.waitFor(() => {
+      expect(section.textContent).toContain("Deployed the robot fleet.");
+    });
     expect(section.textContent).toContain("2026-12-03");
     expect(section.textContent).toContain("occurred_at");
-    expect(section.textContent).toContain("Deployed the robot fleet.");
     const link = section.querySelector<HTMLButtonElement>(".sag-timeline-record")!;
     expect(link.textContent).toBe("Deploy event");
     link.click();
@@ -320,8 +380,10 @@ describe("Detail timeline section", () => {
       coverage: { complete: true, message: "ok" },
     }));
 
-    const section = await renderTimelineSection(ui, "rec-a", 1);
-    expect(section.textContent).toContain("No dated entries");
+    const section = renderTimelineSection(ui, "rec-a", 1);
+    await vi.waitFor(() => {
+      expect(section.textContent).toContain("No dated entries");
+    });
   });
 
   it("shows a retry error on failure and recovers on retry", async () => {
@@ -353,8 +415,10 @@ describe("Detail timeline section", () => {
       };
     });
 
-    const section = await renderTimelineSection(ui, "rec-a", 1);
-    expect(section.textContent).toContain("Failed to load timeline");
+    const section = renderTimelineSection(ui, "rec-a", 1);
+    await vi.waitFor(() => {
+      expect(section.textContent).toContain("Failed to load timeline");
+    });
     const retry = section.querySelector<HTMLButtonElement>("button")!;
     retry.click();
     await vi.waitFor(() => {
@@ -373,8 +437,96 @@ describe("Detail timeline section", () => {
       freshness: { state: "fresh", checkedAt: "2026-12-03T00:00:00.000Z" },
       coverage: { complete: true, message: "ok" },
     }));
-    const section = await renderTimelineSection(ui, "rec-a", 1);
-    expect(section.textContent).toContain("暂无时间线条目");
+    const section = renderTimelineSection(ui, "rec-a", 1);
+    await vi.waitFor(() => {
+      expect(section.textContent).toContain("暂无时间线条目");
+    });
+  });
+
+  it("re-renders section copy in zh-CN after a locale switch", async () => {
+    const empty = () => ({
+      items: [],
+      total: 0,
+      offset: 0,
+      nextOffset: null,
+      snapshot: "s",
+      freshness: { state: "fresh", checkedAt: "2026-12-03T00:00:00.000Z" },
+      coverage: { complete: true, message: "ok" },
+    });
+    bindLocale({ locale: "en" });
+    const enSection = renderTimelineSection(detailUi(empty).ui, "rec-a", 1);
+    await vi.waitFor(() => {
+      expect(enSection.textContent).toContain("No dated entries");
+    });
+
+    bindLocale({ locale: "zh-CN" });
+    const zhSection = renderTimelineSection(detailUi(empty).ui, "rec-a", 1);
+    await vi.waitFor(() => {
+      expect(zhSection.textContent).toContain("暂无时间线条目");
+    });
+  });
+});
+
+describe("Detail page integration", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    bindLocale({ locale: "en" });
+  });
+
+  it("keeps evidence and connections when ontology and timeline fail", async () => {
+    const { ui } = detailUi((op) => {
+      if (op === "record_detail") {
+        return {
+          initialized: true,
+          vaultId: "v1",
+          found: true,
+          record: {
+            id: "rec-a",
+            title: "Alpha detail",
+            kind: "page",
+            type: "decision",
+            path: "decisions/alpha.md",
+            lifecycle: "active",
+            revision: 1,
+            hash: "a".repeat(64),
+            metadata: {},
+            body: "Alpha body",
+          },
+          connections: [
+            {
+              direction: "outgoing",
+              id: "rec-nav",
+              kind: "page",
+              type: "project",
+              title: "Navigation Stack",
+              label: "depends_on",
+            },
+          ],
+          evidenceAnchors: [],
+          evidenceWarnings: [],
+          wikilinkTargets: {},
+          history: [],
+          issues: [],
+        };
+      }
+      throw new Error(`${op} unavailable`);
+    });
+    const target = document.createElement("div");
+
+    await renderDetailView(ui, "rec-a", 1, target);
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain("Alpha detail");
+    });
+    expect(target.textContent).toContain("Navigation Stack");
+    expect(target.textContent).toContain("Evidence anchors");
+    expect(target.querySelector(".sag-lifecycle-section")).not.toBeNull();
+    expect(target.querySelector(".sag-ontology-section")).toBeNull();
+    await vi.waitFor(() => {
+      expect(target.querySelector(".sag-timeline-section")?.textContent).toContain(
+        "Failed to load timeline",
+      );
+    });
   });
 });
 
@@ -399,7 +551,7 @@ describe("Detail lifecycle section", () => {
       (id) => (id === "rec-new" ? "Newer claim" : undefined),
     );
 
-    expect(section.textContent).toContain("superseded");
+    expect(section.textContent).toContain("Superseded");
     expect(section.textContent).toContain("4");
     expect(section.textContent).toContain("abcdef012345");
     expect(section.textContent).toContain("Newer claim");
@@ -446,7 +598,24 @@ describe("Detail lifecycle section", () => {
       { lifecycle: "withdrawn", revision: 1, hash: "d".repeat(64), metadata: {} },
       resolver,
     );
-    expect(withdrawn.textContent).toContain("withdrawn");
+    expect(withdrawn.textContent).toContain("Withdrawn");
     expect(withdrawn.textContent).toContain("retained for audit");
+  });
+
+  it("re-renders lifecycle copy in zh-CN after a locale switch", () => {
+    const { ui } = detailUi(() => {
+      throw new Error("unexpected");
+    });
+    const record = {
+      lifecycle: "superseded",
+      revision: 2,
+      hash: "e".repeat(64),
+      metadata: { superseded_by: "rec-new" },
+    };
+    bindLocale({ locale: "en" });
+    expect(renderLifecycleSection(ui, record).textContent).toContain("Superseded");
+
+    bindLocale({ locale: "zh-CN" });
+    expect(renderLifecycleSection(ui, record).textContent).toContain("已取代");
   });
 });

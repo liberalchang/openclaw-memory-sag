@@ -273,17 +273,15 @@ export async function renderDetailView(
   }
   const resolveTitle = (id: string): string | undefined => titleById.get(id);
 
-  const [ontologySection, timelineSection] = await Promise.all([
-    renderOntologySection(ui, r.type),
-    renderTimelineSection(ui, r.id, gen),
-  ]);
-  if (!live(gen)) {
-    return;
-  }
-  if (ontologySection) {
-    wrap.append(ontologySection);
-  }
+  // Mount the timeline immediately; its body loads asynchronously. Ontology is also
+  // non-blocking so a slow/hanging definition lookup cannot delay the inspector.
+  const timelineSection = renderTimelineSection(ui, r.id, gen);
   wrap.append(timelineSection, renderLifecycleSection(ui, r, resolveTitle));
+  void renderOntologySection(ui, r.type).then((ontologySection) => {
+    if (ontologySection && live(gen)) {
+      wrap.insertBefore(ontologySection, timelineSection);
+    }
+  });
 
   const evidenceSection = el("section", undefined, "sag-detail-section");
   evidenceSection.append(el("h3", t("sag.record.evidenceHeading"), "sag-eyebrow"));

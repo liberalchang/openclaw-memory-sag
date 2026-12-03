@@ -171,9 +171,10 @@ export async function renderBrowseView(
         titleLine.append(chip(rec.primitive, "sag-chip sag-chip-muted"));
       }
       const lifecycleLabel = t(`sag.browse.lifecycle.${rec.lifecycle}`);
-      const mergedTarget = rec.mergedInto
-        ? (titleById.get(rec.mergedInto) ?? rec.mergedInto)
-        : undefined;
+      const mergedTarget =
+        rec.mergedInto && titleById.has(rec.mergedInto)
+          ? titleById.get(rec.mergedInto)
+          : undefined;
       const badge = el(
         "span",
         rec.lifecycle === "merged" && mergedTarget
@@ -223,13 +224,20 @@ export async function renderBrowseView(
       if (via.length > 0) {
         const viaWrap = el("div", undefined, "sag-via-chain");
         for (const item of via) {
-          const target = button(
-            titleById.get(item.id) ?? item.id,
-            () => openRecord(item.id),
-            "sag-link-button sag-via-target",
-          );
-          target.title = item.id;
-          viaWrap.append(el("span", `${item.label} `, "sag-muted"), target);
+          viaWrap.append(el("span", `${item.label} `, "sag-muted"));
+          const resolvedTitle = titleById.get(item.id);
+          if (resolvedTitle !== undefined) {
+            const target = button(
+              resolvedTitle,
+              () => openRecord(item.id),
+              "sag-link-button sag-via-target",
+            );
+            target.title = item.id;
+            viaWrap.append(target);
+          } else {
+            // Not part of the current page: keep the raw ID non-interactive.
+            viaWrap.append(el("span", item.id, "sag-mono sag-via-target-missing"));
+          }
         }
         li.append(viaWrap);
       }

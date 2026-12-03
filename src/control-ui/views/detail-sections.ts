@@ -51,7 +51,10 @@ export function renderLifecycleSection(
 
   const facts = el("div", undefined, "sag-inline-facts sag-lifecycle-facts");
   facts.append(
-    chip(record.lifecycle, `sag-lifecycle-badge sag-lifecycle-${record.lifecycle}`),
+    chip(
+      t(`sag.browse.lifecycle.${record.lifecycle}`),
+      `sag-lifecycle-badge sag-lifecycle-${record.lifecycle}`,
+    ),
     el("span", t("sag.record.revision", { revision: String(record.revision) }), "sag-muted"),
     el("code", record.hash.slice(0, 12), "sag-muted sag-mono"),
   );
@@ -156,14 +159,15 @@ export async function renderOntologySection(
 }
 
 /**
- * Render the record timeline section. Failures surface a localized Retry control
- * inside the section and never reject, so the detail page still renders.
+ * Render the record timeline section and start loading its body in the background.
+ * Failures surface a localized Retry control inside the section and never reject,
+ * so a slow or hanging timeline never delays the rest of the inspector.
  */
-export async function renderTimelineSection(
+export function renderTimelineSection(
   ui: SagUiController,
   recordId: string,
   gen: number,
-): Promise<HTMLElement> {
+): HTMLElement {
   const section = el("section", undefined, "sag-detail-section sag-timeline-section");
   section.append(el("h3", t("sag.record.timelineHeading"), "sag-eyebrow"));
   const body = el("div");
@@ -215,6 +219,6 @@ export async function renderTimelineSection(
     }
   };
 
-  await load();
+  void load();
   return section;
 }
