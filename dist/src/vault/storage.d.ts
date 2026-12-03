@@ -57,6 +57,8 @@ export type VaultReceipt = {
     };
     gitToken?: string;
     budget?: PageBudgetRejection;
+    /** Lifecycle action report persisted so an idempotent replay returns identical output. */
+    report?: unknown;
 };
 export type SupersedeReport = {
     byId: string;

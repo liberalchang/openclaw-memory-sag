@@ -1,5 +1,18 @@
 import { buildLifecycleRevision, computeLifecycleImpact, mergeRedirects, } from "./lifecycle.js";
 import { canonicalJson, digest, hashMatches, parseMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
+const LIFECYCLE_REQUEST_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+/**
+ * Lifecycle mutations persist their request id in `lifecycle_change` and `merged_from`,
+ * whose stored patterns only accept a UUID; reject anything else before publishing.
+ */
+export function assertLifecycleRequestId(requestId) {
+    if (requestId === undefined) {
+        return;
+    }
+    if (!LIFECYCLE_REQUEST_ID.test(requestId)) {
+        throw new Error("Lifecycle actions require a lowercase UUID requestId. No publication accepted.");
+    }
+}
 /** True when `actual` starts with a 16-64 character lowercase hex prefix `expected`. */
 export function hashPrefixMatches(actual, expected) {
     const a = actual.trim().toLowerCase();

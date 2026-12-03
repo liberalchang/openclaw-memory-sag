@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { Check } from "typebox/value";
 import { AccessDeniedError } from "../src/access.js";
+import { contract } from "../src/contract.js";
+import { parseMarkdownRecord } from "../src/vault/model.js";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { createMemorySagService } from "../src/service.js";
 import { StorageHost } from "../src/storage/host.js";
@@ -73,6 +76,42 @@ async function fenceOf(
     expectedHash: res.record.hash,
   };
 }
+
+describe("sag_lifecycle request ids", () => {
+  it("requires a UUID request id for lifecycle actions and rejects longer ids at runtime", async () => {
+    const input = {
+      action: "supersede",
+      requestId: "r".repeat(70),
+      by: { id: "record-a", expectedRevision: 1, expectedHash: "a".repeat(64) },
+      superseded: [{ id: "record-b", expectedRevision: 1, expectedHash: "b".repeat(64) }],
+      reason: "uuid guard",
+    };
+    expect(Check(contract.operations.lifecycle.input, input)).toBe(false);
+    expect(
+      Check(contract.operations.lifecycle.input, { ...input, requestId: rid() }),
+    ).toBe(true);
+
+    const { dir, db, vault, access } = setup();
+    try {
+      const page = await savePage(vault, access, { type: "project", title: "UUID", body: "x" });
+      const [a, by] = await rememberClaim(vault, access, [
+        { kind: "fact", text: "old", entities: [page.id] },
+        { kind: "fact", text: "new", entities: [page.id] },
+      ]);
+      await expect(
+        vault.supersede(access, {
+          requestId: "r".repeat(70),
+          by: await fenceOf(vault, access, by!),
+          superseded: [await fenceOf(vault, access, a!)],
+          reason: "runtime uuid guard",
+        }),
+      ).rejects.toThrow(/UUID/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("sag_lifecycle supersede", () => {
   it("supersedes several active claims, hides them from current reads, and keeps audit metadata", async () => {
@@ -317,7 +356,7 @@ describe("sag_lifecycle merge", () => {
         aliases: ["一号"],
         tags: ["legacy"],
         fields: { status: "paused", priority: "high" },
-        evidence: [LIB("two")],
+        evidence: [LIB("one"), LIB("two")],
       });
       const claim = await rememberClaim(vault, access, [
         { kind: "fact", text: "AGV-01 负责导航", entities: [absorbed.id] },
@@ -347,6 +386,10 @@ describe("sag_lifecycle merge", () => {
       expect(survivorAfter.metadata.evidence?.map((e) => e.path)).toEqual(
         expect.arrayContaining(["docs/one.md", "docs/two.md", "docs/three.md"]),
       );
+      // Evidence the survivor already holds is not duplicated.
+      expect(
+        survivorAfter.metadata.evidence?.filter((e) => e.path === "docs/one.md"),
+      ).toHaveLength(1);
       expect(survivorAfter.metadata.merged_from?.[0]).toMatchObject({
         id: absorbed.id,
         added: expect.objectContaining({ aliases: expect.arrayContaining(["AGV 一号"]) }),
@@ -364,6 +407,40 @@ describe("sag_lifecycle merge", () => {
       const redirectClaim = await vault.record(access, { id: claim[0]! });
       expect(redirectClaim.record!.metadata.entities).toEqual([survivor.id]);
       expect(redirectClaim.record!.redirected).toEqual({ [absorbed.id!]: survivor.id! });
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("replays a merge with the identical report and rejects a stale ontology fingerprint", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const survivor = await savePage(vault, access, { type: "project", title: "RP1", body: "x" });
+      const absorbed = await savePage(vault, access, { type: "project", title: "RP2", body: "y" });
+      const input = {
+        requestId: rid(),
+        survivor: await fenceOf(vault, access, survivor.id!),
+        absorbed: await fenceOf(vault, access, absorbed.id!),
+        evidence: [LIB("replay")],
+        reason: "replay",
+      };
+      const first = await vault.mergePages(access, input);
+      const second = await vault.mergePages(access, input);
+      expect(second.receipt).toEqual(first.receipt);
+      expect(second.report).toEqual(first.report);
+
+      const p3 = await savePage(vault, access, { type: "project", title: "RP3", body: "z" });
+      const p4 = await savePage(vault, access, { type: "project", title: "RP4", body: "w" });
+      await expect(
+        vault.mergePages(access, {
+          requestId: rid(),
+          survivor: await fenceOf(vault, access, p3.id!),
+          absorbed: await fenceOf(vault, access, p4.id!),
+          expectedOntologyFingerprint: "0".repeat(64),
+          reason: "stale ontology",
+        }),
+      ).rejects.toThrow(/Ontology changed/i);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -566,6 +643,141 @@ describe("sag_lifecycle unmerge", () => {
     }
   });
 
+  it("restores the old id across record, records, search, and timeline after unmerge (StorageHost)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-unmerge-host-"));
+    const host = new StorageHost({
+      storeKey: "default",
+      vaultId: "default-1",
+      storeDir: path.join(dir, "store"),
+      stateDbPath: path.join(dir, "state.sqlite"),
+      vaultDir: path.join(dir, "vault"),
+    });
+    const access: VaultStorageAccess = {
+      agentId: "main",
+      storeKey: "default",
+      scope: { visibility: "private" as const },
+      canReadLibrary: true,
+      assertCurrent: () => {},
+    };
+    try {
+      const survivor = await host.savePage(access, {
+        requestId: rid(),
+        type: "person",
+        title: "王五",
+        body: "主档",
+      });
+      const absorbed = await host.savePage(access, {
+        requestId: rid(),
+        type: "person",
+        title: "王五（旧档）",
+        body: "旧档",
+        aliases: ["老王"],
+      });
+      const claim = await host.remember(access, {
+        requestId: rid(),
+        items: [
+          {
+            kind: "fact",
+            text: "王五负责标定",
+            entities: [absorbed.id],
+            occurred_at: "2026-12-01",
+          },
+        ],
+      });
+      await host.mergePages(access, {
+        requestId: rid(),
+        survivor: await fenceOf(host.vault, access, survivor.id!),
+        absorbed: await fenceOf(host.vault, access, absorbed.id!),
+        reason: "merge",
+      });
+      const all = await host.vault.records(access, { lifecycle: "all" });
+      const mergedSurvivor = all.records.find((record) => record.id === survivor.id)!;
+      const mergedPage = all.records.find((record) => record.id === absorbed.id)!;
+      await host.unmergePages(access, {
+        requestId: rid(),
+        merged: {
+          id: mergedPage.id,
+          expectedRevision: mergedPage.revision,
+          expectedHash: mergedPage.hash,
+        },
+        survivor: {
+          id: mergedSurvivor.id,
+          expectedRevision: mergedSurvivor.revision,
+          expectedHash: mergedSurvivor.hash,
+        },
+        reason: "unmerge",
+      });
+
+      const restored = await host.record(access, { id: absorbed.id! });
+      expect(restored.record!.id).toBe(absorbed.id);
+      const listed = await host.records(access, {});
+      expect(listed.records.map((record) => record.id)).toContain(absorbed.id);
+      const hits = await host.searchFts(access, { query: "老王", limit: 20 });
+      expect(hits.some((hit) => hit.sourceId === absorbed.id)).toBe(true);
+      const chronicle = await host.chronicle(access, { entity: absorbed.id!, order: "asc" });
+      expect(chronicle.items.map((item) => item.record.id)).toContain(claim.recordIds![0]);
+      expect(chronicle.items[0]!.entities).toEqual([absorbed.id]);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes an untouched copied field and replays the original unmerge report", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const survivor = await savePage(vault, access, {
+        type: "project",
+        title: "UF-S",
+        body: "s",
+        fields: { status: "active" },
+      });
+      const absorbed = await savePage(vault, access, {
+        type: "project",
+        title: "UF-A",
+        body: "a",
+        fields: { priority: "high" },
+      });
+      await vault.mergePages(access, {
+        requestId: rid(),
+        survivor: await fenceOf(vault, access, survivor.id!),
+        absorbed: await fenceOf(vault, access, absorbed.id!),
+        reason: "merge",
+      });
+      const all = await vault.records(access, { lifecycle: "all" });
+      const mergedSurvivor = all.records.find((record) => record.id === survivor.id)!;
+      const mergedPage = all.records.find((record) => record.id === absorbed.id)!;
+      const input = {
+        requestId: rid(),
+        merged: {
+          id: mergedPage.id,
+          expectedRevision: mergedPage.revision,
+          expectedHash: mergedPage.hash,
+        },
+        survivor: {
+          id: mergedSurvivor.id,
+          expectedRevision: mergedSurvivor.revision,
+          expectedHash: mergedSurvivor.hash,
+        },
+        reason: "unmerge untouched field",
+      };
+      const first = await vault.unmergePages(access, input);
+      const second = await vault.unmergePages(access, input);
+      expect(second.receipt).toEqual(first.receipt);
+      expect(second.report).toEqual(first.report);
+      expect(first.report.aliases.length).toBeGreaterThan(0);
+
+      const survivorAfter = (await vault.records(access, { lifecycle: "all" })).records.find(
+        (record) => record.id === survivor.id,
+      )!;
+      expect(survivorAfter.metadata.fields).toEqual({ status: "active" });
+      expect(survivorAfter.metadata.fields?.priority).toBeUndefined();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects non-merged targets and a survivor mismatch", async () => {
     const { dir, db, vault, access } = setup();
     try {
@@ -654,6 +866,50 @@ describe("sag_lifecycle recall", () => {
       expect(cleared.report.cleared).toBe(true);
       const after = (await vault.record(access, { id: page.id! })).record!;
       expect(after.metadata.recall).toBeUndefined();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects recall on merged and withdrawn targets", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const survivor = await savePage(vault, access, { type: "project", title: "RS", body: "x" });
+      const absorbed = await savePage(vault, access, { type: "project", title: "RA", body: "y" });
+      await vault.mergePages(access, {
+        requestId: rid(),
+        survivor: await fenceOf(vault, access, survivor.id!),
+        absorbed: await fenceOf(vault, access, absorbed.id!),
+        reason: "merge for recall guard",
+      });
+      const merged = (await vault.records(access, { lifecycle: "all" })).records.find(
+        (record) => record.id === absorbed.id,
+      )!;
+      await expect(
+        vault.setRecall(access, {
+          requestId: rid(),
+          id: merged.id,
+          expectedRevision: merged.revision,
+          expectedHash: merged.hash,
+          set: { summary: "merged" },
+        }),
+      ).rejects.toThrow(/merged|active/i);
+
+      const claim = await rememberClaim(vault, access, [{ kind: "fact", text: "withdraw me" }]);
+      const before = (await vault.record(access, { id: claim[0]! })).record!;
+      await vault.withdraw(access, { requestId: rid(), id: claim[0]!, reason: "gone" });
+      const raw = await vault.readRawFile(access, before.path);
+      const withdrawn = parseMarkdownRecord(raw, before.path);
+      await expect(
+        vault.setRecall(access, {
+          requestId: rid(),
+          id: withdrawn.id,
+          expectedRevision: withdrawn.revision,
+          expectedHash: withdrawn.hash,
+          set: { summary: "withdrawn" },
+        }),
+      ).rejects.toThrow(/withdrawn|active/i);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -832,6 +1088,31 @@ describe("sag_lifecycle verify", () => {
     }
   });
 
+  it("rejects a snapshot taken before the Vault changed", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const page = await savePage(vault, access, { type: "project", title: "Snap", body: "x" });
+      const first = await vault.verifyRecords(access, { records: [{ id: page.id! }] });
+      await vault.editBody(access, {
+        requestId: rid(),
+        id: page.id!,
+        expectedRevision: page.revision!,
+        expectedHash: page.hash!,
+        reason: "change",
+        append: "\nmore",
+      });
+      await expect(
+        vault.verifyRecords(access, {
+          records: [{ id: page.id! }],
+          snapshot: first.snapshot,
+        }),
+      ).rejects.toThrow(/snapshot changed/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reports missing and ineligible records", async () => {
     const { dir, db, vault, access } = setup();
     try {
@@ -912,6 +1193,11 @@ describe("sag_lifecycle ACL", () => {
         title: "私密档案",
         body: "x",
       });
+      const otherPrivatePage = await savePage(vault, access, {
+        type: "person",
+        title: "私密档案二",
+        body: "y",
+      });
       const conversationAccess: VaultStorageAccess = {
         agentId: "main",
         storeKey: "default",
@@ -928,13 +1214,13 @@ describe("sag_lifecycle ACL", () => {
             expectedHash: privatePage.hash!,
           },
           absorbed: {
-            id: privatePage.id!,
-            expectedRevision: privatePage.revision!,
-            expectedHash: privatePage.hash!,
+            id: otherPrivatePage.id!,
+            expectedRevision: otherPrivatePage.revision!,
+            expectedHash: otherPrivatePage.hash!,
           },
           reason: "cross-partition",
         }),
-      ).rejects.toThrow(/unavailable|not found|itself/i);
+      ).rejects.toThrow(/unavailable|not found/i);
     } finally {
       db.close();
       rmSync(d2, { recursive: true, force: true });

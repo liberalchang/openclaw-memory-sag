@@ -90,6 +90,11 @@ export type LifecycleChange = {
     actor: string;
     at: string;
 };
+/**
+ * Lifecycle mutations persist their request id in `lifecycle_change` and `merged_from`,
+ * whose stored patterns only accept a UUID; reject anything else before publishing.
+ */
+export declare function assertLifecycleRequestId(requestId: string | undefined): void;
 /** True when `actual` starts with a 16-64 character lowercase hex prefix `expected`. */
 export declare function hashPrefixMatches(actual: string, expected: string): boolean;
 /** Resolve and check one exact record fence. */

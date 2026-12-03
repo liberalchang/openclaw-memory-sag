@@ -424,6 +424,10 @@ const LastSeenOutputSchema = Type.Object({
     freshness: ChronicleFreshnessSchema,
     sources: Type.Optional(Type.Array(TemporalReferenceSchema, { maxItems: 100 })),
 });
+const LifecycleRequestIdSchema = Type.String({
+    pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+    description: "Lowercase UUID per distinct lifecycle mutation; reuse only with the identical payload after an uncertain response.",
+});
 const RecordFenceSchema = Type.Object({
     id: RecordIdSchema,
     expectedRevision: Type.Integer({ minimum: 1 }),
@@ -448,7 +452,7 @@ const MergeReportSchema = Type.Object({
 }, { additionalProperties: false });
 const SupersedeLifecycleInputSchema = Type.Object({
     action: Type.Literal("supersede"),
-    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    requestId: LifecycleRequestIdSchema,
     expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
     expectedOntologyFingerprint: Type.Optional(Sha256Schema),
     by: RecordFenceSchema,
@@ -458,7 +462,7 @@ const SupersedeLifecycleInputSchema = Type.Object({
 }, { additionalProperties: false });
 const MergeLifecycleInputSchema = Type.Object({
     action: Type.Literal("merge"),
-    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    requestId: LifecycleRequestIdSchema,
     expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
     expectedOntologyFingerprint: Type.Optional(Sha256Schema),
     survivor: RecordFenceSchema,
@@ -470,7 +474,7 @@ const MergeLifecycleInputSchema = Type.Object({
 }, { additionalProperties: false });
 const UnmergeLifecycleInputSchema = Type.Object({
     action: Type.Literal("unmerge"),
-    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    requestId: LifecycleRequestIdSchema,
     expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
     merged: RecordFenceSchema,
     survivor: RecordFenceSchema,
@@ -484,7 +488,7 @@ const RecallSetSchema = Type.Object({
 }, { additionalProperties: false });
 const RecallTargetFields = {
     action: Type.Literal("recall"),
-    requestId: Type.String({ minLength: 8, maxLength: 128 }),
+    requestId: LifecycleRequestIdSchema,
     expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
     id: RecordIdSchema,
     expectedRevision: Type.Integer({ minimum: 1 }),
@@ -496,7 +500,7 @@ const RecallLifecycleInputSchema = Type.Union([
 ]);
 const VerifyLifecycleInputSchema = Type.Object({
     action: Type.Literal("verify"),
-    requestId: Type.Optional(Type.String({ minLength: 8, maxLength: 128 })),
+    requestId: Type.Optional(LifecycleRequestIdSchema),
     expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
     records: Type.Array(Type.Object({
         id: RecordIdSchema,
