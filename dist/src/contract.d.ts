@@ -789,6 +789,162 @@ export declare const contract: {
                 }>;
             }>;
         };
+        scribe_status: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{}>;
+            output: Type.TObject<{
+                checkpoints: Type.TArray<Type.TObject<{
+                    sessionKey: Type.TString;
+                    through: Type.TInteger;
+                    listedAt: Type.TOptional<Type.TInteger>;
+                    updatedAt: Type.TInteger;
+                    requestId: Type.TOptional<Type.TString>;
+                }>>;
+            }>;
+        };
+        scribe_plan_conversations: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                sources: Type.TArray<Type.TObject<{
+                    sessionKey: Type.TString;
+                    updatedAt: Type.TInteger;
+                }>>;
+            }>;
+            output: Type.TObject<{
+                pending: Type.TArray<Type.TString>;
+                previousCursors: Type.TOptional<Type.TArray<Type.TObject<{
+                    sessionKey: Type.TString;
+                    through: Type.TInteger;
+                }>>>;
+                covered: Type.TArray<Type.TObject<{
+                    sessionKey: Type.TString;
+                    through: Type.TInteger;
+                    updatedAt: Type.TInteger;
+                    requestId: Type.TOptional<Type.TString>;
+                }>>;
+            }>;
+        };
+        scribe_finish_conversation: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                sessionKey: Type.TString;
+                through: Type.TInteger;
+                lessons: Type.TArray<Type.TObject<{
+                    kind: Type.TUnion<[Type.TLiteral<"fact">, Type.TLiteral<"preference">, Type.TLiteral<"decision">, Type.TLiteral<"commitment">, Type.TLiteral<"event">, Type.TLiteral<"belief">]>;
+                    text: Type.TString;
+                    entities: Type.TOptional<Type.TArray<Type.TString>>;
+                    subject: Type.TOptional<Type.TString>;
+                    about: Type.TOptional<Type.TString>;
+                    infer_subject: Type.TOptional<Type.TBoolean>;
+                    origin: Type.TOptional<Type.TUnion<[Type.TLiteral<"source">, Type.TLiteral<"user_belief">, Type.TLiteral<"agent_inference">]>>;
+                    occurred_at: Type.TOptional<Type.TString>;
+                    due_at: Type.TOptional<Type.TString>;
+                    valid_from: Type.TOptional<Type.TString>;
+                    valid_until: Type.TOptional<Type.TString>;
+                    expires_at: Type.TOptional<Type.TString>;
+                    owner: Type.TOptional<Type.TString>;
+                    attribution: Type.TOptional<Type.TString>;
+                    evidence: Type.TOptional<Type.TArray<Type.TObject<{
+                        sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                        source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                        fileId: Type.TOptional<Type.TString>;
+                        file_id: Type.TOptional<Type.TString>;
+                        source: Type.TOptional<Type.TString>;
+                        path: Type.TString;
+                        sha256: Type.TString;
+                        start_line: Type.TOptional<Type.TInteger>;
+                        end_line: Type.TOptional<Type.TInteger>;
+                        startLine: Type.TOptional<Type.TInteger>;
+                        endLine: Type.TOptional<Type.TInteger>;
+                        start_byte: Type.TOptional<Type.TInteger>;
+                        end_byte: Type.TOptional<Type.TInteger>;
+                        startByte: Type.TOptional<Type.TInteger>;
+                        endByte: Type.TOptional<Type.TInteger>;
+                        filename: Type.TOptional<Type.TString>;
+                        mediaType: Type.TOptional<Type.TString>;
+                        size: Type.TOptional<Type.TInteger>;
+                        attribution: Type.TOptional<Type.TString>;
+                        quote: Type.TOptional<Type.TString>;
+                    }>>>;
+                    dependencies: Type.TOptional<Type.TArray<Type.TString>>;
+                    excerpt: Type.TString;
+                }>>;
+            }>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                receipt: Type.TObject<{
+                    requestId: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    at: Type.TString;
+                    message: Type.TString;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">, Type.TLiteral<"publishBatch">]>>;
+                    items: Type.TOptional<Type.TArray<Type.TObject<{
+                        key: Type.TString;
+                        id: Type.TString;
+                        path: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                    }>>>;
+                    targetId: Type.TOptional<Type.TString>;
+                    replacementId: Type.TOptional<Type.TString>;
+                    reason: Type.TOptional<Type.TString>;
+                    impact: Type.TOptional<Type.TObject<{
+                        items: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            title: Type.TString;
+                            kind: Type.TString;
+                            direct: Type.TBoolean;
+                        }>>;
+                        total: Type.TInteger;
+                        message: Type.TString;
+                    }>>;
+                    ontologyFingerprint: Type.TOptional<Type.TString>;
+                    indexed: Type.TLiteral<false>;
+                    git: Type.TOptional<Type.TObject<{
+                        state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                        commit: Type.TOptional<Type.TString>;
+                        message: Type.TString;
+                    }>>;
+                    gitToken: Type.TOptional<Type.TString>;
+                    budget: Type.TOptional<Type.TObject<{
+                        limit: Type.TInteger;
+                        actual: Type.TInteger;
+                        largestSections: Type.TArray<Type.TObject<{
+                            heading: Type.TString;
+                            chars: Type.TInteger;
+                        }>>;
+                    }>>;
+                }>;
+                alreadyPublished: Type.TOptional<Type.TLiteral<true>>;
+                sessionKey: Type.TString;
+                through: Type.TInteger;
+            }>;
+        };
         save_page: {
             kind: "action";
             description: string;

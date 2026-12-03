@@ -3,7 +3,7 @@ import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/ancho
 import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
-import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
+import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type ConversationPlanInput, type ConversationPlanOutput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type FinishConversationInput, type FinishConversationOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type ScribeStatusOutput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
@@ -123,6 +123,12 @@ export declare class StorageHost {
     savePage(access: VaultStorageAccess, input: SavePageInput): Promise<import("../vault/storage.js").VaultReceipt>;
     /** Remember claims and update FTS5, `evidence_anchors`, and `session_activity`. */
     remember(access: VaultStorageAccess, input: RememberInput): Promise<import("../vault/storage.js").RememberOutput>;
+    /** List conversation-scribe checkpoints for a private scope (read-only). */
+    scribeStatus(access: VaultStorageAccess): Promise<ScribeStatusOutput>;
+    /** Plan in-scope conversation sources against saved checkpoints (read-only). */
+    planConversations(access: VaultStorageAccess, input: ConversationPlanInput): Promise<ConversationPlanOutput>;
+    /** Finish a conversation window and refresh derived indexes on a fresh publication. */
+    finishConversation(access: VaultStorageAccess, input: FinishConversationInput): Promise<FinishConversationOutput>;
     /** Create an evidenced Relationship and refresh derived indexes after a published change. */
     createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
     /** Publish a batch atomically and refresh derived indexes after a published change. */

@@ -32,6 +32,8 @@ export declare const STATE_SCHEMA: SchemaDefinition;
 export declare function ensureChronicleSchema(db: DatabaseSync): void;
 /** Idempotently create the rebuildable batch source-receipt projection table. */
 export declare function ensureSourceReceiptsSchema(db: DatabaseSync): void;
+/** Idempotently create the rebuildable conversation-scribe checkpoint projection table. */
+export declare function ensureConversationCheckpointsSchema(db: DatabaseSync): void;
 /** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export declare function ensureStateSchema(db: DatabaseSync): void;
 //# sourceMappingURL=state-schema.d.ts.map

@@ -8,11 +8,13 @@ import type {
   AttachFileInput,
   AttachInput,
   ConnectionsQueryInput,
+  ConversationPlanInput,
   CorrectInput,
   CreateRelationshipInput,
   EditBodyInput,
   EvidenceReadInput,
   ExtractSectionInput,
+  FinishConversationInput,
   MergeInput,
   PublishBatchInput,
   RecallInput,
@@ -95,6 +97,12 @@ async function dispatchRpc(
       return activeHost.savePage(access!, args.input as SavePageInput);
     case "remember":
       return activeHost.remember(access!, args.input as RememberInput);
+    case "scribeStatus":
+      return activeHost.scribeStatus(access!);
+    case "planConversations":
+      return activeHost.planConversations(access!, args.input as ConversationPlanInput);
+    case "finishConversation":
+      return activeHost.finishConversation(access!, args.input as FinishConversationInput);
     case "createRelationship":
       return activeHost.createRelationship(access!, args.input as CreateRelationshipInput);
     case "publishBatch":

@@ -706,6 +706,32 @@ const ExploreEvidenceSnippetSchema = Type.Object({
     endLine: Type.Integer(),
     text: Type.String(),
 }, { additionalProperties: false });
+const ScribeCheckpointSchema = Type.Object({
+    sessionKey: Type.String(),
+    through: Type.Integer(),
+    listedAt: Type.Optional(Type.Integer()),
+    updatedAt: Type.Integer(),
+    requestId: Type.Optional(Type.String()),
+}, { additionalProperties: false });
+const ScribeLessonInputSchema = Type.Object({
+    kind: ClaimKindSchema,
+    text: Type.String({ minLength: 1, maxLength: 10_000 }),
+    entities: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
+    subject: Type.Optional(Type.String({ maxLength: 200 })),
+    about: Type.Optional(Type.String({ maxLength: 200 })),
+    infer_subject: Type.Optional(Type.Boolean()),
+    origin: Type.Optional(AssertionOriginSchema),
+    occurred_at: Type.Optional(Type.String({ pattern: SOURCE_DATE_PATTERN })),
+    due_at: Type.Optional(Type.String({ maxLength: 40 })),
+    valid_from: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+    valid_until: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+    expires_at: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+    owner: Type.Optional(RecordIdSchema),
+    attribution: Type.Optional(Type.String({ maxLength: 1000 })),
+    evidence: Type.Optional(Type.Array(VaultEvidenceInputSchema, { maxItems: 20 })),
+    dependencies: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
+    excerpt: Type.String({ minLength: 1, maxLength: 50_000 }),
+}, { additionalProperties: false });
 /**
  * Full TypeBox feature contract for `memory-sag` covering all 25 `sag_*`
  * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.
@@ -1163,6 +1189,68 @@ export const contract = defineContract({
                 git: VaultReceiptSchema.properties.git,
                 receipt: VaultReceiptSchema,
             }),
+        },
+        scribe_status: {
+            kind: "query",
+            description: "List this private scope's conversation-scribe checkpoints, including the last learned time and publication request id.",
+            tool: {
+                name: "sag_scribe_status",
+                description: "List conversation learning checkpoints for the current private scope.",
+                sideEffecting: false,
+                profiles: ["coding"],
+            },
+            input: Type.Object({}, { additionalProperties: false }),
+            output: Type.Object({
+                checkpoints: Type.Array(ScribeCheckpointSchema),
+            }, { additionalProperties: false }),
+        },
+        scribe_plan_conversations: {
+            kind: "query",
+            description: "Plan a page of in-scope conversation sources: reports covered windows, pending windows, and previous cursors without advancing any checkpoint or granting history access.",
+            tool: {
+                name: "sag_scribe_plan_conversations",
+                description: "Compare selected conversation sources with saved checkpoints.",
+                sideEffecting: false,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                sources: Type.Array(Type.Object({
+                    sessionKey: Type.String({ minLength: 1, maxLength: 512, pattern: "^\\S+$" }),
+                    updatedAt: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+                }, { additionalProperties: false }), { maxItems: 200 }),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                pending: Type.Array(Type.String()),
+                previousCursors: Type.Optional(Type.Array(Type.Object({ sessionKey: Type.String(), through: Type.Integer() }, { additionalProperties: false }))),
+                covered: Type.Array(Type.Object({
+                    sessionKey: Type.String(),
+                    through: Type.Integer(),
+                    updatedAt: Type.Integer(),
+                    requestId: Type.Optional(Type.String()),
+                }, { additionalProperties: false })),
+            }, { additionalProperties: false }),
+        },
+        scribe_finish_conversation: {
+            kind: "action",
+            description: "Finish one fully read conversation window. Publishes its excerpt-backed lessons and checkpoint together; an empty lessons array records only the checkpoint.",
+            tool: {
+                name: "sag_scribe_finish_conversation",
+                description: "Atomically publish learned conversation lessons and their checkpoint.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                sessionKey: Type.String({ minLength: 1, maxLength: 512, pattern: "^\\S+$" }),
+                through: Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 }),
+                lessons: Type.Array(ScribeLessonInputSchema, { maxItems: 24 }),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                receipt: VaultReceiptSchema,
+                alreadyPublished: Type.Optional(Type.Literal(true)),
+                sessionKey: Type.String(),
+                through: Type.Integer(),
+            }, { additionalProperties: false }),
         },
         save_page: {
             kind: "action",

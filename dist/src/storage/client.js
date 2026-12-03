@@ -48,6 +48,15 @@ export class StorageClient {
     remember(access, input) {
         return this.callWithAccess("remember", access, { input });
     }
+    scribeStatus(access) {
+        return this.callWithAccess("scribeStatus", access);
+    }
+    planConversations(access, input) {
+        return this.callWithAccess("planConversations", access, { input });
+    }
+    finishConversation(access, input) {
+        return this.callWithAccess("finishConversation", access, { input });
+    }
     createRelationship(access, input) {
         return this.callWithAccess("createRelationship", access, { input });
     }

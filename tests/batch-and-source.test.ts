@@ -784,7 +784,7 @@ describe("batch tool surface and access control", () => {
     const sagTools = Object.values(contract.operations)
       .map((op) => op.tool?.name)
       .filter((name): name is string => Boolean(name));
-    expect(sagTools).toHaveLength(36);
+    expect(sagTools).toHaveLength(39);
     expect(contract.operations.publish_batch).toBeDefined();
     expect(contract.operations.source_check).toBeDefined();
 

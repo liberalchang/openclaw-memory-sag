@@ -241,6 +241,31 @@ export class StorageHost {
         }
         return out;
     }
+    /** List conversation-scribe checkpoints for a private scope (read-only). */
+    scribeStatus(access) {
+        return this.vault.scribeStatus(access);
+    }
+    /** Plan in-scope conversation sources against saved checkpoints (read-only). */
+    planConversations(access, input) {
+        return this.vault.planConversations(access, input);
+    }
+    /** Finish a conversation window and refresh derived indexes on a fresh publication. */
+    async finishConversation(access, input) {
+        const out = await this.vault.finishConversation(access, input);
+        if (out.receipt.state === "published" && !out.alreadyPublished) {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "finishConversation", `Finished conversation window ${input.sessionKey}`, {
+                sessionKey: input.sessionKey,
+                through: input.through,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "finishConversation", {
+                sessionKey: input.sessionKey,
+                through: input.through,
+            });
+        }
+        return out;
+    }
     /** Create an evidenced Relationship and refresh derived indexes after a published change. */
     async createRelationship(access, input) {
         const out = await this.vault.createRelationship(access, input);

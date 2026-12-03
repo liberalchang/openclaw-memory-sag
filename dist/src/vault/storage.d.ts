@@ -11,6 +11,16 @@ export type { PublishBatchInput, PublishBatchOutput, PublishBatchReport, Publish
 import { type AnnotationChanges } from "./structured-ops.js";
 import { type OntologyViewInput, type OntologyViewOutput } from "../ontology/view.js";
 import { type ScanIssue } from "./scanner.js";
+import { type ConversationPlanInput, type ConversationPlanOutput, type FinishConversationInput, type ScribeStatusOutput } from "./conversations.js";
+export type { ConversationCheckpoint, ConversationPlanInput, ConversationPlanOutput, FinishConversationInput, FinishLessonInput, ScribeCheckpoint, ScribeStatusOutput, } from "./conversations.js";
+/** Result of finishing one conversation window (receipt is a full Vault receipt). */
+export type FinishConversationOutput = {
+    ok: boolean;
+    receipt: VaultReceipt;
+    alreadyPublished?: true;
+    sessionKey: string;
+    through: number;
+};
 /** Flexible caller access token compatible with `VaultAccess` (defaulting `readOnly` to `false`). */
 export type VaultStorageAccess = Omit<VaultAccess, "readOnly"> & {
     readOnly?: boolean;
@@ -415,6 +425,14 @@ export declare class VaultStorage {
     private writeSourceReceiptRow;
     /** Reject a batch accept when the source receipt moved after validation. */
     private assertSourceFence;
+    private readConversationCheckpointRow;
+    private listConversationCheckpointRows;
+    private writeConversationCheckpointRow;
+    /**
+     * Publish a conversation checkpoint without new records in one DB transaction:
+     * a published mutation journal row plus the checkpoint row, so replay recovers it.
+     */
+    private settleConversationCheckpointOnly;
     private findMutationRow;
     private enqueueGitChanges;
     private recordHistoryAndObservation;
@@ -428,6 +446,22 @@ export declare class VaultStorage {
     savePage(access: VaultStorageAccess, input: SavePageInput): Promise<VaultReceipt>;
     /** Atomically capture 1-20 atomic Claims (`remember`), resolving subjects and deduplicating repeats. */
     remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput>;
+    /**
+     * Build and publish remember lessons. Shared by `remember` and
+     * `finishConversation`; optionally publishes a conversation checkpoint in the
+     * same settlement transaction.
+     */
+    private publishRemember;
+    /** List conversation-scribe checkpoints for the current private scope. */
+    scribeStatus(access: VaultStorageAccess): Promise<ScribeStatusOutput>;
+    /** Compare in-scope conversation sources against saved checkpoints without writing. */
+    planConversations(access: VaultStorageAccess, input: ConversationPlanInput): Promise<ConversationPlanOutput>;
+    /**
+     * Finish one fully read conversation window. Lessons and the checkpoint publish
+     * together; an empty lesson list records only the checkpoint with a replayable
+     * receipt. The window-derived request id makes replays idempotent.
+     */
+    finishConversation(access: VaultStorageAccess, input: FinishConversationInput): Promise<FinishConversationOutput>;
     /**
      * Publish 1-25 page/claim/relationship creates atomically. Every item is validated and
      * built against one scan before a single `acceptAndSettle`; any failure writes nothing.

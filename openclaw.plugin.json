@@ -32,6 +32,9 @@
       "sag_library_attach",
       "sag_library_attach_file",
       "sag_remember",
+      "sag_scribe_status",
+      "sag_scribe_plan_conversations",
+      "sag_scribe_finish_conversation",
       "sag_save_page",
       "sag_edit_body",
       "sag_attach",
@@ -121,6 +124,24 @@
       "sideEffecting": true
     },
     "sag_remember": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_scribe_status": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_scribe_plan_conversations": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_scribe_finish_conversation": {
       "profiles": [
         "coding"
       ],
@@ -621,9 +642,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/96c84ed8189964f58eb82f69970ab9ee1da20abea7653df3a8579700deead4f7/index.js",
+    "entry": "dist/control-ui/f66fe2d0049f40f3f849708bc9088cc25fc998a764891d0832d2988d046d7819/index.js",
     "styles": [
-      "dist/control-ui/96c84ed8189964f58eb82f69970ab9ee1da20abea7653df3a8579700deead4f7/index.css"
+      "dist/control-ui/f66fe2d0049f40f3f849708bc9088cc25fc998a764891d0832d2988d046d7819/index.css"
     ]
   }
 }

@@ -1,7 +1,7 @@
 import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
-import type { AnnotateInput, AnnotateOutput, AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, CreateRelationshipInput, CreateRelationshipOutput, EditBodyInput, EvidenceReadInput, ExtractSectionInput, ExtractSectionOutput, MergeInput, MergeOutput, PublishBatchInput, PublishBatchOutput, RecallInput, RecallOutput, ReconcileEvidenceInput, ReconcileEvidenceOutput, RecordsQueryInput, RelinkInput, RelinkOutput, RememberInput, RememberOutput, SavePageInput, SourceCheckInput, SourceCheckOutput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
+import type { AnnotateInput, AnnotateOutput, AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, ConversationPlanInput, ConversationPlanOutput, CorrectInput, CreateRelationshipInput, CreateRelationshipOutput, EditBodyInput, EvidenceReadInput, ExtractSectionInput, ExtractSectionOutput, FinishConversationInput, FinishConversationOutput, MergeInput, MergeOutput, PublishBatchInput, PublishBatchOutput, RecallInput, RecallOutput, ReconcileEvidenceInput, ReconcileEvidenceOutput, RecordsQueryInput, RelinkInput, RelinkOutput, RememberInput, RememberOutput, SavePageInput, ScribeStatusOutput, SourceCheckInput, SourceCheckOutput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import type { SessionActivityRow, StorageHost, VaultFtsSearchInput, VaultHydratedChunk } from "./host.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
@@ -46,6 +46,9 @@ export declare class StorageClient implements StoreClientLike {
     status(access: VaultStorageAccess): ReturnType<StorageHost["status"]>;
     savePage(access: VaultStorageAccess, input: SavePageInput): Promise<VaultReceipt>;
     remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput>;
+    scribeStatus(access: VaultStorageAccess): Promise<ScribeStatusOutput>;
+    planConversations(access: VaultStorageAccess, input: ConversationPlanInput): Promise<ConversationPlanOutput>;
+    finishConversation(access: VaultStorageAccess, input: FinishConversationInput): Promise<FinishConversationOutput>;
     createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
     publishBatch(access: VaultStorageAccess, input: PublishBatchInput): Promise<PublishBatchOutput>;
     sourceCheck(access: VaultStorageAccess, input: SourceCheckInput): Promise<SourceCheckOutput>;

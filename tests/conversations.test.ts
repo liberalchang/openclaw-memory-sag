@@ -1,0 +1,525 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+import { AccessDeniedError } from "../src/access.js";
+import {
+  assertFinishLessons,
+  conversationWindowRequestId,
+  planConversations,
+  type ConversationCheckpoint,
+} from "../src/vault/conversations.js";
+import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
+import { createMemorySagService } from "../src/service.js";
+import { VaultStorage, type VaultStorageAccess } from "../src/vault/storage.js";
+
+const SESSION = "agent:main:conversation-1";
+
+function privateAccess(agentId = "main"): VaultStorageAccess {
+  return {
+    agentId,
+    storeKey: "default",
+    scope: { visibility: "private" as const },
+    canReadLibrary: true,
+    assertCurrent: () => {},
+  };
+}
+
+function conversationAccess(): VaultStorageAccess {
+  return {
+    agentId: "main",
+    storeKey: "default",
+    scope: { visibility: "conversation" as const, sessionId: "session-abc-123" },
+    canReadLibrary: false,
+    assertCurrent: () => {},
+  };
+}
+
+type Setup = {
+  dir: string;
+  db: DatabaseSync;
+  vault: VaultStorage;
+  cleanup: () => void;
+};
+
+function setup(): Setup {
+  const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-"));
+  const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
+  const vault = new VaultStorage({ vaultRoot: path.join(dir, "vault"), db });
+  return {
+    dir,
+    db,
+    vault,
+    cleanup: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()!();
+  }
+});
+
+function setupInTest(): Setup {
+  const s = setup();
+  cleanups.push(s.cleanup);
+  return s;
+}
+
+function lesson(text: string, excerpt = `excerpt: ${text}`) {
+  return { kind: "fact" as const, text, excerpt };
+}
+
+function rowCount(db: DatabaseSync, table: string): number {
+  return Number(
+    (
+      db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number } | undefined
+    )?.n ?? 0,
+  );
+}
+
+function checkpointRow(db: DatabaseSync, sessionKey: string) {
+  return db
+    .prepare(
+      "SELECT binding, session_key, through, listed_at, request_id, receipt_json, updated_at FROM conversation_checkpoints_v1 WHERE session_key = ?",
+    )
+    .get(sessionKey) as
+    | {
+        binding: string;
+        session_key: string;
+        through: number;
+        listed_at: number | null;
+        request_id: string;
+        receipt_json: string;
+        updated_at: number;
+      }
+    | undefined;
+}
+
+describe("conversation scribe pure logic", () => {
+  it("derives a deterministic UUID request id from the window", () => {
+    const first = conversationWindowRequestId("vault-1", "main", SESSION, 1_700_000_000_000);
+    const second = conversationWindowRequestId("vault-1", "main", SESSION, 1_700_000_000_000);
+    expect(first).toBe(second);
+    expect(first).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+    expect(conversationWindowRequestId("vault-1", "main", SESSION, 1)).not.toBe(first);
+    expect(conversationWindowRequestId("vault-1", "other", SESSION, 1_700_000_000_000)).not.toBe(
+      first,
+    );
+    expect(conversationWindowRequestId("vault-2", "main", SESSION, 1_700_000_000_000)).not.toBe(
+      first,
+    );
+    expect(conversationWindowRequestId("vault-1", "main", "agent:main:other", 1_700_000_000_000)).not.toBe(
+      first,
+    );
+  });
+
+  it("rejects lessons without text, without excerpt, or over the excerpt byte budget", () => {
+    expect(() => assertFinishLessons([])).not.toThrow();
+    expect(() => assertFinishLessons([lesson("ok")])).not.toThrow();
+    expect(() =>
+      assertFinishLessons([{ kind: "fact", text: "   ", excerpt: "x" }]),
+    ).toThrow(/text/i);
+    expect(() =>
+      assertFinishLessons([{ kind: "fact", text: "ok", excerpt: "  " }]),
+    ).toThrow(/excerpt/i);
+    expect(() =>
+      assertFinishLessons([{ kind: "fact", text: "ok", excerpt: "a".repeat(50_001) }]),
+    ).toThrow(/excerpt/i);
+  });
+
+  it("plans pending, covered, and previous cursors from checkpoints", () => {
+    const checkpoints: ConversationCheckpoint[] = [
+      { sessionKey: "c-listed", through: 500, listedAt: 1_000, updatedAt: 10, requestId: "r-1" },
+      { sessionKey: "c-legacy-covered", through: 2_000, updatedAt: 11, requestId: "r-2" },
+      { sessionKey: "c-legacy-pending", through: 300, updatedAt: 12, requestId: "r-3" },
+    ];
+    const plan = planConversations(
+      {
+        sources: [
+          { sessionKey: "c-listed", updatedAt: 1_000 },
+          { sessionKey: "c-listed", updatedAt: 2_000 },
+          { sessionKey: "c-legacy-covered", updatedAt: 2_000 },
+          { sessionKey: "c-legacy-pending", updatedAt: 2_000 },
+          { sessionKey: "c-missing", updatedAt: 2_000 },
+        ],
+      },
+      checkpoints,
+      "main",
+    );
+    expect(plan.pending).toEqual(["c-listed", "c-legacy-pending", "c-missing"]);
+    expect(plan.previousCursors).toEqual([
+      { sessionKey: "c-listed", through: 500 },
+      { sessionKey: "c-legacy-pending", through: 300 },
+    ]);
+    expect(plan.covered).toEqual([
+      { sessionKey: "c-listed", through: 500, updatedAt: 1_000, requestId: "r-1" },
+      { sessionKey: "c-legacy-covered", through: 2_000, updatedAt: 2_000, requestId: "r-2" },
+    ]);
+  });
+
+  it("plans every source pending when there is no checkpoint, and returns empty for empty sources", () => {
+    expect(planConversations({ sources: [] }, [], "main")).toEqual({
+      pending: [],
+      covered: [],
+    });
+    expect(
+      planConversations(
+        { sources: [{ sessionKey: "a", updatedAt: 5 }, { sessionKey: "b", updatedAt: 6 }] },
+        [],
+        "main",
+      ),
+    ).toEqual({ pending: ["a", "b"], covered: [] });
+  });
+
+  it("rejects selected sources belonging to another agent", () => {
+    expect(() =>
+      planConversations(
+        { sources: [{ sessionKey: "agent:other:session", updatedAt: 1 }] },
+        [],
+        "main",
+      ),
+    ).toThrow(/another agent/i);
+    expect(() =>
+      planConversations(
+        { sources: [{ sessionKey: "agent:main:session", updatedAt: 1 }] },
+        [],
+        "main",
+      ),
+    ).not.toThrow();
+  });
+});
+
+describe("conversation scribe storage", () => {
+  it("returns an empty status before any finish and a sorted status afterwards", async () => {
+    const { db, vault } = setupInTest();
+    const access = privateAccess();
+    expect(await vault.scribeStatus(access)).toEqual({ checkpoints: [] });
+
+    const first = await vault.finishConversation(access, {
+      sessionKey: "sess-a",
+      through: 1_000,
+      lessons: [],
+    });
+    expect(first.ok).toBe(true);
+    expect(first.receipt.state).toBe("published");
+    expect(first.alreadyPublished).toBeUndefined();
+
+    const second = await vault.finishConversation(access, {
+      sessionKey: "sess-b",
+      through: 2_000,
+      lessons: [],
+    });
+    expect(second.ok).toBe(true);
+
+    // Force deterministic ordering ties for the sort assertion.
+    db.prepare("UPDATE conversation_checkpoints_v1 SET updated_at = 100 WHERE session_key = 'sess-a'").run();
+    db.prepare("UPDATE conversation_checkpoints_v1 SET updated_at = 200 WHERE session_key = 'sess-b'").run();
+    const status = await vault.scribeStatus(access);
+    expect(status.checkpoints.map((c) => c.sessionKey)).toEqual(["sess-b", "sess-a"]);
+    expect(status.checkpoints[0]).toMatchObject({
+      sessionKey: "sess-b",
+      through: 2_000,
+      updatedAt: 200,
+    });
+    expect(status.checkpoints[0]!.requestId).toBe(
+      conversationWindowRequestId(vault.vaultId, "main", "sess-b", 2_000),
+    );
+    // Finish without a listed activity timestamp stores a legacy cursor.
+    expect(checkpointRow(db, "sess-b")?.listed_at).toBeNull();
+  });
+
+  it("plans against a finished checkpoint, covering newer lists by cursor and advancing none", async () => {
+    const { vault } = setupInTest();
+    const access = privateAccess();
+    // Empty-lessons finish writes only the checkpoint.
+    await vault.finishConversation(access, { sessionKey: "sess-c", through: 5_000, lessons: [] });
+
+    const covered = await vault.planConversations(access, {
+      sources: [{ sessionKey: "sess-c", updatedAt: 4_000 }],
+    });
+    expect(covered.pending).toEqual([]);
+    expect(covered.covered).toEqual([
+      {
+        sessionKey: "sess-c",
+        through: 5_000,
+        updatedAt: 4_000,
+        requestId: conversationWindowRequestId(vault.vaultId, "main", "sess-c", 5_000),
+      },
+    ]);
+
+    const pending = await vault.planConversations(access, {
+      sources: [{ sessionKey: "sess-c", updatedAt: 6_000 }],
+    });
+    expect(pending.pending).toEqual(["sess-c"]);
+    expect(pending.previousCursors).toEqual([{ sessionKey: "sess-c", through: 5_000 }]);
+    expect(pending.covered).toEqual([]);
+  });
+
+  it("publishes lessons and the checkpoint together, and suppresses duplicate lessons", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+
+    const first = await vault.finishConversation(access, {
+      sessionKey: "sess-1",
+      through: 1_000,
+      lessons: [lesson("The robot uses a 50ms emergency stop", "Spec: emergency stop is 50ms.")],
+    });
+    expect(first.ok).toBe(true);
+    expect(first.receipt.state).toBe("published");
+    expect(checkpointRow(db, "sess-1")?.through).toBe(1_000);
+
+    const records = await vault.records(access, {});
+    expect(records.records).toHaveLength(1);
+    expect(records.records[0]!.metadata.evidence?.[0]?.path).toMatch(
+      /^artifacts\/[0-9a-f-]{36}\/lesson-0\.txt$/u,
+    );
+
+    // A later window repeating the same claim publishes no new record but advances the checkpoint.
+    const second = await vault.finishConversation(access, {
+      sessionKey: "sess-1",
+      through: 2_000,
+      lessons: [lesson("The robot uses a 50ms emergency stop", "Spec: emergency stop is 50ms.")],
+    });
+    expect(second.ok).toBe(true);
+    expect(second.receipt.state).toBe("published");
+    expect((await vault.records(access, {})).records).toHaveLength(1);
+    expect(checkpointRow(db, "sess-1")?.through).toBe(2_000);
+    expect(checkpointRow(db, "sess-1")?.request_id).toBe(
+      conversationWindowRequestId(vault.vaultId, "main", "sess-1", 2_000),
+    );
+  });
+
+  it("replays a finished empty window with alreadyPublished and zero writes", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    const input = { sessionKey: "sess-replay", through: 3_000, lessons: [] };
+    const first = await vault.finishConversation(access, input);
+    const mutationsBefore = rowCount(db, "mutations");
+    const checkpointBefore = checkpointRow(db, "sess-replay");
+
+    const second = await vault.finishConversation(access, input);
+    expect(second.alreadyPublished).toBe(true);
+    expect(second.receipt.requestId).toBe(first.receipt.requestId);
+    expect(rowCount(db, "mutations")).toBe(mutationsBefore);
+    expect(checkpointRow(db, "sess-replay")).toEqual(checkpointBefore);
+  });
+
+  it("replays a finished lessons window with alreadyPublished and no new records", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    const input = {
+      sessionKey: "sess-replay-lessons",
+      through: 4_000,
+      lessons: [lesson("Battery chemistry is LFP", "Manual: LFP battery.")],
+    };
+    const first = await vault.finishConversation(access, input);
+    const recordsAfterFirst = (await vault.records(access, {})).records.length;
+    const mutationsBefore = rowCount(db, "mutations");
+
+    const second = await vault.finishConversation(access, input);
+    expect(second.alreadyPublished).toBe(true);
+    expect(second.receipt.requestId).toBe(first.receipt.requestId);
+    expect((await vault.records(access, {})).records).toHaveLength(recordsAfterFirst);
+    expect(rowCount(db, "mutations")).toBe(mutationsBefore);
+  });
+
+  it("rejects the same window with a different payload", async () => {
+    const { vault } = setupInTest();
+    const access = privateAccess();
+    await vault.finishConversation(access, {
+      sessionKey: "sess-payload",
+      through: 5_000,
+      lessons: [lesson("First claim", "First excerpt")],
+    });
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "sess-payload",
+        through: 5_000,
+        lessons: [lesson("Different claim", "Different excerpt")],
+      }),
+    ).rejects.toThrow(/different payload/i);
+
+    // Empty and non-empty windows share the same deterministic request id.
+    await vault.finishConversation(access, { sessionKey: "sess-empty", through: 6_000, lessons: [] });
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "sess-empty",
+        through: 6_000,
+        lessons: [lesson("Late claim", "Late excerpt")],
+      }),
+    ).rejects.toThrow(/different payload/i);
+  });
+
+  it("writes nothing when any lesson is invalid", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "sess-atomic",
+        through: 1_000,
+        lessons: [lesson("valid", "valid excerpt"), { kind: "fact", text: "ok", excerpt: "   " }],
+      }),
+    ).rejects.toThrow(/excerpt/i);
+    expect(rowCount(db, "mutations")).toBe(0);
+    expect(rowCount(db, "conversation_checkpoints_v1")).toBe(0);
+    expect((await vault.records(access, {})).records).toHaveLength(0);
+  });
+
+  it("rejects other-agent session keys and non-private scopes", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    await expect(
+      vault.finishConversation(access, {
+        sessionKey: "agent:other:secret",
+        through: 1,
+        lessons: [],
+      }),
+    ).rejects.toThrow(/another agent/i);
+    await expect(
+      vault.planConversations(access, {
+        sources: [{ sessionKey: "agent:other:secret", updatedAt: 1 }],
+      }),
+    ).rejects.toThrow(/another agent/i);
+    await expect(
+      vault.finishConversation(conversationAccess(), { sessionKey: SESSION, through: 1, lessons: [] }),
+    ).rejects.toThrow(/private/i);
+    await expect(
+      vault.planConversations(conversationAccess(), {
+        sources: [{ sessionKey: SESSION, updatedAt: 1 }],
+      }),
+    ).rejects.toThrow(/private/i);
+    await expect(vault.scribeStatus(conversationAccess())).rejects.toThrow(/private/i);
+    expect(rowCount(db, "conversation_checkpoints_v1")).toBe(0);
+  });
+
+  it("converges concurrent identical empty windows to one publication", async () => {
+    const { vault, db } = setupInTest();
+    const access = privateAccess();
+    const input = { sessionKey: "sess-race", through: 9_000, lessons: [] };
+    const results = await Promise.all([
+      vault.finishConversation(access, input),
+      vault.finishConversation(access, input),
+    ]);
+    expect(results.filter((r) => r.alreadyPublished === true)).toHaveLength(1);
+    expect(rowCount(db, "mutations")).toBe(1);
+    expect(rowCount(db, "conversation_checkpoints_v1")).toBe(1);
+    expect(results[0]!.receipt.requestId).toBe(results[1]!.receipt.requestId);
+  });
+});
+
+describe("conversation scribe service boundary", () => {
+  function makeService(stateDir: string) {
+    return createMemorySagService({
+      id: "memory-sag",
+      pluginConfig: { operatorRead: true, writesEnabled: true, scoring: { provider: "bm25-only" } },
+      runtime: { stateDir },
+    } as never);
+  }
+
+  function privateToolContext() {
+    return {
+      source: "tool" as const,
+      toolCallId: "tc-conv-private",
+      tool: {
+        agentId: "main",
+        sessionKey: "priv:main",
+        sandboxed: false,
+        memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+      },
+    };
+  }
+
+  function conversationToolContext() {
+    return {
+      source: "tool" as const,
+      toolCallId: "tc-conv-conversation",
+      tool: {
+        agentId: "main",
+        sessionKey: "tg:group:conv",
+        sandboxed: false,
+        memoryAudience: { kind: "conversation", sessionId: "conv-1", sessionKey: "tg:group:conv" },
+      },
+    };
+  }
+
+  it("keeps storeless status and plan read-only and rejects conversation scope", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-svc-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const service = makeService(dir);
+
+    expect(await service.handlers.scribe_status({}, privateToolContext())).toEqual({
+      checkpoints: [],
+    });
+    expect(
+      await service.handlers.scribe_plan_conversations(
+        { sources: [{ sessionKey: "agent:main:sess", updatedAt: 1 }] },
+        privateToolContext(),
+      ),
+    ).toEqual({ pending: ["agent:main:sess"], covered: [] });
+    // Neither read created a Store.
+    const snap = await service.handlers.stores_snapshot({}, privateToolContext() as never);
+    expect(snap.stores).toHaveLength(0);
+
+    await expect(
+      service.handlers.scribe_status({}, conversationToolContext()),
+    ).rejects.toThrow(AccessDeniedError);
+    await expect(
+      service.handlers.scribe_plan_conversations(
+        { sources: [{ sessionKey: "agent:main:sess", updatedAt: 1 }] },
+        conversationToolContext(),
+      ),
+    ).rejects.toThrow(AccessDeniedError);
+    await expect(
+      service.handlers.scribe_finish_conversation(
+        { sessionKey: "agent:main:sess", through: 1, lessons: [] },
+        conversationToolContext(),
+      ),
+    ).rejects.toThrow(AccessDeniedError);
+  });
+
+  it("finishes a window through the service after a Store exists", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-conv-svc2-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const service = makeService(dir);
+    const ctx = privateToolContext();
+    try {
+      await service.handlers.save_page(
+        { requestId: "req-conv-seed-page-1", type: "note", title: "Seed", body: "seed" },
+        ctx,
+      );
+      const finished = await service.handlers.scribe_finish_conversation(
+        {
+          sessionKey: "agent:main:sess",
+          through: 1_000,
+          lessons: [lesson("Service lesson", "Service excerpt")],
+        },
+        ctx,
+      );
+      expect(finished.ok).toBe(true);
+      expect(finished.receipt.state).toBe("published");
+
+      const status = await service.handlers.scribe_status({}, ctx);
+      expect(status.checkpoints.map((c) => c.sessionKey)).toEqual(["agent:main:sess"]);
+
+      const replay = await service.handlers.scribe_finish_conversation(
+        {
+          sessionKey: "agent:main:sess",
+          through: 1_000,
+          lessons: [lesson("Service lesson", "Service excerpt")],
+        },
+        ctx,
+      );
+      expect(replay.alreadyPublished).toBe(true);
+    } finally {
+      await service.dispose();
+    }
+  });
+});

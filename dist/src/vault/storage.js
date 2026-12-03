@@ -20,6 +20,7 @@ import { buildAnnotationRevision, evidenceKey, hasEffectiveAnnotationChanges, is
 import { projectOntologyView, } from "../ontology/view.js";
 import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
+import { assertFinishConversationInput, conversationWindowRequestId, planConversations as planConversationsPure, } from "./conversations.js";
 const VAULT_MANIFEST_FORMAT = "memory-sag-vault-v1";
 const ATTACHMENT_CHUNK_BYTES = 48 * 1024;
 const O_NOFOLLOW_SAFE = fs.constants.O_NOFOLLOW ?? 0;
@@ -308,6 +309,95 @@ export class VaultStorage {
             throw new Error("Source changed during validation; no batch accepted.");
         }
     }
+    readConversationCheckpointRow(binding, sessionKey) {
+        return this.db
+            .prepare("SELECT binding, session_key, through, listed_at, request_id, receipt_json, updated_at FROM conversation_checkpoints_v1 WHERE binding = ? AND session_key = ?")
+            .get(binding, sessionKey);
+    }
+    listConversationCheckpointRows(binding) {
+        return this.db
+            .prepare("SELECT binding, session_key, through, listed_at, request_id, receipt_json, updated_at FROM conversation_checkpoints_v1 WHERE binding = ? ORDER BY updated_at DESC, session_key ASC")
+            .all(binding);
+    }
+    writeConversationCheckpointRow(checkpoint, receipt) {
+        this.db
+            .prepare(`INSERT INTO conversation_checkpoints_v1
+           (binding, session_key, through, listed_at, request_id, receipt_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(binding, session_key) DO UPDATE SET
+           through = excluded.through,
+           listed_at = excluded.listed_at,
+           request_id = excluded.request_id,
+           receipt_json = excluded.receipt_json,
+           updated_at = excluded.updated_at`)
+            .run(checkpoint.binding, checkpoint.sessionKey, checkpoint.through, checkpoint.listedAt ?? null, checkpoint.requestId, JSON.stringify(receipt), Date.now());
+    }
+    /**
+     * Publish a conversation checkpoint without new records in one DB transaction:
+     * a published mutation journal row plus the checkpoint row, so replay recovers it.
+     */
+    settleConversationCheckpointOnly(params) {
+        const scope = partitionKey(params.access.scope);
+        let settled;
+        runImmediateTx(this.db, () => {
+            this.assertReadable();
+            const existing = this.findMutationRow(scope, params.requestId);
+            if (existing) {
+                if (existing.intent !== params.intent) {
+                    throw new Error(`Request ID "${params.requestId}" already belongs to a different payload.`);
+                }
+                if (existing.state !== "published") {
+                    throw new Error("Conversation checkpoint publication is already in progress; retry.");
+                }
+                settled = JSON.parse(existing.receipt);
+            }
+            else {
+                const manifest = this.verifyIdentityFence();
+                const receipt = {
+                    requestId: params.requestId,
+                    state: "published",
+                    id: params.receiptId ?? "",
+                    path: "",
+                    revision: 0,
+                    hash: "",
+                    at: new Date().toISOString(),
+                    message: params.message,
+                    operation: "remember",
+                    items: [],
+                    indexed: false,
+                };
+                const conversationCheckpoint = {
+                    binding: params.binding,
+                    sessionKey: params.sessionKey,
+                    through: params.through,
+                    ...(params.listedAt !== undefined ? { listedAt: params.listedAt } : {}),
+                    requestId: params.requestId,
+                };
+                const plan = {
+                    scope,
+                    beforeManifest: manifest,
+                    afterManifest: manifest,
+                    ops: [],
+                    records: [],
+                    actor: "agent",
+                    agentId: params.access.agentId,
+                    conversationCheckpoint,
+                };
+                this.db
+                    .prepare("INSERT INTO mutations (scope, request, intent, state, plan, receipt) VALUES (?, ?, ?, 'published', ?, ?)")
+                    .run(scope, params.requestId, params.intent, JSON.stringify(plan), JSON.stringify(receipt));
+                settled = receipt;
+            }
+            this.writeConversationCheckpointRow({
+                binding: params.binding,
+                sessionKey: params.sessionKey,
+                through: params.through,
+                ...(params.listedAt !== undefined ? { listedAt: params.listedAt } : {}),
+                requestId: params.requestId,
+            }, settled);
+        });
+        return settled;
+    }
     findMutationRow(scope, requestId) {
         return this.db
             .prepare("SELECT scope, request, intent, state, plan, receipt FROM mutations WHERE scope = ? AND request = ?")
@@ -588,6 +678,9 @@ export class VaultStorage {
             ...(params.rememberItems ? { rememberItems: params.rememberItems } : {}),
             ...(params.releaseGuards?.length ? { releaseGuards: params.releaseGuards } : {}),
             ...(params.sourceReceipt ? { sourceReceipt: params.sourceReceipt } : {}),
+            ...(params.conversationCheckpoint
+                ? { conversationCheckpoint: params.conversationCheckpoint }
+                : {}),
         };
         this.hook("before-accept");
         params.access.assertCurrent();
@@ -672,6 +765,9 @@ export class VaultStorage {
                 }
                 if (plan.sourceReceipt) {
                     this.writeSourceReceiptRow(plan.sourceReceipt.binding, plan.sourceReceipt.source, plan.sourceReceipt.requestId, plan.sourceReceipt.payloadHash, receipt);
+                }
+                if (plan.conversationCheckpoint) {
+                    this.writeConversationCheckpointRow(plan.conversationCheckpoint, receipt);
                 }
                 const gitChanges = plan.ops
                     .filter((op) => op.path !== "vault.json")
@@ -928,6 +1024,15 @@ export class VaultStorage {
                 receipt: settled,
             };
         }
+        return this.publishRemember(access, input, intent);
+    }
+    /**
+     * Build and publish remember lessons. Shared by `remember` and
+     * `finishConversation`; optionally publishes a conversation checkpoint in the
+     * same settlement transaction.
+     */
+    async publishRemember(access, input, intent, opts) {
+        const scope = partitionKey(access.scope);
         const scan = await this.scanPartition(access);
         if (input.expectedOntologyFingerprint &&
             input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
@@ -990,9 +1095,11 @@ export class VaultStorage {
             }
             return { entities: [], subject: "none" };
         };
-        const ops = [];
+        const ops = [...(opts?.extraOps ?? [])];
         const createdRecords = [];
-        const overlayArtifacts = {};
+        const overlayArtifacts = {
+            ...(opts?.extraOverlayArtifacts ?? {}),
+        };
         if (needsDefaultExcerpt) {
             overlayArtifacts[excerptRel] = excerptText;
             ops.push({
@@ -1073,20 +1180,33 @@ export class VaultStorage {
             });
         }
         if (createdRecords.length === 0) {
-            const receipt = {
-                requestId: input.requestId,
-                state: "published",
-                id: recordIds[0] ?? "",
-                path: "",
-                revision: 0,
-                hash: "",
-                at: now,
-                message: "All remembered claims already exist in active memory.",
-                operation: "remember",
-                items: [],
-                indexed: false,
-                ontologyFingerprint: scan.ontologyFingerprint,
-            };
+            const checkpoint = opts?.conversationCheckpoint;
+            const receipt = checkpoint
+                ? this.settleConversationCheckpointOnly({
+                    access,
+                    requestId: input.requestId,
+                    intent,
+                    binding: checkpoint.binding,
+                    sessionKey: checkpoint.sessionKey,
+                    through: checkpoint.through,
+                    ...(checkpoint.listedAt !== undefined ? { listedAt: checkpoint.listedAt } : {}),
+                    message: "Read the conversation window; all learned claims already exist.",
+                    receiptId: recordIds[0] ?? "",
+                })
+                : {
+                    requestId: input.requestId,
+                    state: "published",
+                    id: recordIds[0] ?? "",
+                    path: "",
+                    revision: 0,
+                    hash: "",
+                    at: now,
+                    message: "All remembered claims already exist in active memory.",
+                    operation: "remember",
+                    items: [],
+                    indexed: false,
+                    ontologyFingerprint: scan.ontologyFingerprint,
+                };
             return {
                 ...receipt,
                 recordIds,
@@ -1120,12 +1240,162 @@ export class VaultStorage {
             ontologyFingerprint: scan.ontologyFingerprint,
             recordIds,
             rememberItems: decisions,
+            ...(opts?.conversationCheckpoint
+                ? { conversationCheckpoint: opts.conversationCheckpoint }
+                : {}),
         });
         return {
             ...receipt,
             recordIds,
             rememberItems: decisions,
             receipt,
+        };
+    }
+    /** List conversation-scribe checkpoints for the current private scope. */
+    async scribeStatus(access) {
+        access.assertCurrent();
+        if (access.scope.visibility !== "private") {
+            throw new Error("Conversation scribe status is only available in the private scope.");
+        }
+        const binding = this.bindingKey(access.scope);
+        const checkpoints = this.listConversationCheckpointRows(binding).map((row) => ({
+            sessionKey: row.session_key,
+            through: row.through,
+            updatedAt: row.updated_at,
+            ...(row.listed_at !== null ? { listedAt: row.listed_at } : {}),
+            requestId: row.request_id,
+        }));
+        return { checkpoints };
+    }
+    /** Compare in-scope conversation sources against saved checkpoints without writing. */
+    async planConversations(access, input) {
+        access.assertCurrent();
+        if (access.scope.visibility !== "private") {
+            throw new Error("Conversation planning is only available in the private scope.");
+        }
+        if (!Array.isArray(input.sources) || input.sources.length > 200) {
+            throw new Error("Conversation planning accepts at most 200 sources.");
+        }
+        for (const source of input.sources) {
+            if (!source ||
+                typeof source.sessionKey !== "string" ||
+                !Number.isSafeInteger(source.updatedAt) ||
+                source.updatedAt < 0) {
+                throw new Error("Conversation sources require a sessionKey and non-negative updatedAt.");
+            }
+        }
+        const binding = this.bindingKey(access.scope);
+        const checkpoints = this.listConversationCheckpointRows(binding).map((row) => ({
+            sessionKey: row.session_key,
+            through: row.through,
+            updatedAt: row.updated_at,
+            ...(row.listed_at !== null ? { listedAt: row.listed_at } : {}),
+            requestId: row.request_id,
+        }));
+        return planConversationsPure(input, checkpoints, access.agentId);
+    }
+    /**
+     * Finish one fully read conversation window. Lessons and the checkpoint publish
+     * together; an empty lesson list records only the checkpoint with a replayable
+     * receipt. The window-derived request id makes replays idempotent.
+     */
+    async finishConversation(access, input) {
+        this.assertWritable(access);
+        if (access.scope.visibility !== "private") {
+            throw new Error("Conversation finish is only available in the private scope.");
+        }
+        assertFinishConversationInput(input, access.agentId);
+        const scope = partitionKey(access.scope);
+        const binding = this.bindingKey(access.scope);
+        const requestId = conversationWindowRequestId(this.vaultId, access.agentId, input.sessionKey, input.through);
+        const intent = digest(canonicalJson({ operation: "finishConversation", input }));
+        const existing = this.readConversationCheckpointRow(binding, input.sessionKey);
+        if (existing) {
+            if (existing.request_id === requestId) {
+                const prior = this.findMutationRow(scope, requestId);
+                if (prior && prior.intent !== intent) {
+                    throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
+                }
+                const receipt = JSON.parse(existing.receipt_json);
+                return {
+                    ok: receipt.state === "published",
+                    receipt,
+                    alreadyPublished: true,
+                    sessionKey: input.sessionKey,
+                    through: input.through,
+                };
+            }
+            if (existing.through >= input.through) {
+                throw new Error("The conversation checkpoint already covers a newer source window.");
+            }
+        }
+        const priorMutation = this.findMutationRow(scope, requestId);
+        if (priorMutation && priorMutation.intent !== intent) {
+            throw new Error(`Request ID "${requestId}" already belongs to a different payload.`);
+        }
+        if (input.lessons.length === 0) {
+            const receipt = this.settleConversationCheckpointOnly({
+                access,
+                requestId,
+                intent,
+                binding,
+                sessionKey: input.sessionKey,
+                through: input.through,
+                message: "Read the conversation window; no new lessons were learned.",
+            });
+            return {
+                ok: receipt.state === "published",
+                receipt,
+                sessionKey: input.sessionKey,
+                through: input.through,
+            };
+        }
+        const throughIso = new Date(input.through).toISOString();
+        const defaultAttribution = `${input.sessionKey} through ${throughIso}`;
+        const extraOps = [];
+        const extraOverlayArtifacts = {};
+        const items = input.lessons.map((lesson, index) => {
+            const relPath = `artifacts/${requestId}/lesson-${index}.txt`;
+            const evidence = {
+                sourceKind: "vault",
+                path: relPath,
+                sha256: digest(lesson.excerpt),
+                filename: `lesson-${index}.txt`,
+                mediaType: "text/plain",
+                size: Buffer.byteLength(lesson.excerpt, "utf8"),
+                attribution: lesson.attribution?.trim() || defaultAttribution,
+                start_line: 1,
+                end_line: lesson.excerpt.replace(/\r\n/g, "\n").split("\n").length,
+            };
+            extraOps.push({
+                path: `${scope}/${relPath}`,
+                before: null,
+                after: lesson.excerpt,
+                role: "artifact",
+            });
+            extraOverlayArtifacts[relPath] = lesson.excerpt;
+            const { excerpt: _excerpt, evidence: lessonEvidence, ...rest } = lesson;
+            return {
+                ...rest,
+                evidence: [evidence, ...(lessonEvidence ?? [])],
+                attribution: lesson.attribution?.trim() || defaultAttribution,
+            };
+        });
+        const out = await this.publishRemember(access, { requestId, items, attribution: defaultAttribution }, intent, {
+            extraOps,
+            extraOverlayArtifacts,
+            conversationCheckpoint: {
+                binding,
+                sessionKey: input.sessionKey,
+                through: input.through,
+                requestId,
+            },
+        });
+        return {
+            ok: out.receipt.state === "published",
+            receipt: out.receipt,
+            sessionKey: input.sessionKey,
+            through: input.through,
         };
     }
     /**

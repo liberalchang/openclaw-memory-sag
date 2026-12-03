@@ -379,10 +379,26 @@ export function ensureSourceReceiptsSchema(db) {
         db.exec("ALTER TABLE source_receipts_v1 ADD COLUMN payload_hash TEXT NOT NULL DEFAULT ''");
     }
 }
+/** Idempotently create the rebuildable conversation-scribe checkpoint projection table. */
+export function ensureConversationCheckpointsSchema(db) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_checkpoints_v1 (
+      binding TEXT NOT NULL,
+      session_key TEXT NOT NULL,
+      through INTEGER NOT NULL,
+      listed_at INTEGER,
+      request_id TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (binding, session_key)
+    ) STRICT;
+  `);
+}
 /** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export function ensureStateSchema(db) {
     ensureDatabaseSchema(db, STATE_SCHEMA);
     ensureChronicleSchema(db);
     ensureSourceReceiptsSchema(db);
+    ensureConversationCheckpointsSchema(db);
 }
 //# sourceMappingURL=state-schema.js.map

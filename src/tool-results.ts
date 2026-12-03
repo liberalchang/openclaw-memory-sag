@@ -387,6 +387,27 @@ export function projectLeanToolResult<K extends ContractOperationName>(
     case "explore_evidence":
       return fullResult;
 
+    case "scribe_status":
+    case "scribe_plan_conversations":
+      return fullResult;
+
+    case "scribe_finish_conversation": {
+      const res = fullResult as ContractOutput<"scribe_finish_conversation">;
+      return stripUndefined({
+        ok: res.ok,
+        requestId: res.receipt.requestId,
+        state: res.receipt.state,
+        id: res.receipt.id,
+        path: res.receipt.path,
+        revision: res.receipt.revision,
+        hash: res.receipt.hash,
+        message: res.receipt.message,
+        alreadyPublished: res.alreadyPublished,
+        sessionKey: res.sessionKey,
+        through: res.through,
+      });
+    }
+
     default:
       return fullResult;
   }

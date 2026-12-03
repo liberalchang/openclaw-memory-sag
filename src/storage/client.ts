@@ -8,6 +8,8 @@ import type {
   AttachInput,
   AttachOutput,
   ConnectionsQueryInput,
+  ConversationPlanInput,
+  ConversationPlanOutput,
   CorrectInput,
   CreateRelationshipInput,
   CreateRelationshipOutput,
@@ -15,6 +17,8 @@ import type {
   EvidenceReadInput,
   ExtractSectionInput,
   ExtractSectionOutput,
+  FinishConversationInput,
+  FinishConversationOutput,
   MergeInput,
   MergeOutput,
   PublishBatchInput,
@@ -29,6 +33,7 @@ import type {
   RememberInput,
   RememberOutput,
   SavePageInput,
+  ScribeStatusOutput,
   SourceCheckInput,
   SourceCheckOutput,
   SupersedeInput,
@@ -148,6 +153,24 @@ export class StorageClient implements StoreClientLike {
 
   remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput> {
     return this.callWithAccess("remember", access, { input });
+  }
+
+  scribeStatus(access: VaultStorageAccess): Promise<ScribeStatusOutput> {
+    return this.callWithAccess("scribeStatus", access);
+  }
+
+  planConversations(
+    access: VaultStorageAccess,
+    input: ConversationPlanInput,
+  ): Promise<ConversationPlanOutput> {
+    return this.callWithAccess("planConversations", access, { input });
+  }
+
+  finishConversation(
+    access: VaultStorageAccess,
+    input: FinishConversationInput,
+  ): Promise<FinishConversationOutput> {
+    return this.callWithAccess("finishConversation", access, { input });
   }
 
   createRelationship(

@@ -34,6 +34,7 @@ import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/
 import { LibraryClient } from "./library/client.js";
 import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
 import type { LibraryFileSummary } from "./library/storage.js";
+import { assertSessionKeyForAgent } from "./vault/conversations.js";
 import { registerMemoryIndexHook } from "./memory/index-hook.js";
 import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
 import { createMemorySagProviderRuntime } from "./memory/provider.js";
@@ -1462,6 +1463,49 @@ export function createMemorySagService(
         return lastSeenOutput(input, cutoff, result);
       });
       return maybeProject(context, "chronicle_last_seen", full);
+    },
+
+    async scribe_status(_input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      if (access.scope.visibility !== "private") {
+        throw new AccessDeniedError("Conversation scribe tools require the private scope.");
+      }
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return { checkpoints: [] };
+      }
+      return runOnStore(access, (client, pinned) => client.scribeStatus(pinned));
+    },
+
+    async scribe_plan_conversations(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      if (access.scope.visibility !== "private") {
+        throw new AccessDeniedError("Conversation scribe tools require the private scope.");
+      }
+      for (const source of input.sources) {
+        assertSessionKeyForAgent(source.sessionKey, access.agentId);
+      }
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return { pending: input.sources.map((source) => source.sessionKey), covered: [] };
+      }
+      return runOnStore(access, (client, pinned) =>
+        client.planConversations(pinned, input),
+      );
+    },
+
+    async scribe_finish_conversation(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      if (access.scope.visibility !== "private") {
+        throw new AccessDeniedError("Conversation scribe tools require the private scope.");
+      }
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        throw new Error("Store is not initialized; conversation finish requires an existing Vault.");
+      }
+      return runOnStore(access, (client, pinned) =>
+        client.finishConversation(pinned, input),
+      );
     },
 
     async lifecycle(input, context) {

@@ -36,6 +36,12 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.savePage(access, args.input);
         case "remember":
             return activeHost.remember(access, args.input);
+        case "scribeStatus":
+            return activeHost.scribeStatus(access);
+        case "planConversations":
+            return activeHost.planConversations(access, args.input);
+        case "finishConversation":
+            return activeHost.finishConversation(access, args.input);
         case "createRelationship":
             return activeHost.createRelationship(access, args.input);
         case "publishBatch":

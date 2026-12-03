@@ -316,7 +316,7 @@ describe("sag_explore and sag_explore_evidence contract parity", () => {
     const sagTools = Object.values(contract.operations)
       .map((op) => op.tool?.name)
       .filter((name): name is string => Boolean(name));
-    expect(sagTools).toHaveLength(36);
+    expect(sagTools).toHaveLength(39);
     expect(sagTools).toContain("sag_explore");
     expect(sagTools).toContain("sag_explore_evidence");
 
