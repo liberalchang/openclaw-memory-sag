@@ -1,0 +1,966 @@
+import path from "node:path";
+import { XMLParser } from "fast-xml-parser";
+import { unzipSync, type Unzipped } from "fflate";
+import { DEFAULT_MAX_PARSED_TEXT_BYTES } from "../config/defaults.js";
+
+/** Result of zero-LLM document extraction for shared Library ingestion. */
+export type ParsedDocument = {
+  parseStatus: "ready" | "needs_ocr" | "error";
+  format: string;
+  normalizedText: string;
+  encoding: string;
+  pageCount?: number;
+  issue?: string;
+};
+
+type XmlAttrs = Record<string, string | undefined>;
+type XmlNode = {
+  [key: string]: unknown;
+  ":@"?: XmlAttrs;
+  "#text"?: string;
+};
+
+const KNOWN_BINARY_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".ico",
+  ".avif",
+  ".mp3",
+  ".mp4",
+  ".wav",
+  ".avi",
+  ".mov",
+  ".zip",
+  ".tar",
+  ".gz",
+  ".7z",
+  ".rar",
+  ".exe",
+  ".dll",
+  ".so",
+  ".dylib",
+  ".wasm",
+  ".bin",
+  ".db",
+  ".sqlite",
+  ".doc",
+  ".xls",
+  ".ppt",
+]);
+
+const TEXT_FORMAT_BY_EXT: Readonly<Record<string, string>> = {
+  ".md": "markdown",
+  ".markdown": "markdown",
+  ".mdx": "markdown",
+  ".html": "html",
+  ".htm": "html",
+  ".xhtml": "html",
+  ".xml": "xml",
+  ".svg": "xml",
+  ".json": "json",
+  ".jsonl": "json",
+  ".yaml": "yaml",
+  ".yml": "yaml",
+  ".csv": "csv",
+  ".tsv": "csv",
+};
+
+const RE_XML_CHARSET = /<\?xml[^>]+encoding=["']([a-zA-Z0-9._-]+)["']/i;
+const RE_META_CHARSET = /<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i;
+const RE_CODING_CHARSET = /coding[:=]\s*([a-zA-Z0-9._-]+)/i;
+const RE_CJK_CHAR = /[\u4e00-\u9fff]/;
+
+function createXmlParser(): XMLParser {
+  return new XMLParser({
+    preserveOrder: true,
+    ignoreAttributes: false,
+    attributeNamePrefix: "@_",
+    trimValues: false,
+    parseTagValue: false,
+    processEntities: {
+      enabled: true,
+      maxEntityCount: 64,
+      maxTotalExpansions: 1000,
+      maxExpandedLength: 200_000,
+    },
+  });
+}
+
+function getNodeTag(node: XmlNode): string | undefined {
+  for (const key of Object.keys(node)) {
+    if (key !== ":@" && key !== "#text") {
+      return key;
+    }
+  }
+  return undefined;
+}
+
+function getChildren(node: XmlNode, tag: string): XmlNode[] {
+  const val = node[tag];
+  return Array.isArray(val) ? (val as XmlNode[]) : [];
+}
+
+function getAttr(node: XmlNode, name: string): string | undefined {
+  return node[":@"]?.[`@_${name}`];
+}
+
+function collectPlainText(nodes: readonly XmlNode[]): string {
+  let out = "";
+  for (const node of nodes) {
+    if (typeof node["#text"] === "string") {
+      out += node["#text"];
+      continue;
+    }
+    const tag = getNodeTag(node);
+    if (!tag) {
+      continue;
+    }
+    out += collectPlainText(getChildren(node, tag));
+  }
+  return out;
+}
+
+function findFirstDescendant(nodes: readonly XmlNode[], targetTag: string): XmlNode | undefined {
+  for (const node of nodes) {
+    const tag = getNodeTag(node);
+    if (!tag) {
+      continue;
+    }
+    if (tag === targetTag) {
+      return node;
+    }
+    const found = findFirstDescendant(getChildren(node, tag), targetTag);
+    if (found) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+function findAllDescendants(nodes: readonly XmlNode[], targetTag: string, acc: XmlNode[] = []): XmlNode[] {
+  for (const node of nodes) {
+    const tag = getNodeTag(node);
+    if (!tag) {
+      continue;
+    }
+    if (tag === targetTag) {
+      acc.push(node);
+    } else {
+      findAllDescendants(getChildren(node, tag), targetTag, acc);
+    }
+  }
+  return acc;
+}
+
+function formatPipeTable(rows: readonly string[][]): string[] {
+  const cleanRows = rows
+    .map((r) => r.map((cell) => cell.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim()))
+    .filter((r) => r.some((cell) => cell.length > 0));
+  if (cleanRows.length === 0) {
+    return [];
+  }
+  const width = Math.max(...cleanRows.map((r) => r.length));
+  const padRow = (row: string[]): string => {
+    const padded = Array.from({ length: width }, (_, i) => row[i] ?? "");
+    return `| ${padded.join(" | ")} |`;
+  };
+  const header = padRow(cleanRows[0]!);
+  const sep = `| ${Array.from({ length: width }, () => "---").join(" | ")} |`;
+  return [header, sep, ...cleanRows.slice(1).map(padRow)];
+}
+
+function detectFormat(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === ".pdf" || ext === ".docx" || ext === ".xlsx" || ext === ".pptx" || ext === ".epub") {
+    return ext.slice(1);
+  }
+  if (TEXT_FORMAT_BY_EXT[ext]) {
+    return TEXT_FORMAT_BY_EXT[ext]!;
+  }
+  if (KNOWN_BINARY_EXTS.has(ext)) {
+    return `binary:${ext.slice(1)}`;
+  }
+  return "text";
+}
+
+function checkTextSizeLimit(
+  text: string,
+  format: string,
+  encoding: string,
+  maxParsedTextBytes: number,
+  pageCount?: number,
+): ParsedDocument {
+  const byteLen = Buffer.byteLength(text, "utf8");
+  if (byteLen > maxParsedTextBytes) {
+    return {
+      parseStatus: "error",
+      format,
+      normalizedText: "",
+      encoding,
+      ...(pageCount !== undefined ? { pageCount } : {}),
+      issue: `Parsed text exceeds maxParsedTextBytes (${byteLen} > ${maxParsedTextBytes})`,
+    };
+  }
+  return {
+    parseStatus: "ready",
+    format,
+    normalizedText: text,
+    encoding,
+    ...(pageCount !== undefined ? { pageCount } : {}),
+  };
+}
+
+function peekHeaderCharset(buffer: Buffer): string | undefined {
+  const head = buffer.subarray(0, Math.min(buffer.length, 1024)).toString("latin1");
+  const match =
+    RE_XML_CHARSET.exec(head) ?? RE_META_CHARSET.exec(head) ?? RE_CODING_CHARSET.exec(head);
+  return match?.[1]?.trim().toLowerCase();
+}
+
+function tryDecodeWith(bytes: Uint8Array, encoding: string, fatal: boolean): string | undefined {
+  try {
+    return new TextDecoder(encoding, { fatal }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeTextBuffer(
+  buffer: Buffer,
+): { ok: true; text: string; encoding: string } | { ok: false; issue: string } {
+  if (buffer.length === 0) {
+    return { ok: true, text: "", encoding: "utf-8" };
+  }
+
+  // 1. BOM detection
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    const decoded = tryDecodeWith(buffer.subarray(3), "utf-8", true);
+    if (decoded !== undefined && !decoded.includes("\u0000")) {
+      return { ok: true, text: decoded.replace(/\r\n?/g, "\n"), encoding: "utf-8" };
+    }
+  }
+  if (
+    buffer.length >= 2 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xfe &&
+    !(buffer.length >= 4 && buffer[2] === 0x00 && buffer[3] === 0x00)
+  ) {
+    const decoded = tryDecodeWith(buffer.subarray(2), "utf-16le", true);
+    if (decoded !== undefined) {
+      return { ok: true, text: decoded.replace(/\r\n?/g, "\n"), encoding: "utf-16le" };
+    }
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const decoded = tryDecodeWith(buffer.subarray(2), "utf-16be", true);
+    if (decoded !== undefined) {
+      return { ok: true, text: decoded.replace(/\r\n?/g, "\n"), encoding: "utf-16be" };
+    }
+  }
+
+  // Reject binary payloads containing NUL bytes when no UTF-16 BOM matched
+  if (buffer.includes(0)) {
+    return { ok: false, issue: "Binary NUL bytes detected in text stream" };
+  }
+
+  // 2. Declared header charset
+  const declared = peekHeaderCharset(buffer);
+  if (declared) {
+    const decoded = tryDecodeWith(buffer, declared, true);
+    if (decoded !== undefined) {
+      return { ok: true, text: decoded.replace(/\r\n?/g, "\n"), encoding: declared };
+    }
+  }
+
+  // 3. Strict UTF-8
+  const strictUtf8 = tryDecodeWith(buffer, "utf-8", true);
+  if (strictUtf8 !== undefined) {
+    return { ok: true, text: strictUtf8.replace(/\r\n?/g, "\n"), encoding: "utf-8" };
+  }
+
+  // 4. Fallback encodings (GB18030 for legacy CJK, then Windows-1252, then lossy UTF-8)
+  const gb = tryDecodeWith(buffer, "gb18030", true);
+  if (gb !== undefined && RE_CJK_CHAR.test(gb)) {
+    return { ok: true, text: gb.replace(/\r\n?/g, "\n"), encoding: "gb18030" };
+  }
+  const win1252 = tryDecodeWith(buffer, "windows-1252", false);
+  if (win1252 !== undefined) {
+    return { ok: true, text: win1252.replace(/\r\n?/g, "\n"), encoding: "windows-1252" };
+  }
+  const lossyUtf8 = tryDecodeWith(buffer, "utf-8", false) ?? "";
+  return { ok: true, text: lossyUtf8.replace(/\r\n?/g, "\n"), encoding: "utf-8" };
+}
+
+async function parsePdfDocument(buffer: Buffer, maxParsedTextBytes: number): Promise<ParsedDocument> {
+  if (buffer.length === 0) {
+    return {
+      parseStatus: "error",
+      format: "pdf",
+      normalizedText: "",
+      encoding: "pdf",
+      issue: "Empty PDF buffer",
+    };
+  }
+  const { getDocumentProxy, extractText } = await import("unpdf");
+  const proxy = await getDocumentProxy(new Uint8Array(buffer));
+  try {
+    const extracted = await extractText(proxy, { mergePages: false });
+    const pageCount = extracted.totalPages;
+    if (pageCount <= 0) {
+      return {
+        parseStatus: "error",
+        format: "pdf",
+        normalizedText: "",
+        encoding: "pdf",
+        issue: "PDF contains zero pages",
+      };
+    }
+    const pages = Array.isArray(extracted.text) ? extracted.text : [String(extracted.text ?? "")];
+    const denseLength = pages.map((p) => p.trim()).join("").length;
+    if (denseLength < pageCount * 20) {
+      return {
+        parseStatus: "needs_ocr",
+        format: "pdf",
+        normalizedText: "",
+        encoding: "pdf",
+        pageCount,
+        issue: `PDF text density below OCR threshold (${denseLength} < ${pageCount * 20})`,
+      };
+    }
+
+    const sections: string[] = [];
+    for (let i = 0; i < pages.length; i += 1) {
+      const pageText = pages[i]!.replace(/\r\n?/g, "\n").trim();
+      if (pageText.length > 0) {
+        sections.push(`[Page ${i + 1}]\n${pageText}`);
+      }
+    }
+    const normalizedText = sections.join("\n\n");
+    return checkTextSizeLimit(normalizedText, "pdf", "pdf", maxParsedTextBytes, pageCount);
+  } finally {
+    await proxy.cleanup().catch(() => {});
+    await proxy.loadingTask?.destroy?.().catch(() => {});
+  }
+}
+
+function safeUnzipXmlEntries(
+  buffer: Buffer,
+  shouldExtract: (name: string) => boolean,
+  maxParsedTextBytes: number,
+): Unzipped {
+  if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+    throw new Error("Invalid ZIP header signature");
+  }
+  const maxTotalBytes = Math.max(4 * 1024 * 1024, maxParsedTextBytes * 4);
+  const maxEntryBytes = Math.max(2 * 1024 * 1024, maxParsedTextBytes * 2);
+  let totalProjected = 0;
+
+  return unzipSync(new Uint8Array(buffer), {
+    filter: (info) => {
+      if (!shouldExtract(info.name)) {
+        return false;
+      }
+      if (info.originalSize > maxEntryBytes) {
+        throw new Error(`ZIP entry ${info.name} exceeds extraction limit`);
+      }
+      totalProjected += info.originalSize;
+      if (totalProjected > maxTotalBytes) {
+        throw new Error("ZIP total decompressed XML size exceeds budget");
+      }
+      return true;
+    },
+  });
+}
+
+function decodeZipText(entries: Unzipped, name: string): string | undefined {
+  const raw = entries[name];
+  if (!raw) {
+    return undefined;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(raw);
+}
+
+function normalizeZipPath(baseFile: string, target: string): string {
+  const cleaned = target.replace(/\\/g, "/");
+  if (cleaned.startsWith("/")) {
+    return cleaned.slice(1);
+  }
+  const baseDir = path.posix.dirname(baseFile);
+  return baseDir === "." ? path.posix.normalize(cleaned) : path.posix.normalize(`${baseDir}/${cleaned}`);
+}
+
+function extractDocxRunText(nodes: readonly XmlNode[]): string {
+  let out = "";
+  for (const node of nodes) {
+    const tag = getNodeTag(node);
+    if (!tag) {
+      continue;
+    }
+    if (tag === "w:delText" || tag === "w:instrText") {
+      continue;
+    }
+    if (tag === "w:t") {
+      out += collectPlainText(getChildren(node, tag));
+    } else if (tag === "w:tab") {
+      out += "\t";
+    } else if (tag === "w:br" || tag === "w:cr") {
+      out += "\n";
+    } else {
+      out += extractDocxRunText(getChildren(node, tag));
+    }
+  }
+  return out;
+}
+
+function extractDocxParagraph(pNode: XmlNode): string {
+  const children = getChildren(pNode, "w:p");
+  let headingPrefix = "";
+  const pPr = children.find((c) => getNodeTag(c) === "w:pPr");
+  if (pPr) {
+    const pStyle = findFirstDescendant(getChildren(pPr, "w:pPr"), "w:pStyle");
+    const styleVal = pStyle ? getAttr(pStyle, "w:val") : undefined;
+    if (styleVal) {
+      const m = /^(?:Heading|标题)?([1-3])$/i.exec(styleVal.trim());
+      if (m) {
+        headingPrefix = `${"#".repeat(Number(m[1]))} `;
+      } else if (/^title$/i.test(styleVal.trim())) {
+        headingPrefix = "# ";
+      }
+    }
+  }
+  const text = extractDocxRunText(children).trim();
+  return text.length > 0 ? `${headingPrefix}${text}` : "";
+}
+
+function extractDocxTable(tblNode: XmlNode): string[] {
+  const rows: string[][] = [];
+  for (const tr of getChildren(tblNode, "w:tbl")) {
+    if (getNodeTag(tr) !== "w:tr") {
+      continue;
+    }
+    const rowCells: string[] = [];
+    for (const tc of getChildren(tr, "w:tr")) {
+      if (getNodeTag(tc) !== "w:tc") {
+        continue;
+      }
+      const paras = findAllDescendants(getChildren(tc, "w:tc"), "w:p")
+        .map((p) => extractDocxRunText(getChildren(p, "w:p")).trim())
+        .filter((s) => s.length > 0);
+      rowCells.push(paras.join(" "));
+    }
+    rows.push(rowCells);
+  }
+  return formatPipeTable(rows);
+}
+
+function extractDocxBlocks(xml: string, parser: XMLParser): string[] {
+  const parsed = parser.parse(xml) as XmlNode[];
+  const body = findFirstDescendant(parsed, "w:body") ?? findFirstDescendant(parsed, "w:document");
+  const container = body
+    ? getChildren(body, getNodeTag(body)!)
+    : parsed;
+  const blocks: string[] = [];
+
+  for (const node of container) {
+    const tag = getNodeTag(node);
+    if (tag === "w:p") {
+      const line = extractDocxParagraph(node);
+      if (line.length > 0) {
+        blocks.push(line);
+      }
+    } else if (tag === "w:tbl") {
+      const tableLines = extractDocxTable(node);
+      if (tableLines.length > 0) {
+        blocks.push(tableLines.join("\n"));
+      }
+    }
+  }
+  if (blocks.length === 0) {
+    const fallbackParas = findAllDescendants(parsed, "w:p")
+      .map(extractDocxParagraph)
+      .filter((s) => s.length > 0);
+    blocks.push(...fallbackParas);
+  }
+  return blocks;
+}
+
+function parseDocxDocument(buffer: Buffer, maxParsedTextBytes: number): ParsedDocument {
+  const entries = safeUnzipXmlEntries(
+    buffer,
+    (name) => /^word\/(?:document|footnotes|endnotes|header\d*|footer\d*)\.xml$/i.test(name),
+    maxParsedTextBytes,
+  );
+  const docXml = decodeZipText(entries, "word/document.xml");
+  if (!docXml) {
+    return {
+      parseStatus: "error",
+      format: "docx",
+      normalizedText: "",
+      encoding: "zip-xml",
+      issue: "Invalid DOCX: missing word/document.xml",
+    };
+  }
+  const parser = createXmlParser();
+  const blocks = extractDocxBlocks(docXml, parser);
+  for (const extraName of Object.keys(entries).sort()) {
+    if (extraName === "word/document.xml") continue;
+    const xml = decodeZipText(entries, extraName);
+    if (xml) {
+      blocks.push(...extractDocxBlocks(xml, parser));
+    }
+  }
+  const text = blocks.join("\n\n").replace(/\r\n?/g, "\n");
+  return checkTextSizeLimit(text, "docx", "utf-8", maxParsedTextBytes);
+}
+
+function colRefToIndex(ref: string | undefined): number {
+  if (!ref) return -1;
+  const match = /^([A-Za-z]+)/.exec(ref);
+  if (!match) return -1;
+  let idx = 0;
+  for (const ch of match[1]!.toUpperCase()) {
+    idx = idx * 26 + (ch.charCodeAt(0) - 64);
+  }
+  return idx - 1;
+}
+
+function parseRelationships(xml: string | undefined, parser: XMLParser): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!xml) return map;
+  const parsed = parser.parse(xml) as XmlNode[];
+  for (const rel of findAllDescendants(parsed, "Relationship")) {
+    const id = getAttr(rel, "Id");
+    const target = getAttr(rel, "Target");
+    if (id && target) {
+      map.set(id, target);
+    }
+  }
+  return map;
+}
+
+function parseXlsxDocument(buffer: Buffer, maxParsedTextBytes: number): ParsedDocument {
+  const entries = safeUnzipXmlEntries(
+    buffer,
+    (name) => /^xl\/(?:workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/sheet\d+\.xml)$/i.test(name),
+    maxParsedTextBytes,
+  );
+  const sheetKeys = Object.keys(entries).filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k));
+  if (sheetKeys.length === 0) {
+    return {
+      parseStatus: "error",
+      format: "xlsx",
+      normalizedText: "",
+      encoding: "zip-xml",
+      issue: "Invalid XLSX: no worksheets found",
+    };
+  }
+
+  const parser = createXmlParser();
+  const sharedStrings: string[] = [];
+  const ssXml = decodeZipText(entries, "xl/sharedStrings.xml");
+  if (ssXml) {
+    const ssParsed = parser.parse(ssXml) as XmlNode[];
+    for (const si of findAllDescendants(ssParsed, "si")) {
+      sharedStrings.push(collectPlainText(getChildren(si, "si")));
+    }
+  }
+
+  const rels = parseRelationships(decodeZipText(entries, "xl/_rels/workbook.xml.rels"), parser);
+  const orderedSheets: Array<{ name: string; path: string }> = [];
+  const wbXml = decodeZipText(entries, "xl/workbook.xml");
+  if (wbXml) {
+    const wbParsed = parser.parse(wbXml) as XmlNode[];
+    for (const sheet of findAllDescendants(wbParsed, "sheet")) {
+      const name = getAttr(sheet, "name") ?? "Sheet";
+      const rId = getAttr(sheet, "r:id") ?? getAttr(sheet, "id");
+      const target = rId ? rels.get(rId) : undefined;
+      if (target) {
+        orderedSheets.push({ name, path: normalizeZipPath("xl/workbook.xml", target) });
+      }
+    }
+  }
+  if (orderedSheets.length === 0) {
+    sheetKeys.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    for (const key of sheetKeys) {
+      orderedSheets.push({ name: path.posix.basename(key, ".xml"), path: key });
+    }
+  }
+
+  const sections: string[] = [];
+  for (const sheet of orderedSheets) {
+    const xml = decodeZipText(entries, sheet.path);
+    if (!xml) continue;
+    const parsed = parser.parse(xml) as XmlNode[];
+    const rows: string[][] = [];
+    for (const rowNode of findAllDescendants(parsed, "row")) {
+      const cells: string[] = [];
+      for (const cellNode of getChildren(rowNode, "row")) {
+        if (getNodeTag(cellNode) !== "c") continue;
+        const colIdx = colRefToIndex(getAttr(cellNode, "r"));
+        const cellType = getAttr(cellNode, "t");
+        const children = getChildren(cellNode, "c");
+        const vNode = children.find((c) => getNodeTag(c) === "v");
+        const isNode = children.find((c) => getNodeTag(c) === "is");
+        const rawV = vNode ? collectPlainText(getChildren(vNode, "v")) : "";
+        let value = rawV;
+        if (cellType === "s") {
+          const idx = Number(rawV);
+          value = Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx]! : rawV;
+        } else if (cellType === "inlineStr" || isNode) {
+          value = isNode ? collectPlainText(getChildren(isNode, "is")) : rawV;
+        } else if (cellType === "b") {
+          value = rawV === "1" ? "TRUE" : "FALSE";
+        }
+        const targetCol = colIdx >= 0 ? colIdx : cells.length;
+        while (cells.length <= targetCol) {
+          cells.push("");
+        }
+        cells[targetCol] = value;
+      }
+      if (cells.some((c) => c.trim().length > 0)) {
+        rows.push(cells);
+      }
+    }
+    const table = formatPipeTable(rows);
+    sections.push([`## Sheet: ${sheet.name}`, ...table].join("\n"));
+  }
+
+  const text = sections.join("\n\n").replace(/\r\n?/g, "\n");
+  return checkTextSizeLimit(text, "xlsx", "utf-8", maxParsedTextBytes);
+}
+
+function extractDrawingParagraphs(nodes: readonly XmlNode[]): string[] {
+  const out: string[] = [];
+  for (const node of nodes) {
+    const tag = getNodeTag(node);
+    if (!tag) continue;
+    if (tag === "a:tbl") {
+      const rows: string[][] = [];
+      for (const tr of getChildren(node, "a:tbl")) {
+        if (getNodeTag(tr) !== "a:tr") continue;
+        const rowCells: string[] = [];
+        for (const tc of getChildren(tr, "a:tr")) {
+          if (getNodeTag(tc) !== "a:tc") continue;
+          const cellText = findAllDescendants(getChildren(tc, "a:tc"), "a:p")
+            .map((p) => collectPlainText(findAllDescendants(getChildren(p, "a:p"), "a:t")).trim())
+            .filter(Boolean)
+            .join(" ");
+          rowCells.push(cellText);
+        }
+        rows.push(rowCells);
+      }
+      out.push(...formatPipeTable(rows));
+    } else if (tag === "a:p") {
+      const parts: string[] = [];
+      for (const child of getChildren(node, "a:p")) {
+        const cTag = getNodeTag(child);
+        if (cTag === "a:br") {
+          parts.push("\n");
+        } else if (cTag) {
+          parts.push(collectPlainText(findAllDescendants([child], "a:t")));
+        }
+      }
+      const line = parts.join("").trim();
+      if (line.length > 0) {
+        out.push(line);
+      }
+    } else {
+      out.push(...extractDrawingParagraphs(getChildren(node, tag)));
+    }
+  }
+  return out;
+}
+
+function parsePptxDocument(buffer: Buffer, maxParsedTextBytes: number): ParsedDocument {
+  const entries = safeUnzipXmlEntries(
+    buffer,
+    (name) =>
+      /^ppt\/(?:presentation\.xml|_rels\/presentation\.xml\.rels|slides\/slide\d+\.xml|slides\/_rels\/slide\d+\.xml\.rels|notesSlides\/notesSlide\d+\.xml)$/i.test(
+        name,
+      ),
+    maxParsedTextBytes,
+  );
+  const slideKeys = Object.keys(entries).filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k));
+  if (slideKeys.length === 0) {
+    return {
+      parseStatus: "error",
+      format: "pptx",
+      normalizedText: "",
+      encoding: "zip-xml",
+      issue: "Invalid PPTX: no slides found",
+    };
+  }
+
+  const parser = createXmlParser();
+  const presRels = parseRelationships(decodeZipText(entries, "ppt/_rels/presentation.xml.rels"), parser);
+  const orderedSlides: string[] = [];
+  const presXml = decodeZipText(entries, "ppt/presentation.xml");
+  if (presXml) {
+    const presParsed = parser.parse(presXml) as XmlNode[];
+    for (const sldId of findAllDescendants(presParsed, "p:sldId")) {
+      const rId = getAttr(sldId, "r:id");
+      const target = rId ? presRels.get(rId) : undefined;
+      if (target) {
+        orderedSlides.push(normalizeZipPath("ppt/presentation.xml", target));
+      }
+    }
+  }
+  if (orderedSlides.length === 0) {
+    slideKeys.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    orderedSlides.push(...slideKeys);
+  }
+
+  const sections: string[] = [];
+  for (let idx = 0; idx < orderedSlides.length; idx += 1) {
+    const slidePath = orderedSlides[idx]!;
+    const slideXml = decodeZipText(entries, slidePath);
+    if (!slideXml) continue;
+    const slideParsed = parser.parse(slideXml) as XmlNode[];
+    const lines = extractDrawingParagraphs(slideParsed);
+
+    const slideFile = path.posix.basename(slidePath);
+    const slideRelsPath = `ppt/slides/_rels/${slideFile}.rels`;
+    const slideRels = parseRelationships(decodeZipText(entries, slideRelsPath), parser);
+    let notesPath: string | undefined;
+    for (const target of slideRels.values()) {
+      if (/notesSlide\d+\.xml$/i.test(target)) {
+        notesPath = normalizeZipPath(slidePath, target);
+        break;
+      }
+    }
+    if (!notesPath) {
+      const numMatch = /slide(\d+)\.xml$/i.exec(slideFile);
+      if (numMatch) {
+        const candidate = `ppt/notesSlides/notesSlide${numMatch[1]}.xml`;
+        if (entries[candidate]) {
+          notesPath = candidate;
+        }
+      }
+    }
+    if (notesPath) {
+      const notesXml = decodeZipText(entries, notesPath);
+      if (notesXml) {
+        const notesLines = extractDrawingParagraphs(parser.parse(notesXml) as XmlNode[]);
+        if (notesLines.length > 0) {
+          lines.push(`[Notes]\n${notesLines.join("\n")}`);
+        }
+      }
+    }
+
+    if (lines.length > 0) {
+      sections.push(`[Slide ${idx + 1}]\n${lines.join("\n")}`);
+    }
+  }
+
+  const text = sections.join("\n\n").replace(/\r\n?/g, "\n");
+  return checkTextSizeLimit(text, "pptx", "utf-8", maxParsedTextBytes, orderedSlides.length);
+}
+
+function extractHtmlBlocks(nodes: readonly XmlNode[]): string[] {
+  const out: string[] = [];
+  for (const node of nodes) {
+    if (typeof node["#text"] === "string") {
+      const t = node["#text"].replace(/\s+/g, " ").trim();
+      if (t.length > 0) {
+        out.push(t);
+      }
+      continue;
+    }
+    const tag = getNodeTag(node);
+    if (!tag) continue;
+    const lowerTag = tag.toLowerCase();
+    if (lowerTag === "script" || lowerTag === "style" || lowerTag === "svg") {
+      continue;
+    }
+    if (lowerTag === "img") {
+      const alt = getAttr(node, "alt")?.trim();
+      if (alt) {
+        out.push(alt);
+      }
+      continue;
+    }
+    if (lowerTag === "h1" || lowerTag === "h2" || lowerTag === "h3") {
+      const level = Number(lowerTag.slice(1));
+      const text = collectPlainText(getChildren(node, tag)).replace(/\s+/g, " ").trim();
+      if (text.length > 0) {
+        out.push(`${"#".repeat(level)} ${text}`);
+      }
+      continue;
+    }
+    if (lowerTag === "table") {
+      const rows: string[][] = [];
+      for (const tr of findAllDescendants(getChildren(node, tag), "tr")) {
+        const rowCells: string[] = [];
+        for (const cell of getChildren(tr, "tr")) {
+          const cTag = getNodeTag(cell)?.toLowerCase();
+          if (cTag === "th" || cTag === "td") {
+            rowCells.push(collectPlainText(getChildren(cell, getNodeTag(cell)!)).trim());
+          }
+        }
+        rows.push(rowCells);
+      }
+      out.push(...formatPipeTable(rows));
+      continue;
+    }
+    if (lowerTag === "p" || lowerTag === "li" || lowerTag === "blockquote" || lowerTag === "pre" || /^h[4-6]$/.test(lowerTag)) {
+      const text = collectPlainText(getChildren(node, tag)).replace(/\s+/g, " ").trim();
+      if (text.length > 0) {
+        out.push(lowerTag === "li" ? `- ${text}` : text);
+      }
+      continue;
+    }
+    out.push(...extractHtmlBlocks(getChildren(node, tag)));
+  }
+  return out;
+}
+
+function parseEpubDocument(buffer: Buffer, maxParsedTextBytes: number): ParsedDocument {
+  const entries = safeUnzipXmlEntries(
+    buffer,
+    (name) =>
+      name === "META-INF/container.xml" || /\.(?:opf|xhtml|html|htm)$/i.test(name),
+    maxParsedTextBytes,
+  );
+  const parser = createXmlParser();
+  const htmlKeys = Object.keys(entries).filter((k) => /\.(?:xhtml|html|htm)$/i.test(k));
+  if (htmlKeys.length === 0) {
+    return {
+      parseStatus: "error",
+      format: "epub",
+      normalizedText: "",
+      encoding: "zip-xml",
+      issue: "Invalid EPUB: no chapter HTML/XHTML files found",
+    };
+  }
+
+  let opfPath: string | undefined;
+  const containerXml = decodeZipText(entries, "META-INF/container.xml");
+  if (containerXml) {
+    const parsed = parser.parse(containerXml) as XmlNode[];
+    const rootfile = findFirstDescendant(parsed, "rootfile");
+    opfPath = rootfile ? getAttr(rootfile, "full-path") : undefined;
+  }
+  if (!opfPath) {
+    opfPath = Object.keys(entries).find((k) => k.toLowerCase().endsWith(".opf"));
+  }
+
+  const orderedChapters: string[] = [];
+  if (opfPath && entries[opfPath]) {
+    const opfXml = decodeZipText(entries, opfPath);
+    if (opfXml) {
+      const opfParsed = parser.parse(opfXml) as XmlNode[];
+      const manifestMap = new Map<string, string>();
+      for (const item of findAllDescendants(opfParsed, "item")) {
+        const id = getAttr(item, "id");
+        const href = getAttr(item, "href");
+        if (id && href) {
+          manifestMap.set(id, normalizeZipPath(opfPath, href));
+        }
+      }
+      for (const itemref of findAllDescendants(opfParsed, "itemref")) {
+        const idref = getAttr(itemref, "idref");
+        const chapterPath = idref ? manifestMap.get(idref) : undefined;
+        if (chapterPath && entries[chapterPath]) {
+          orderedChapters.push(chapterPath);
+        }
+      }
+    }
+  }
+  if (orderedChapters.length === 0) {
+    htmlKeys.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    orderedChapters.push(...htmlKeys);
+  }
+
+  const sections: string[] = [];
+  for (const chapterPath of orderedChapters) {
+    const chapterXml = decodeZipText(entries, chapterPath);
+    if (!chapterXml) continue;
+    const chapterParsed = parser.parse(chapterXml) as XmlNode[];
+    const body = findFirstDescendant(chapterParsed, "body");
+    const blocks = extractHtmlBlocks(body ? getChildren(body, "body") : chapterParsed);
+    if (blocks.length > 0) {
+      sections.push(blocks.join("\n"));
+    }
+  }
+
+  const text = sections.join("\n\n").replace(/\r\n?/g, "\n");
+  return checkTextSizeLimit(text, "epub", "utf-8", maxParsedTextBytes);
+}
+
+/**
+ * Parse a supported Library document (`PDF`, `DOCX`, `XLSX`, `PPTX`, `EPUB`, or
+ * native text/code/Markdown/HTML) without calling any LLM, returning structured status
+ * (`ready`, `needs_ocr`, or `error`) without throwing on corrupt inputs.
+ */
+export async function parseLibraryDocument(
+  buffer: Buffer,
+  filename: string,
+  opts?: { maxParsedTextBytes?: number },
+): Promise<ParsedDocument> {
+  const format = detectFormat(filename);
+  const maxParsedTextBytes = Math.max(
+    1,
+    Math.floor(opts?.maxParsedTextBytes ?? DEFAULT_MAX_PARSED_TEXT_BYTES),
+  );
+
+  try {
+    if (format.startsWith("binary:")) {
+      return {
+        parseStatus: "error",
+        format,
+        normalizedText: "",
+        encoding: "binary",
+        issue: `Unsupported binary file format: ${format.slice("binary:".length)}`,
+      };
+    }
+    if (format === "pdf") {
+      return await parsePdfDocument(buffer, maxParsedTextBytes);
+    }
+    if (format === "docx") {
+      return parseDocxDocument(buffer, maxParsedTextBytes);
+    }
+    if (format === "xlsx") {
+      return parseXlsxDocument(buffer, maxParsedTextBytes);
+    }
+    if (format === "pptx") {
+      return parsePptxDocument(buffer, maxParsedTextBytes);
+    }
+    if (format === "epub") {
+      return parseEpubDocument(buffer, maxParsedTextBytes);
+    }
+
+    // Tier 1 text / markdown / html / xml / code
+    if (buffer.length > maxParsedTextBytes * 2) {
+      return {
+        parseStatus: "error",
+        format,
+        normalizedText: "",
+        encoding: "unknown",
+        issue: `Input buffer exceeds maxParsedTextBytes limit (${buffer.length} bytes)`,
+      };
+    }
+    const decoded = decodeTextBuffer(buffer);
+    if (!decoded.ok) {
+      return {
+        parseStatus: "error",
+        format,
+        normalizedText: "",
+        encoding: "binary",
+        issue: decoded.issue,
+      };
+    }
+    return checkTextSizeLimit(decoded.text, format, decoded.encoding, maxParsedTextBytes);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      parseStatus: "error",
+      format,
+      normalizedText: "",
+      encoding: "binary",
+      issue: message,
+    };
+  }
+}
