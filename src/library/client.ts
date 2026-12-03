@@ -24,9 +24,9 @@ export type LibraryClientOptions = {
 };
 
 function assertClientLibraryAccess(canReadLibrary?: boolean): void {
-  if (canReadLibrary === false) {
+  if (canReadLibrary !== true) {
     throw new AccessDeniedError(
-      "Conversation callers without an elevation grant cannot access shared Library.",
+      "Library access denied: caller lacks canReadLibrary=true authorization.",
     );
   }
 }
@@ -233,13 +233,20 @@ export class LibraryClient implements LibraryClientLike {
     return this.transport.call("listReadableTargets", opts ?? {}, assertCurrent);
   }
 
-  checkAnchorTarget(input: {
-    sourceKind?: "vault" | "library";
-    sourceId: string;
-    path?: string;
-    sha256?: string;
-  }): Promise<AnchorTargetInfo> {
-    return this.transport.call("checkAnchorTarget", input);
+  async checkAnchorTarget(
+    input: {
+      sourceKind?: "vault" | "library";
+      sourceId: string;
+      path?: string;
+      sha256?: string;
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+    },
+    assertCurrent?: () => void,
+  ): Promise<AnchorTargetInfo> {
+    assertClientLibraryAccess(input.canReadLibrary);
+    return this.transport.call("checkAnchorTarget", input, assertCurrent);
   }
 
   dispose(): Promise<void> {

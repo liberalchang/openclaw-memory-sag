@@ -43,12 +43,18 @@ export type StorageClientOptions = {
 };
 
 export type LibraryAnchorResolverLike = Pick<LibraryClientLike, "dispose"> & {
-  checkAnchorTarget?(input: {
-    sourceKind?: "vault" | "library";
-    sourceId: string;
-    path?: string;
-    sha256?: string;
-  }): Promise<AnchorTargetInfo> | AnchorTargetInfo;
+  checkAnchorTarget?(
+    input: {
+      sourceKind?: "vault" | "library";
+      sourceId: string;
+      path?: string;
+      sha256?: string;
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+    },
+    assertCurrent?: () => void,
+  ): Promise<AnchorTargetInfo> | AnchorTargetInfo;
 };
 
 /**
@@ -258,13 +264,19 @@ export class StorageClient implements StoreClientLike {
       if (!resolved) {
         if (typeof libraryClient === "function") {
           resolved = await libraryClient(anchor);
-        } else if (libraryClient?.checkAnchorTarget && access.canReadLibrary) {
-          resolved = await libraryClient.checkAnchorTarget({
-            sourceKind: "library",
-            sourceId: anchor.sourceId,
-            path: anchor.path,
-            sha256: anchor.sha256,
-          });
+        } else if (libraryClient?.checkAnchorTarget && access.canReadLibrary === true) {
+          resolved = await libraryClient.checkAnchorTarget(
+            {
+              sourceKind: "library",
+              sourceId: anchor.sourceId,
+              path: anchor.path,
+              sha256: anchor.sha256,
+              storeKey: access.storeKey,
+              agentId: access.agentId,
+              canReadLibrary: true,
+            },
+            access.assertCurrent,
+          );
         } else {
           resolved = { reachable: false, exists: false, text: null, sha256: null };
         }

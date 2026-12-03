@@ -23,7 +23,10 @@ export type LibraryAnchorResolverLike = Pick<LibraryClientLike, "dispose"> & {
         sourceId: string;
         path?: string;
         sha256?: string;
-    }): Promise<AnchorTargetInfo> | AnchorTargetInfo;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<AnchorTargetInfo> | AnchorTargetInfo;
 };
 /**
  * Main-thread RPC client for a Store's dedicated `Storage Worker`, bridging `VaultStorage`,

@@ -3,8 +3,8 @@ import { AccessDeniedError } from "../access.js";
 import { WorkerRpcTransport } from "../storage/rpc.js";
 const LIBRARY_WORKER_ENTRY = "./dist/src/library/worker.js";
 function assertClientLibraryAccess(canReadLibrary) {
-    if (canReadLibrary === false) {
-        throw new AccessDeniedError("Conversation callers without an elevation grant cannot access shared Library.");
+    if (canReadLibrary !== true) {
+        throw new AccessDeniedError("Library access denied: caller lacks canReadLibrary=true authorization.");
     }
 }
 /**
@@ -95,8 +95,9 @@ export class LibraryClient {
         assertClientLibraryAccess(opts?.canReadLibrary);
         return this.transport.call("listReadableTargets", opts ?? {}, assertCurrent);
     }
-    checkAnchorTarget(input) {
-        return this.transport.call("checkAnchorTarget", input);
+    async checkAnchorTarget(input, assertCurrent) {
+        assertClientLibraryAccess(input.canReadLibrary);
+        return this.transport.call("checkAnchorTarget", input, assertCurrent);
     }
     dispose() {
         return this.transport.dispose();

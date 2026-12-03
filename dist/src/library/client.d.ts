@@ -132,7 +132,10 @@ export declare class LibraryClient implements LibraryClientLike {
         sourceId: string;
         path?: string;
         sha256?: string;
-    }): Promise<AnchorTargetInfo>;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<AnchorTargetInfo>;
     dispose(): Promise<void>;
 }
 //# sourceMappingURL=client.d.ts.map

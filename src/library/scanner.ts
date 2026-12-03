@@ -324,6 +324,10 @@ async function loadDirectoryIgnore(
   for (const name of [".gitignore", ".sagignore"]) {
     const candidate = path.join(absDir, name);
     try {
+      const preStat = await lstat(candidate);
+      if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.size > 256 * 1024) {
+        continue;
+      }
       const real = await assertPathInsideRoot(rootRealPath, candidate);
       const st = await lstat(real);
       if (st.isFile() && !st.isSymbolicLink() && st.size <= 256 * 1024) {
@@ -342,7 +346,20 @@ async function readRegularFileWithinRoot(
   targetPath: string,
   maxBytes: number,
 ): Promise<{ buffer: Buffer; sizeBytes: number; mtimeMs: number } | null> {
+  let preStat;
+  try {
+    preStat = await lstat(targetPath);
+  } catch {
+    return null;
+  }
+  if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.size > maxBytes) {
+    return null;
+  }
   const realTarget = await assertPathInsideRoot(rootRealPath, targetPath);
+  const relReal = path.relative(rootRealPath, realTarget).replace(/\\/g, "/");
+  if (isSecretOrIgnoredPath(relReal)) {
+    return null;
+  }
   const st = await lstat(realTarget);
   if (!st.isFile() || st.isSymbolicLink() || st.size > maxBytes) {
     return null;
@@ -350,7 +367,12 @@ async function readRegularFileWithinRoot(
   const handle = await open(realTarget, fsConstants.O_RDONLY | O_NOFOLLOW_SAFE);
   try {
     const opened = await handle.stat();
-    if (!opened.isFile() || opened.size > maxBytes) {
+    if (
+      !opened.isFile() ||
+      opened.dev !== preStat.dev ||
+      opened.ino !== preStat.ino ||
+      opened.size > maxBytes
+    ) {
       return null;
     }
     const buffer = Buffer.alloc(opened.size);
@@ -466,11 +488,27 @@ export async function scanMountedRoot(params: {
         continue;
       }
 
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+
+      let preStat;
       let resolvedPath: string;
       let st;
       try {
+        preStat = await lstat(absPath);
+        if (preStat.isSymbolicLink()) {
+          continue;
+        }
         resolvedPath = await assertPathInsideRoot(rootRealPath, absPath);
+        const relReal = path.relative(rootRealPath, resolvedPath).replace(/\\/g, "/");
+        if (isSecretOrIgnoredPath(relReal, activeIgnore)) {
+          continue;
+        }
         st = await lstat(resolvedPath);
+        if (st.isSymbolicLink()) {
+          continue;
+        }
       } catch {
         continue;
       }

@@ -236,7 +236,8 @@ function tryDecodeWith(bytes: Uint8Array, encoding: string, fatal: boolean): str
   }
 }
 
-function decodeTextBuffer(
+/** Decode a text buffer using BOM, declared header charset, strict UTF-8, GB18030, and Windows-1252 fallback. */
+export function decodeTextBuffer(
   buffer: Buffer,
 ): { ok: true; text: string; encoding: string } | { ok: false; issue: string } {
   if (buffer.length === 0) {

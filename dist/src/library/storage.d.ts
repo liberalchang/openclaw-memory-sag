@@ -247,13 +247,16 @@ export declare class LibraryStorage {
     }>;
     /**
      * Synchronously inspect an anchor target file for 5-state relocation, reading text files
-     * directly and binary formats (`PDF/DOCX/XLSX/PPTX/EPUB`) from `library_extracted_texts`.
+     * via `decodeTextBuffer` and binary formats (`PDF/DOCX/XLSX/PPTX/EPUB`) from `library_extracted_texts`.
      */
     checkAnchorTarget(input: {
         sourceKind?: "vault" | "library";
         sourceId: string;
         path?: string;
         sha256?: string;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
     }): AnchorTargetInfo;
     /** Async companion to `checkAnchorTarget` that parses modified binary files on demand. */
     checkAnchorTargetAsync(input: {
@@ -261,6 +264,9 @@ export declare class LibraryStorage {
         sourceId: string;
         path?: string;
         sha256?: string;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
     }): Promise<AnchorTargetInfo>;
     /** Close `LiveState` watchers and SQLite handle cleanly. */
     close(): Promise<void>;

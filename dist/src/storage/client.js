@@ -126,13 +126,16 @@ export class StorageClient {
                 if (typeof libraryClient === "function") {
                     resolved = await libraryClient(anchor);
                 }
-                else if (libraryClient?.checkAnchorTarget && access.canReadLibrary) {
+                else if (libraryClient?.checkAnchorTarget && access.canReadLibrary === true) {
                     resolved = await libraryClient.checkAnchorTarget({
                         sourceKind: "library",
                         sourceId: anchor.sourceId,
                         path: anchor.path,
                         sha256: anchor.sha256,
-                    });
+                        storeKey: access.storeKey,
+                        agentId: access.agentId,
+                        canReadLibrary: true,
+                    }, access.assertCurrent);
                 }
                 else {
                     resolved = { reachable: false, exists: false, text: null, sha256: null };

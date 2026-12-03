@@ -197,7 +197,8 @@ function tryDecodeWith(bytes, encoding, fatal) {
         return undefined;
     }
 }
-function decodeTextBuffer(buffer) {
+/** Decode a text buffer using BOM, declared header charset, strict UTF-8, GB18030, and Windows-1252 fallback. */
+export function decodeTextBuffer(buffer) {
     if (buffer.length === 0) {
         return { ok: true, text: "", encoding: "utf-8" };
     }

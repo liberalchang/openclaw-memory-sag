@@ -240,8 +240,9 @@ export declare class StorageHost {
     /** Insert or update `evidence_anchors` rows in `state.sqlite` for `access.scope`. */
     upsertEvidenceAnchors(access: VaultStorageAccess, anchors: ReadonlyArray<EvidenceAnchorRow>): void;
     /**
-     * Reconcile `evidence_anchors` for `access.scope`, reading `"vault"` artifacts directly
-     * from `<vaultDir>/<partition>/` and applying `libraryTargets` for `"library"` anchors.
+     * Reconcile `evidence_anchors` for `access.scope`, reading `"vault"` artifacts via
+     * `PublicationFiles` (enforcing full ancestor-directory `realpath` containment) and
+     * applying `libraryTargets` for `"library"` anchors.
      */
     reconcileAnchors(access: VaultStorageAccess, libraryTargets?: Record<string, AnchorTargetInfo>, opts?: {
         recordId?: string;

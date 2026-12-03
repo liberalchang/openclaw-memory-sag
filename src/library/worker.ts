@@ -140,6 +140,9 @@ async function dispatchRpc(
           sourceId: string;
           path?: string;
           sha256?: string;
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
         },
       );
     default:

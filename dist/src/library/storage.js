@@ -12,7 +12,7 @@ import { LiveState } from "../storage/live-state.js";
 import { stripDiacritics } from "../storage/state-schema.js";
 import { tokenizeForIndex } from "../text/tokenizer.js";
 import { assertPathInsideRoot, isSecretOrIgnoredPath, validateMountPath } from "./mount-guard.js";
-import { parseLibraryDocument } from "./parser.js";
+import { decodeTextBuffer, parseLibraryDocument } from "./parser.js";
 import { inferMediaType, isBinaryExtractedFormat, MemoryBudgetSemaphore, prepareLibraryDocument, scanMountedRoot, } from "./scanner.js";
 import { ensureLibrarySchema } from "./schema.js";
 const UPLOAD_CHUNK_BYTES = 48 * 1024;
@@ -49,37 +49,8 @@ function isFileVisibleToCaller(stores, agents, storeKey, agentId) {
     return true;
 }
 function assertCanReadLibrary(canReadLibrary) {
-    if (canReadLibrary === false) {
-        throw new AccessDeniedError("Conversation callers without an elevation grant cannot access shared Library.");
-    }
-}
-function decodeTextSync(buffer) {
-    if (buffer.length === 0) {
-        return "";
-    }
-    if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
-        return new TextDecoder("utf-8", { fatal: false })
-            .decode(buffer.subarray(3))
-            .replace(/\r\n?/g, "\n");
-    }
-    if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-        return new TextDecoder("utf-16le", { fatal: false })
-            .decode(buffer.subarray(2))
-            .replace(/\r\n?/g, "\n");
-    }
-    if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-        return new TextDecoder("utf-16be", { fatal: false })
-            .decode(buffer.subarray(2))
-            .replace(/\r\n?/g, "\n");
-    }
-    if (buffer.includes(0)) {
-        return null;
-    }
-    try {
-        return new TextDecoder("utf-8", { fatal: true }).decode(buffer).replace(/\r\n?/g, "\n");
-    }
-    catch {
-        return new TextDecoder("utf-8", { fatal: false }).decode(buffer).replace(/\r\n?/g, "\n");
+    if (canReadLibrary !== true) {
+        throw new AccessDeniedError("Library access denied: caller lacks canReadLibrary=true authorization.");
     }
 }
 function isChildPathSync(rootReal, candidateReal) {
@@ -176,8 +147,11 @@ export class LibraryStorage {
         if (!this.liveState) {
             return;
         }
+        const reachableMap = new Map(this.db
+            .prepare("SELECT root_id, reachable FROM library_mounted_roots")
+            .all().map((r) => [r.root_id, Boolean(r.reachable)]));
         const roots = this.mountedRoots
-            .filter((r) => r.enabled)
+            .filter((r) => r.enabled && reachableMap.get(r.id) !== false && existsSync(r.path))
             .map((r) => ({ id: r.id, path: r.path }));
         await this.liveState.setRoots(roots);
     }
@@ -279,14 +253,45 @@ export class LibraryStorage {
         const nextRoots = config.mountedRoots
             ? config.mountedRoots.map((r) => ({ ...r }))
             : this.mountedRoots;
-        const validatedRealPaths = new Map();
+        const validatedRoots = new Map();
         for (const root of nextRoots) {
-            if (root.enabled) {
+            if (!root.enabled) {
+                continue;
+            }
+            try {
                 const real = await validateMountPath(root.path, {
                     stateDir: this.stateDir,
                     allowedMountBases: nextBases,
                 });
-                validatedRealPaths.set(root.id, real);
+                validatedRoots.set(root.id, { realPath: real, reachable: true });
+            }
+            catch (err) {
+                const code = err?.code;
+                if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
+                    if (nextBases.length > 0) {
+                        const candidateAbs = path.resolve(root.path);
+                        const inAllowedBase = nextBases.some((base) => {
+                            let resolvedBase = path.resolve(base);
+                            try {
+                                resolvedBase = realpathSync(resolvedBase);
+                            }
+                            catch {
+                                /* use lexical base when base itself doesn't exist yet */
+                            }
+                            return isChildPathSync(resolvedBase, candidateAbs);
+                        });
+                        if (!inAllowedBase) {
+                            throw new Error(`Mount path "${root.path}" is not inside any configured allowedMountBases whitelist.`);
+                        }
+                    }
+                    validatedRoots.set(root.id, {
+                        realPath: root.path,
+                        reachable: false,
+                        error: err instanceof Error ? err.message : String(err),
+                    });
+                    continue;
+                }
+                throw err;
             }
         }
         this.allowedMountBases = nextBases;
@@ -320,10 +325,11 @@ export class LibraryStorage {
             }
             this.db.exec("DELETE FROM library_mounted_roots;");
             const insRoot = this.db.prepare(`INSERT INTO library_mounted_roots (
-          root_id, path, real_path, label, stores_json, agents_json, exclude_globs_json, enabled, reachable
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`);
+          root_id, path, real_path, label, stores_json, agents_json, exclude_globs_json, enabled, reachable, error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
             for (const root of nextRoots) {
-                insRoot.run(root.id, root.path, validatedRealPaths.get(root.id) ?? root.path, root.label ?? null, JSON.stringify(root.stores ?? []), JSON.stringify(root.agents ?? []), JSON.stringify(root.excludeGlobs ?? []), root.enabled ? 1 : 0);
+                const info = validatedRoots.get(root.id);
+                insRoot.run(root.id, root.path, info?.realPath ?? root.path, root.label ?? null, JSON.stringify(root.stores ?? []), JSON.stringify(root.agents ?? []), JSON.stringify(root.excludeGlobs ?? []), root.enabled ? 1 : 0, root.enabled ? (info?.reachable ? 1 : 0) : 0, info?.error ?? null);
             }
             // Sync stores/agents ACL changes onto existing mounted files immediately.
             const updateAcl = this.db.prepare("UPDATE library_files SET stores_json = ?, agents_json = ? WHERE origin = 'mounted' AND root_id = ?");
@@ -448,6 +454,7 @@ export class LibraryStorage {
                 this.refreshTermVocabulary();
             }
         });
+        await this.syncLiveWatchRoots();
         if (indexedFiles > 0 || removedFiles > 0) {
             this.emitChanged("rescan", { indexedFiles, removedFiles });
         }
@@ -667,45 +674,101 @@ export class LibraryStorage {
             throw new AccessDeniedError("Sandboxed callers must use chunked upload instead of host filesystem paths.");
         }
         const workspaceReal = realpathSync(input.workspaceDir);
-        const candidate = path.resolve(workspaceReal, input.filePath);
-        const realTarget = await assertPathInsideRoot(workspaceReal, candidate);
-        const rel = path.relative(workspaceReal, realTarget).replace(/\\/g, "/");
-        if (isSecretOrIgnoredPath(rel)) {
-            throw new AccessDeniedError(`Refusing secret or ignored workspace file: "${rel}"`);
+        const resolvedTarget = path.resolve(workspaceReal, input.filePath);
+        const relLex = path.relative(workspaceReal, resolvedTarget).replace(/\\/g, "/");
+        if (!relLex || relLex.startsWith("..") || path.isAbsolute(relLex)) {
+            throw new Error(`Source file escapes authorized workspace: "${input.filePath}"`);
         }
-        const st = await lstat(realTarget);
-        if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) {
+        const preStat = await lstat(resolvedTarget);
+        if (!preStat.isFile() || preStat.isSymbolicLink() || preStat.nlink !== 1) {
             throw new Error(`Refusing symlink or hardlinked source file: "${input.filePath}"`);
         }
-        if (st.size > this.maxUploadBytes) {
+        if (isSecretOrIgnoredPath(relLex)) {
+            throw new AccessDeniedError(`Refusing secret or ignored workspace file: "${relLex}"`);
+        }
+        const realTarget = await assertPathInsideRoot(workspaceReal, resolvedTarget);
+        const relReal = path.relative(workspaceReal, realTarget).replace(/\\/g, "/");
+        if (isSecretOrIgnoredPath(relReal)) {
+            throw new AccessDeniedError(`Refusing secret or ignored workspace file: "${relReal}"`);
+        }
+        if (preStat.size > this.maxUploadBytes) {
             throw new Error(`Workspace file exceeds maxUploadBytes (${this.maxUploadBytes} bytes).`);
         }
-        const handle = await open(realTarget, fsConstants.O_RDONLY | O_NOFOLLOW_SAFE);
+        const requestId = input.requestId ?? randomUUID();
+        const filename = input.filename ?? path.basename(resolvedTarget);
+        const handle = await open(resolvedTarget, fsConstants.O_RDONLY | O_NOFOLLOW_SAFE);
+        let uploadedAnyChunk = false;
         try {
-            const buf = Buffer.alloc(st.size);
-            let pos = 0;
-            while (pos < buf.length) {
-                const { bytesRead } = await handle.read(buf, pos, buf.length - pos, pos);
-                if (!bytesRead) {
-                    break;
-                }
-                pos += bytesRead;
+            const openedBefore = await handle.stat();
+            if (!openedBefore.isFile() ||
+                openedBefore.nlink !== 1 ||
+                openedBefore.dev !== preStat.dev ||
+                openedBefore.ino !== preStat.ino) {
+                throw new Error(`Unsafe or concurrently replaced source file: "${input.filePath}"`);
             }
-            const data = pos === buf.length ? buf : buf.subarray(0, pos);
-            const actualHash = createHash("sha256").update(data).digest("hex");
+            const hasher = createHash("sha256");
+            let offset = 0;
+            while (offset < openedBefore.size) {
+                const chunkLen = Math.min(UPLOAD_CHUNK_BYTES, openedBefore.size - offset);
+                const chunkBuf = Buffer.allocUnsafe(chunkLen);
+                let filled = 0;
+                while (filled < chunkLen) {
+                    const { bytesRead } = await handle.read(chunkBuf, filled, chunkLen - filled, offset + filled);
+                    if (!bytesRead) {
+                        throw new Error("Source file modified concurrently during attachWorkspaceFile.");
+                    }
+                    filled += bytesRead;
+                }
+                hasher.update(chunkBuf);
+                uploadedAnyChunk = true;
+                await this.uploadChunk({
+                    requestId,
+                    filename,
+                    mediaType: input.mediaType,
+                    offset,
+                    data: chunkBuf.toString("base64"),
+                    final: false,
+                    stores: input.stores,
+                    agents: input.agents,
+                    uploadedBy: input.uploadedBy,
+                    canReadLibrary: input.canReadLibrary,
+                });
+                offset += chunkLen;
+            }
+            const after = await handle.stat();
+            if (after.size !== openedBefore.size ||
+                after.mtimeMs !== openedBefore.mtimeMs ||
+                after.ctimeMs !== openedBefore.ctimeMs) {
+                throw new Error("Source file modified concurrently during attachWorkspaceFile.");
+            }
+            const actualHash = hasher.digest("hex");
             if (input.sha256 && actualHash !== input.sha256.trim().toLowerCase()) {
                 throw new Error("Workspace file SHA-256 mismatch.");
             }
-            return await this.uploadBuffer({
-                requestId: input.requestId,
-                filename: input.filename ?? path.basename(realTarget),
+            const done = await this.uploadChunk({
+                requestId,
+                filename,
                 mediaType: input.mediaType,
-                buffer: data,
+                offset,
+                data: "",
+                final: true,
                 stores: input.stores,
                 agents: input.agents,
                 uploadedBy: input.uploadedBy,
                 canReadLibrary: input.canReadLibrary,
             });
+            return done.file;
+        }
+        catch (err) {
+            if (uploadedAnyChunk) {
+                runImmediateTx(this.db, () => {
+                    this.db.prepare("DELETE FROM library_upload_chunks WHERE request_id = ?").run(requestId);
+                    this.db
+                        .prepare("DELETE FROM library_upload_sessions WHERE request_id = ? AND completed_file_id IS NULL")
+                        .run(requestId);
+                });
+            }
+            throw err;
         }
         finally {
             await handle.close();
@@ -1001,73 +1064,90 @@ export class LibraryStorage {
         }
         const limit = Math.max(1, Math.floor(input.limit ?? 20));
         const offset = Math.max(0, Math.floor(input.offset ?? 0));
-        let rawHits;
         if (!subsetFiltered) {
-            const res = await queryWeightedFtsBm25(this.db, {
-                ftsTable: "chunk_fts_library",
-                chunksTable: "library_chunks",
-                query: input.query,
-                mode: input.mode,
-                limit,
-                offset,
-            });
-            rawHits = res.hits;
-        }
-        else {
-            const allChunks = this.db
-                .prepare(`SELECT rowid, chunk_id, source_kind, source_id, title, aliases, heading,
-                  start_line, end_line, spans_json, source_hash, updated_ms
-           FROM library_chunks`)
-                .all();
-            const allowedChunks = allChunks.filter((c) => authorizedFileIds.has(c.source_id));
-            const hydrated = await this.hydrateChunks(allowedChunks.map((c) => ({ chunkId: c.chunk_id, expectedHash: c.source_hash })), {
-                storeKey: input.storeKey,
-                agentId: input.agentId,
-                canReadLibrary: input.canReadLibrary,
-            });
-            const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
-            const tempRows = [];
-            for (const c of allowedChunks) {
-                const h = hydratedMap.get(c.chunk_id);
-                if (!h) {
-                    continue;
-                }
-                tempRows.push({
-                    rowid: c.rowid,
-                    chunkId: c.chunk_id,
-                    sourceKind: "library",
-                    sourceId: c.source_id,
-                    title: c.title,
-                    aliases: c.aliases,
-                    heading: c.heading,
-                    startLine: c.start_line,
-                    endLine: c.end_line,
-                    spansJson: c.spans_json,
-                    sourceHash: c.source_hash,
-                    updatedMs: c.updated_ms,
-                    titleTok: await tokenizeForIndex(c.title),
-                    aliasesTok: await tokenizeForIndex(c.aliases),
-                    headingTok: await tokenizeForIndex(c.heading),
-                    bodyTok: await tokenizeForIndex(h.text),
+            const batchSize = Math.max(limit * 2, 32);
+            const collected = [];
+            let batchOffset = 0;
+            while (collected.length < offset + limit) {
+                const res = await queryWeightedFtsBm25(this.db, {
+                    ftsTable: "chunk_fts_library",
+                    chunksTable: "library_chunks",
+                    query: input.query,
+                    mode: input.mode,
+                    limit: batchSize,
+                    offset: batchOffset,
                 });
+                if (res.hits.length === 0) {
+                    break;
+                }
+                const hydrated = await this.hydrateChunks(res.hits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })), {
+                    storeKey: input.storeKey,
+                    agentId: input.agentId,
+                    canReadLibrary: input.canReadLibrary,
+                });
+                const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
+                for (const hit of res.hits) {
+                    const item = hydratedMap.get(hit.chunkId);
+                    if (item) {
+                        collected.push({ ...item, score: hit.score, bm25: hit.bm25 });
+                        if (collected.length >= offset + limit) {
+                            break;
+                        }
+                    }
+                }
+                if (res.hits.length < batchSize) {
+                    break;
+                }
+                batchOffset += batchSize;
             }
-            const res = await queryFilteredTempFtsBm25(this.db, {
-                rows: tempRows,
-                query: input.query,
-                mode: input.mode,
-                limit,
-                offset,
-            });
-            rawHits = res.hits;
+            return collected.slice(offset, offset + limit);
         }
-        const hydrated = await this.hydrateChunks(rawHits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })), {
+        const allChunks = this.db
+            .prepare(`SELECT rowid, chunk_id, source_kind, source_id, title, aliases, heading,
+                start_line, end_line, spans_json, source_hash, updated_ms
+         FROM library_chunks`)
+            .all();
+        const allowedChunks = allChunks.filter((c) => authorizedFileIds.has(c.source_id));
+        const hydrated = await this.hydrateChunks(allowedChunks.map((c) => ({ chunkId: c.chunk_id, expectedHash: c.source_hash })), {
             storeKey: input.storeKey,
             agentId: input.agentId,
             canReadLibrary: input.canReadLibrary,
         });
         const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
+        const tempRows = [];
+        for (const c of allowedChunks) {
+            const h = hydratedMap.get(c.chunk_id);
+            if (!h) {
+                continue;
+            }
+            tempRows.push({
+                rowid: c.rowid,
+                chunkId: c.chunk_id,
+                sourceKind: "library",
+                sourceId: c.source_id,
+                title: c.title,
+                aliases: c.aliases,
+                heading: c.heading,
+                startLine: c.start_line,
+                endLine: c.end_line,
+                spansJson: c.spans_json,
+                sourceHash: c.source_hash,
+                updatedMs: c.updated_ms,
+                titleTok: await tokenizeForIndex(c.title),
+                aliasesTok: await tokenizeForIndex(c.aliases),
+                headingTok: await tokenizeForIndex(c.heading),
+                bodyTok: await tokenizeForIndex(h.text),
+            });
+        }
+        const res = await queryFilteredTempFtsBm25(this.db, {
+            rows: tempRows,
+            query: input.query,
+            mode: input.mode,
+            limit,
+            offset,
+        });
         const results = [];
-        for (const hit of rawHits) {
+        for (const hit of res.hits) {
             const item = hydratedMap.get(hit.chunkId);
             if (item) {
                 results.push({ ...item, score: hit.score, bm25: hit.bm25 });
@@ -1141,14 +1221,25 @@ export class LibraryStorage {
     }
     /**
      * Synchronously inspect an anchor target file for 5-state relocation, reading text files
-     * directly and binary formats (`PDF/DOCX/XLSX/PPTX/EPUB`) from `library_extracted_texts`.
+     * via `decodeTextBuffer` and binary formats (`PDF/DOCX/XLSX/PPTX/EPUB`) from `library_extracted_texts`.
      */
     checkAnchorTarget(input) {
+        assertCanReadLibrary(input.canReadLibrary);
         const file = this.db
             .prepare("SELECT * FROM library_files WHERE file_id = ?")
             .get(input.sourceId);
         if (!file) {
             if (input.path) {
+                const dbRoots = this.db
+                    .prepare("SELECT root_id, path, enabled, reachable FROM library_mounted_roots")
+                    .all();
+                for (const dbRoot of dbRoots) {
+                    if (dbRoot.enabled &&
+                        (input.path.startsWith(`${dbRoot.root_id}/`) || input.path.startsWith(dbRoot.path)) &&
+                        (dbRoot.reachable === 0 || !existsSync(dbRoot.path))) {
+                        return { reachable: false, exists: false, text: null, sha256: null };
+                    }
+                }
                 const matchingRoot = this.mountedRoots.find((r) => input.path.startsWith(`${r.id}/`));
                 if (matchingRoot && !existsSync(matchingRoot.path)) {
                     return { reachable: false, exists: false, text: null, sha256: null };
@@ -1156,18 +1247,30 @@ export class LibraryStorage {
             }
             return { reachable: true, exists: false, text: null, sha256: null };
         }
+        const stores = parseJsonStringArray(file.stores_json);
+        const agents = parseJsonStringArray(file.agents_json);
+        if (!isFileVisibleToCaller(stores, agents, input.storeKey, input.agentId)) {
+            throw new AccessDeniedError(`Library anchor target "${input.sourceId}" is not visible to caller.`);
+        }
         if (file.origin === "mounted") {
             const rootRow = this.db
                 .prepare("SELECT path, real_path, enabled, reachable FROM library_mounted_roots WHERE root_id = ?")
                 .get(file.root_id);
-            if (!rootRow || !rootRow.enabled) {
+            if (!rootRow || !rootRow.enabled || rootRow.reachable === 0) {
                 return { reachable: false, exists: false, text: null, sha256: null };
             }
-            if (!existsSync(rootRow.real_path) && !existsSync(rootRow.path)) {
+            let rootReal;
+            try {
+                rootReal = realpathSync(rootRow.real_path);
+            }
+            catch {
                 return { reachable: false, exists: false, text: null, sha256: null };
             }
             try {
-                const rootReal = realpathSync(rootRow.real_path);
+                const preStat = lstatSync(file.abs_path);
+                if (preStat.isSymbolicLink() || !preStat.isFile()) {
+                    return { reachable: true, exists: false, text: null, sha256: null };
+                }
                 const fileReal = realpathSync(file.abs_path);
                 if (!isChildPathSync(rootReal, fileReal) || isSecretOrIgnoredPath(file.rel_path)) {
                     return { reachable: true, exists: false, text: null, sha256: null };
@@ -1182,6 +1285,10 @@ export class LibraryStorage {
         }
         else {
             try {
+                const preStat = lstatSync(file.abs_path);
+                if (preStat.isSymbolicLink() || !preStat.isFile()) {
+                    return { reachable: true, exists: false, text: null, sha256: null };
+                }
                 const fileReal = realpathSync(file.abs_path);
                 if (!isChildPathSync(this.uploadsDir, fileReal)) {
                     return { reachable: true, exists: false, text: null, sha256: null };
@@ -1220,11 +1327,11 @@ export class LibraryStorage {
             this.markFileDirty(file.file_id);
             return { reachable: true, exists: true, text: null, sha256: actualSha };
         }
-        const decoded = decodeTextSync(rawBuf);
+        const decoded = decodeTextBuffer(rawBuf);
         return {
             reachable: true,
             exists: true,
-            text: decoded,
+            text: decoded.ok ? decoded.text : null,
             sha256: actualSha,
         };
     }

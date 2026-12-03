@@ -1,10 +1,9 @@
-import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { partitionKey } from "../access.js";
 import { reconcileStoreAnchors, } from "../evidence/anchor.js";
 import { openVerifiedDatabase, runImmediateTx } from "../host-compat/sqlite.js";
 import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
-import { computeEligibleVaultRecords, readWithdrawnIds, } from "../vault/lifecycle.js";
+import { applyLifecycleGuards, computeEligibleVaultRecords, readWithdrawnIds, } from "../vault/lifecycle.js";
 import { digest, parseMarkdownRecord } from "../vault/model.js";
 import { PublicationFiles } from "../vault/publication-files.js";
 import { VaultScanner } from "../vault/scanner.js";
@@ -20,6 +19,21 @@ function parseSpanMeta(spansJson) {
     catch {
         return {};
     }
+}
+function matchesVaultSearchFilters(meta, updatedMs, input) {
+    if (input.kind && meta.kind !== input.kind)
+        return false;
+    if (input.type && meta.type !== input.type)
+        return false;
+    if (input.tag && !(meta.tags ?? []).includes(input.tag))
+        return false;
+    if (input.assertionOrigin && meta.assertionOrigin !== input.assertionOrigin)
+        return false;
+    if (input.updatedAfterMs !== undefined && updatedMs < input.updatedAfterMs)
+        return false;
+    if (input.updatedBeforeMs !== undefined && updatedMs > input.updatedBeforeMs)
+        return false;
+    return true;
 }
 function resolvePartitionFromWatchPath(vaultDir, changedPath) {
     const rel = path.relative(vaultDir, changedPath).replace(/\\/g, "/");
@@ -117,12 +131,15 @@ export class StorageHost {
         access.assertCurrent();
         const partition = partitionKey(access.scope);
         const partDir = path.join(this.vaultDir, partition);
+        const binding = `${this.vault.vaultId}:${partition}`;
         // Ensure VaultStorage observation & lifecycle guards are current.
         await this.vault.records(access, { limit: 1 });
         const scan = await this.scanner.scan(partDir, { expectedScope: access.scope });
-        const withdrawn = readWithdrawnIds(this.db, `${this.vault.vaultId}:${partition}`);
+        applyLifecycleGuards(this.db, scan.records, binding);
+        const withdrawn = readWithdrawnIds(this.db, binding);
         const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
-        const superseded = scan.records.filter((r) => r.valid && !withdrawn.has(r.id) && r.lifecycle === "superseded");
+        const historicalEligible = computeEligibleVaultRecords(scan.records, withdrawn, true);
+        const superseded = historicalEligible.filter((r) => r.lifecycle === "superseded");
         const res = await syncVaultPartitionIndex({
             db: this.db,
             partition,
@@ -340,18 +357,51 @@ export class StorageHost {
             input.assertionOrigin ||
             input.updatedAfterMs !== undefined ||
             input.updatedBeforeMs !== undefined);
-        let rawHits;
+        const results = [];
+        const seenSources = new Set();
         if (!hasFilters) {
-            const res = await queryWeightedFtsBm25(this.db, {
-                ftsTable: fts.chunkFts,
-                chunksTable: "chunks",
-                partition,
-                query: input.query,
-                mode: input.mode,
-                limit: groupBySourceId ? limit * 4 : limit,
-                offset: groupBySourceId ? 0 : offset,
-            });
-            rawHits = res.hits;
+            const batchSize = Math.max(limit * 4, 64);
+            let batchOffset = 0;
+            while (results.length < offset + limit) {
+                const res = await queryWeightedFtsBm25(this.db, {
+                    ftsTable: fts.chunkFts,
+                    chunksTable: "chunks",
+                    partition,
+                    query: input.query,
+                    mode: input.mode,
+                    limit: batchSize,
+                    offset: batchOffset,
+                });
+                if (res.hits.length === 0) {
+                    break;
+                }
+                const hydrated = this.hydrateChunks(access, res.hits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })));
+                const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
+                for (const hit of res.hits) {
+                    const body = hydratedMap.get(hit.chunkId);
+                    if (!body) {
+                        continue;
+                    }
+                    if (groupBySourceId) {
+                        if (seenSources.has(hit.sourceId)) {
+                            continue;
+                        }
+                        seenSources.add(hit.sourceId);
+                    }
+                    results.push({
+                        ...body,
+                        score: hit.score,
+                        bm25: hit.bm25,
+                    });
+                    if (results.length >= offset + limit) {
+                        break;
+                    }
+                }
+                if (res.hits.length < batchSize) {
+                    break;
+                }
+                batchOffset += batchSize;
+            }
         }
         else {
             const allChunks = this.db
@@ -359,22 +409,7 @@ export class StorageHost {
                   start_line, end_line, spans_json, source_hash, updated_ms
            FROM chunks WHERE partition = ?`)
                 .all(partition);
-            const filteredRows = allChunks.filter((c) => {
-                const meta = parseSpanMeta(c.spans_json);
-                if (input.kind && meta.kind !== input.kind)
-                    return false;
-                if (input.type && meta.type !== input.type)
-                    return false;
-                if (input.tag && !(meta.tags ?? []).includes(input.tag))
-                    return false;
-                if (input.assertionOrigin && meta.assertionOrigin !== input.assertionOrigin)
-                    return false;
-                if (input.updatedAfterMs !== undefined && c.updated_ms < input.updatedAfterMs)
-                    return false;
-                if (input.updatedBeforeMs !== undefined && c.updated_ms > input.updatedBeforeMs)
-                    return false;
-                return true;
-            });
+            const filteredRows = allChunks.filter((c) => matchesVaultSearchFilters(parseSpanMeta(c.spans_json), c.updated_ms, input));
             const hydratedForTemp = this.hydrateChunks(access, filteredRows.map((r) => ({ chunkId: r.chunk_id, expectedHash: r.source_hash })));
             const hydratedMap = new Map(hydratedForTemp.map((h) => [h.chunkId, h]));
             const tempInput = [];
@@ -406,58 +441,86 @@ export class StorageHost {
                 rows: tempInput,
                 query: input.query,
                 mode: input.mode,
-                limit: groupBySourceId ? limit * 4 : limit,
-                offset: groupBySourceId ? 0 : offset,
+                limit: Math.max(1, tempInput.length),
+                offset: 0,
             });
-            rawHits = res.hits;
-        }
-        const hydrated = this.hydrateChunks(access, rawHits.map((h) => ({ chunkId: h.chunkId, expectedHash: h.sourceHash })));
-        const hydratedMap = new Map(hydrated.map((h) => [h.chunkId, h]));
-        const results = [];
-        const seenSources = new Set();
-        for (const hit of rawHits) {
-            const body = hydratedMap.get(hit.chunkId);
-            if (!body) {
-                continue;
-            }
-            if (groupBySourceId) {
-                if (seenSources.has(hit.sourceId)) {
+            for (const hit of res.hits) {
+                const body = hydratedMap.get(hit.chunkId);
+                if (!body) {
                     continue;
                 }
-                seenSources.add(hit.sourceId);
+                if (groupBySourceId) {
+                    if (seenSources.has(hit.sourceId)) {
+                        continue;
+                    }
+                    seenSources.add(hit.sourceId);
+                }
+                results.push({
+                    ...body,
+                    score: hit.score,
+                    bm25: hit.bm25,
+                });
             }
-            results.push({
-                ...body,
-                score: hit.score,
-                bm25: hit.bm25,
-            });
         }
-        const baseResults = groupBySourceId ? results.slice(offset, offset + limit) : results;
         if (!input.includeHistory) {
-            return baseResults;
+            return results.slice(offset, offset + limit);
         }
         const terms = await resolveQueryTerms(input.query);
         if (terms.length === 0) {
-            return baseResults;
+            return results.slice(offset, offset + limit);
         }
-        const expr = buildFtsMatchExpr(terms, input.mode ?? "any");
-        if (!expr) {
-            return baseResults;
+        const runHistoryQuery = (mode) => {
+            const expr = buildFtsMatchExpr(terms, mode);
+            if (!expr) {
+                return [];
+            }
+            return this.db
+                .prepare(`SELECT e.entry_id, e.record_id, e.superseded_by, e.title, e.heading, e.body,
+                  e.path, e.source_hash, e.updated_ms,
+                  bm25("${fts.historyFts}", 8.0, 6.0, 3.0, 1.0) AS bm25
+           FROM "${fts.historyFts}" AS hf
+           JOIN history_fts_entries AS e ON e.rowid = hf.rowid
+           WHERE "${fts.historyFts}" MATCH ? AND e.partition = ?
+           ORDER BY bm25 ASC, e.updated_ms DESC, e.entry_id ASC`)
+                .all(expr, partition);
+        };
+        let histRows = input.mode === "any" ? runHistoryQuery("any") : runHistoryQuery("all");
+        if (histRows.length === 0 && input.mode !== "all" && input.mode !== "any" && terms.length > 1) {
+            histRows = runHistoryQuery("any");
         }
-        const histRows = this.db
-            .prepare(`SELECT e.entry_id, e.record_id, e.superseded_by, e.title, e.heading, e.body, e.path, e.source_hash,
-                bm25("${fts.historyFts}", 8.0, 6.0, 3.0, 1.0) AS bm25
-         FROM "${fts.historyFts}" AS hf
-         JOIN history_fts_entries AS e ON e.rowid = hf.rowid
-         WHERE "${fts.historyFts}" MATCH ? AND e.partition = ?
-         ORDER BY bm25 ASC
-         LIMIT ?`)
-            .all(expr, partition, limit);
-        const histHits = histRows
-            .filter((h) => !seenSources.has(h.record_id))
-            .map((h) => {
+        const lookupHistoryRaw = hasFilters
+            ? this.db.prepare("SELECT raw FROM history WHERE scope = ? AND id = ? AND hash = ? ORDER BY sequence DESC LIMIT 1")
+            : null;
+        const seenHistRecords = new Set();
+        const histHits = [];
+        for (const h of histRows) {
+            if (seenSources.has(h.record_id) || seenHistRecords.has(h.record_id)) {
+                continue;
+            }
+            if (lookupHistoryRaw) {
+                const rawRow = lookupHistoryRaw.get(partition, h.record_id, h.source_hash);
+                if (!rawRow) {
+                    continue;
+                }
+                try {
+                    const parsed = parseMarkdownRecord(rawRow.raw, h.path);
+                    const meta = {
+                        kind: parsed.kind,
+                        type: parsed.type,
+                        tags: parsed.metadata.tags ?? [],
+                        assertionOrigin: parsed.metadata.assertion_origin,
+                    };
+                    if (!matchesVaultSearchFilters(meta, h.updated_ms, input)) {
+                        continue;
+                    }
+                }
+                catch {
+                    continue;
+                }
+            }
+            seenHistRecords.add(h.record_id);
             const mag = Math.max(0, -Number(h.bm25));
-            return {
+            histHits.push({
                 chunkId: h.entry_id,
                 sourceKind: "vault",
                 sourceId: h.record_id,
@@ -473,9 +536,9 @@ export class StorageHost {
                 bm25: Number(h.bm25),
                 score: mag / (1 + mag),
                 ...(h.superseded_by ? { supersededBy: h.superseded_by } : {}),
-            };
-        });
-        return [...baseResults, ...histHits].slice(0, limit);
+            });
+        }
+        return [...results, ...histHits].slice(offset, offset + limit);
     }
     /** Return partition-scoped `retrieval_vocabulary` and DF statistics. */
     async getVocabulary(access, opts) {
@@ -610,13 +673,14 @@ export class StorageHost {
         });
     }
     /**
-     * Reconcile `evidence_anchors` for `access.scope`, reading `"vault"` artifacts directly
-     * from `<vaultDir>/<partition>/` and applying `libraryTargets` for `"library"` anchors.
+     * Reconcile `evidence_anchors` for `access.scope`, reading `"vault"` artifacts via
+     * `PublicationFiles` (enforcing full ancestor-directory `realpath` containment) and
+     * applying `libraryTargets` for `"library"` anchors.
      */
     async reconcileAnchors(access, libraryTargets = {}, opts) {
         access.assertCurrent();
         const partition = partitionKey(access.scope);
-        const partDir = path.resolve(this.vaultDir, partition);
+        const files = new PublicationFiles(this.vault.vaultRoot);
         const updated = await reconcileStoreAnchors(this.db, (anchor) => {
             if (anchor.sourceKind === "library") {
                 const byId = libraryTargets[anchor.anchorId];
@@ -629,26 +693,27 @@ export class StorageHost {
                 }
                 return { reachable: false, exists: false, text: null, sha256: null };
             }
-            const absPath = path.resolve(partDir, anchor.path);
-            const rel = path.relative(partDir, absPath);
-            if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+            const normRel = anchor.path.replace(/\\/g, "/").replace(/^\/+/, "");
+            if (!normRel || normRel.includes("..") || normRel.includes("\0")) {
                 return { reachable: true, exists: false, text: null, sha256: null };
             }
             try {
-                const st = lstatSync(absPath);
-                if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) {
+                const raw = files.read(`${partition}/${normRel}`, false, "artifact");
+                if (raw === null) {
                     return { reachable: true, exists: false, text: null, sha256: null };
                 }
-                const rawBuf = readFileSync(absPath);
                 return {
                     reachable: true,
                     exists: true,
-                    text: rawBuf.toString("utf8").replace(/\r\n?/g, "\n"),
-                    sha256: digest(rawBuf),
+                    text: raw.replace(/\r\n?/g, "\n"),
+                    sha256: digest(raw),
                 };
             }
             catch (err) {
-                if (err.code === "ENOENT") {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (msg.includes("Unsafe publication") ||
+                    err.code === "ENOENT" ||
+                    err.code === "ENOTDIR") {
                     return { reachable: true, exists: false, text: null, sha256: null };
                 }
                 return { reachable: false, exists: false, text: null, sha256: null };
