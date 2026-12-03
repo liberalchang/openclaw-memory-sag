@@ -794,6 +794,161 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     }
   });
 
+  it("rolls back maintenance settings when the host rejects the new schedule", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-rearm-fail-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const scheduled: Array<{
+      id: string;
+      schedule: string;
+      timezone?: string;
+      run: () => Promise<void> | void;
+    }> = [];
+    const registeredServices: Array<{
+      id: string;
+      start: (ctx?: unknown) => Promise<void> | void;
+      stop?: () => Promise<void> | void;
+    }> = [];
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+        maintenance: { enabled: true, schedule: "15 4 * * *", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+      registerService: (svc: (typeof registeredServices)[number]) => {
+        registeredServices.push(svc);
+      },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const svc = registeredServices.find((s) => s.id === "memory-sag:live-state")!;
+      await svc.start({
+        scheduler: {
+          scheduleCron: (spec: (typeof scheduled)[number]) => {
+            if (spec.schedule === "5 5 * * *") {
+              throw new Error("host rejected schedule");
+            }
+            scheduled.push(spec);
+          },
+          cancel: () => {},
+        },
+      });
+
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      await expect(
+        service.handlers.settings_update(
+          { maintenance: { schedule: "5 5 * * *", timezone: "Asia/Shanghai" } },
+          adminCtx,
+        ),
+      ).rejects.toThrow(/re-armed|host rejected schedule/);
+
+      const status = await service.handlers.maintenance_status({}, adminCtx);
+      expect(status.schedule).toBe("15 4 * * *");
+      expect(status.timezone).toBe("UTC");
+      expect(status.configError).toBeUndefined();
+      expect(status.nextRunAt).not.toBeNull();
+      expect(scheduled.at(-1)).toMatchObject({
+        id: "memory-sag:maintenance",
+        schedule: "15 4 * * *",
+        timezone: "UTC",
+      });
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an unsatisfiable cron immediately and empty time zones keep the prior value", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-validate-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+        maintenance: { enabled: true, schedule: "15 4 * * *", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const started = Date.now();
+      await expect(
+        service.handlers.settings_update(
+          { maintenance: { schedule: "0 0 31 2 *" } },
+          adminCtx,
+        ),
+      ).rejects.toThrow(/never fires/);
+      expect(Date.now() - started).toBeLessThan(1000);
+
+      await expect(
+        service.handlers.settings_update(
+          { maintenance: { timezone: "   " } },
+          adminCtx,
+        ),
+      ).rejects.toThrow(/non-empty IANA time zone/);
+
+      const status = await service.handlers.maintenance_status({}, adminCtx);
+      expect(status.schedule).toBe("15 4 * * *");
+      expect(status.timezone).toBe("UTC");
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not let an invalid startup cron block an unrelated settings update", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-bad-startup-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "auto" },
+        maintenance: { enabled: true, schedule: "not a cron", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const updated = await service.handlers.settings_update(
+        { scoring: { provider: "bm25-only" } },
+        adminCtx,
+      );
+      expect(updated.config.scoring.provider).toBe("bm25-only");
+      const status = await service.handlers.maintenance_status({}, adminCtx);
+      expect(status.configError).toContain("five fields");
+      expect(status.schedule).toBe("not a cron");
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("enforces evidence_read Library ACLs/AUTHORITY_REVOKED/offset parity and fail-closed requireAdmin across all caller sources", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sag-fix1-"));
     const stateDir = path.join(dir, "state");

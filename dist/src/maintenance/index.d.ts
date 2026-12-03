@@ -90,17 +90,30 @@ export declare class Maintenance {
     private passError?;
     private scheduler?;
     private running?;
+    /** Bumped whenever the armed schedule changes; stale passes must not re-arm it. */
+    private scheduleVersion;
     constructor(deps: MaintenanceOptions);
     private get config();
     private get active();
     private reloadCron;
-    /** Arm this service lifetime's schedule; no-op unless enabled, writable, and parseable. */
-    start(scheduler?: PluginServiceSchedulerV1): void;
+    /**
+     * Arm this service lifetime's schedule; no-op unless enabled, writable, and
+     * parseable. A host registration failure is recorded in `configError` and
+     * returned so a hot configuration update can roll back atomically.
+     */
+    start(scheduler?: PluginServiceSchedulerV1): {
+        ok: boolean;
+        error?: string;
+    };
     /**
      * Apply a hot config change: re-read the cron and timezone, cancel the old
-     * registration, and arm the new schedule. In-flight passes are unaffected.
+     * registration, and arm the new schedule. In-flight passes are unaffected
+     * and must not re-arm the schedule once it has changed.
      */
-    reconfigure(): void;
+    reconfigure(): {
+        ok: boolean;
+        error?: string;
+    };
     /** Cancel the schedule and wait for any in-flight pass. */
     stop(): Promise<void>;
     /** Snapshot of the schedule and last pass without touching storage. */

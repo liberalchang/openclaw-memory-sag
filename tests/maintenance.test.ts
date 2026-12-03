@@ -406,6 +406,79 @@ describe("Maintenance", () => {
     expect(run.run?.linked).toBe(12);
   });
 
+  it("reports a host registration failure and records it as a config error", () => {
+    const target = fixture();
+    const scheduler = fakeScheduler();
+    const scheduleCron = scheduler.scheduleCron;
+    scheduler.scheduleCron = () => {
+      throw new Error("host rejected schedule");
+    };
+    const res = target.maintenance.start(scheduler);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("host rejected schedule");
+    const status = target.maintenance.status();
+    expect(status.configError).toContain("host rejected schedule");
+    expect(status.nextRunAt).toBeNull();
+
+    // Restoring a valid registration clears the recorded error.
+    scheduler.scheduleCron = scheduleCron;
+    expect(target.maintenance.reconfigure().ok).toBe(true);
+    expect(target.maintenance.status().configError).toBeUndefined();
+    expect(target.maintenance.status().nextRunAt).not.toBeNull();
+  });
+
+  it("rejects an impossible day/month schedule without scanning the calendar", () => {
+    const target = fixture({
+      config: baseConfig({
+        maintenance: { enabled: true, schedule: "0 0 31 2 *", timezone: "UTC" },
+      }),
+    });
+    const scheduler = fakeScheduler();
+    const started = Date.now();
+    const res = target.maintenance.start(scheduler);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("never fires");
+    expect(scheduler.scheduled).toHaveLength(0);
+    const status = target.maintenance.status();
+    expect(status.configError).toContain("never fires");
+    expect(status.nextRunAt).toBeNull();
+  });
+
+  it("does not let an in-flight pass overwrite a reconfigured next run", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const target = fixture({
+      stores: [store({ storeKey: "default", agents: ["main"] })],
+      defer: { promise: gate },
+    });
+    const scheduler = fakeScheduler();
+    target.maintenance.start(scheduler);
+    const firstNext = target.maintenance.status().nextRunAt;
+
+    const pass = target.maintenance.pass("manual", Date.now());
+    await Promise.resolve();
+    expect(target.maintenance.status().running).toBe(true);
+
+    target.config.maintenance = {
+      enabled: true,
+      schedule: "0 5 * * *",
+      timezone: "Asia/Shanghai",
+    };
+    expect(target.maintenance.reconfigure().ok).toBe(true);
+    const armed = target.maintenance.status().nextRunAt;
+    expect(armed).not.toBeNull();
+    expect(armed).not.toBe(firstNext);
+
+    release();
+    await pass;
+    expect(target.maintenance.status().running).toBe(false);
+    // The pass that began under the old schedule must not recompute nextRunAt.
+    expect(target.maintenance.status().nextRunAt).toBe(armed);
+  });
+
   it("reconfigure cancels and re-arms with the updated schedule and supports disable", async () => {
     const target = fixture();
     const scheduler = fakeScheduler();

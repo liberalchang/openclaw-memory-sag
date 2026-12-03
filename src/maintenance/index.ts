@@ -3,7 +3,7 @@ import { resolveFeaturePrincipal, type VaultAccess } from "../access.js";
 import type { MemorySagConfig } from "../config/schema.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { RegistryStatusSnapshot } from "../registry/schema.js";
-import { nextRun, parseCron, type Cron } from "../scribes/cron.js";
+import { isSchedulable, nextRun, parseCron, type Cron } from "../scribes/cron.js";
 import type { LibraryAnchorResolverLike } from "../storage/client.js";
 import type { RelinkInput, RelinkOutput, VaultStorageAccess } from "../vault/storage.js";
 
@@ -114,6 +114,8 @@ export class Maintenance {
   private passError?: string;
   private scheduler?: PluginServiceSchedulerV1;
   private running?: Promise<MaintenanceRun | undefined>;
+  /** Bumped whenever the armed schedule changes; stale passes must not re-arm it. */
+  private scheduleVersion = 0;
 
   constructor(private readonly deps: MaintenanceOptions) {
     this.reloadCron();
@@ -140,21 +142,31 @@ export class Maintenance {
     }
   }
 
-  /** Arm this service lifetime's schedule; no-op unless enabled, writable, and parseable. */
-  start(scheduler?: PluginServiceSchedulerV1): void {
+  /**
+   * Arm this service lifetime's schedule; no-op unless enabled, writable, and
+   * parseable. A host registration failure is recorded in `configError` and
+   * returned so a hot configuration update can roll back atomically.
+   */
+  start(scheduler?: PluginServiceSchedulerV1): { ok: boolean; error?: string } {
+    this.scheduleVersion += 1;
     this.scheduler = scheduler;
     scheduler?.cancel?.(MAINTENANCE_JOB_ID);
     this.started = false;
     this.nextRunAtMs = undefined;
     if (!scheduler?.scheduleCron) {
-      return;
+      return { ok: true };
     }
     if (this.configError) {
       this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
-      return;
+      return { ok: false, error: this.configError };
     }
     if (!this.active || !this.cron) {
-      return;
+      return { ok: true };
+    }
+    if (!isSchedulable(this.cron)) {
+      this.configError = `Cron schedule "${this.cron.expr}" never fires.`;
+      this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
+      return { ok: false, error: this.configError };
     }
     let slot: number;
     try {
@@ -162,7 +174,7 @@ export class Maintenance {
     } catch (err) {
       this.configError = err instanceof Error ? err.message : String(err);
       this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
-      return;
+      return { ok: false, error: this.configError };
     }
     const { schedule, timezone } = this.config.maintenance;
     try {
@@ -174,28 +186,31 @@ export class Maintenance {
         run: () => this.pass("scheduled", this.nextRunAtMs ?? slot).then(() => undefined),
       });
     } catch (err) {
-      this.deps.log?.warn?.(
-        `Memory SAG maintenance is not scheduled: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return;
+      this.configError = err instanceof Error ? err.message : String(err);
+      this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
+      return { ok: false, error: this.configError };
     }
     // Only advertise a next run once the host accepted the registration.
     this.nextRunAtMs = slot;
     this.started = true;
+    return { ok: true };
   }
 
   /**
    * Apply a hot config change: re-read the cron and timezone, cancel the old
-   * registration, and arm the new schedule. In-flight passes are unaffected.
+   * registration, and arm the new schedule. In-flight passes are unaffected
+   * and must not re-arm the schedule once it has changed.
    */
-  reconfigure(): void {
+  reconfigure(): { ok: boolean; error?: string } {
+    this.scheduleVersion += 1;
     this.reloadCron();
     if (!this.scheduler) {
+      // Nothing is armed in this lifetime; status still reports any config error.
       this.started = false;
       this.nextRunAtMs = undefined;
-      return;
+      return { ok: true };
     }
-    this.start(this.scheduler);
+    return this.start(this.scheduler);
   }
 
   /** Cancel the schedule and wait for any in-flight pass. */
@@ -257,6 +272,7 @@ export class Maintenance {
       return this.running;
     }
     this.passError = undefined;
+    const version = this.scheduleVersion;
     const running = this.execute(trigger, slot)
       .catch((err: unknown) => {
         this.passError = err instanceof Error ? err.message : String(err);
@@ -264,14 +280,19 @@ export class Maintenance {
         return undefined;
       })
       .finally(() => {
-        this.armNext(slot);
+        this.armNext(slot, version);
         this.running = undefined;
       });
     this.running = running;
     return running;
   }
 
-  private armNext(after: number): void {
+  private armNext(after: number, version: number): void {
+    // A reconfigure already armed the new schedule; never overwrite it from a
+    // pass that started under the previous configuration.
+    if (version !== this.scheduleVersion) {
+      return;
+    }
     if (!this.started || !this.active || !this.cron) {
       this.nextRunAtMs = undefined;
       return;

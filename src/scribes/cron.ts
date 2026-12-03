@@ -65,6 +65,28 @@ export function parseCron(expr: string, timeZone: string) {
   return { expr: parts.join(" "), timeZone, minute, hour, dom, month, dow };
 }
 
+/**
+ * Cheap calendar check for a schedule that can never fire. Covers impossible
+ * day/month pairs such as February 30 or April 31; when day-of-week is
+ * restricted, cron's OR rule guarantees at least one weekday per month.
+ */
+export function isSchedulable(cron: Cron): boolean {
+  if (cron.dom.any || !cron.dow.any) {
+    return true;
+  }
+  // February allows 29 for leap years; every other maximum is fixed.
+  const maxDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  for (const month of cron.month.values) {
+    const limit = maxDays[month - 1]!;
+    for (const day of cron.dom.values) {
+      if (day <= limit) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function wall(ms: number, timeZone: string) {
   let format = formatters.get(timeZone);

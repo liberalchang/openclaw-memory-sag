@@ -20,6 +20,12 @@ export declare function parseCron(expr: string, timeZone: string): {
     dow: Field;
 };
 /**
+ * Cheap calendar check for a schedule that can never fire. Covers impossible
+ * day/month pairs such as February 30 or April 31; when day-of-week is
+ * restricted, cron's OR rule guarantees at least one weekday per month.
+ */
+export declare function isSchedulable(cron: Cron): boolean;
+/**
  * First matching minute strictly after `afterMs`, as UTC ms. A wall-clock
  * minute repeated by a daylight-saving fall-back fires once (its first
  * occurrence); a skipped one does not fire. A day skip that lands after

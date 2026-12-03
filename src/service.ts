@@ -42,7 +42,7 @@ import { createMemorySagProviderRuntime } from "./memory/provider.js";
 import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
 import { createScorer, type Scorer } from "./retrieval/scorer.js";
-import { parseCron } from "./scribes/cron.js";
+import { isSchedulable, parseCron } from "./scribes/cron.js";
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import type { StoreRuntime } from "./stores/runtime.js";
@@ -2034,7 +2034,20 @@ export function createMemorySagService(
       // Validate a submitted schedule/time zone before mutating state. Preserve
       // an existing config error rather than blocking unrelated settings updates.
       if (input.maintenance) {
-        parseCron(parsedNext.maintenance.schedule, parsedNext.maintenance.timezone);
+        if (
+          input.maintenance.timezone !== undefined &&
+          input.maintenance.timezone.trim() === ""
+        ) {
+          throw new Error("maintenance.timezone must be a non-empty IANA time zone.");
+        }
+        const cron = parseCron(
+          parsedNext.maintenance.schedule,
+          parsedNext.maintenance.timezone,
+        );
+        // Reject impossible day/month pairs without scanning the calendar.
+        if (!isSchedulable(cron)) {
+          throw new Error(`Cron schedule "${cron.expr}" never fires.`);
+        }
       }
 
       if (parsedNext.scoring.baseUrl && parsedNext.scoring.allowPrivateNetwork === false) {
@@ -2089,7 +2102,28 @@ export function createMemorySagService(
 
       currentConfig = stores.currentConfig;
       currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
-      maintenance.reconfigure();
+
+      if (input.maintenance) {
+        const rearm = maintenance.reconfigure();
+        if (!rearm.ok) {
+          const reason = rearm.error ?? "unknown scheduling error";
+          // The host rejected the new schedule: put the previous configuration
+          // back and re-arm it so settings_update stays atomic.
+          await stores
+            .reconfigure({
+              stores: prevConfig.stores,
+              scoring: prevConfig.scoring,
+              library: prevConfig.library,
+              maintenance: prevConfig.maintenance,
+              reason: "settings-update-rollback",
+            })
+            .catch(() => {});
+          currentConfig = stores.currentConfig;
+          currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
+          maintenance.reconfigure();
+          throw new Error(`Maintenance schedule could not be re-armed: ${reason}`);
+        }
+      }
 
       return {
         ok: true,

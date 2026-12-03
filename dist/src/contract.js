@@ -2397,7 +2397,7 @@ export const contract = defineContract({
                 maintenance: Type.Optional(Type.Object({
                     enabled: Type.Optional(Type.Boolean()),
                     schedule: Type.Optional(Type.String({ minLength: 9, maxLength: 100 })),
-                    timezone: Type.Optional(Type.String({ maxLength: 100 })),
+                    timezone: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
                 }, { additionalProperties: false })),
                 reason: Type.Optional(Type.String({ maxLength: 500 })),
             }, { additionalProperties: false }),

@@ -1,6 +1,6 @@
 import { resolveFeaturePrincipal } from "../access.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
-import { nextRun, parseCron } from "../scribes/cron.js";
+import { isSchedulable, nextRun, parseCron } from "../scribes/cron.js";
 export const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
 /** Jobs in one pass, in order. Every job is zero-LLM and bounded per Store. */
 export const MAINTENANCE_JOBS = [
@@ -30,6 +30,8 @@ export class Maintenance {
     passError;
     scheduler;
     running;
+    /** Bumped whenever the armed schedule changes; stale passes must not re-arm it. */
+    scheduleVersion = 0;
     constructor(deps) {
         this.deps = deps;
         this.reloadCron();
@@ -51,21 +53,31 @@ export class Maintenance {
             this.configError = err instanceof Error ? err.message : String(err);
         }
     }
-    /** Arm this service lifetime's schedule; no-op unless enabled, writable, and parseable. */
+    /**
+     * Arm this service lifetime's schedule; no-op unless enabled, writable, and
+     * parseable. A host registration failure is recorded in `configError` and
+     * returned so a hot configuration update can roll back atomically.
+     */
     start(scheduler) {
+        this.scheduleVersion += 1;
         this.scheduler = scheduler;
         scheduler?.cancel?.(MAINTENANCE_JOB_ID);
         this.started = false;
         this.nextRunAtMs = undefined;
         if (!scheduler?.scheduleCron) {
-            return;
+            return { ok: true };
         }
         if (this.configError) {
             this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
-            return;
+            return { ok: false, error: this.configError };
         }
         if (!this.active || !this.cron) {
-            return;
+            return { ok: true };
+        }
+        if (!isSchedulable(this.cron)) {
+            this.configError = `Cron schedule "${this.cron.expr}" never fires.`;
+            this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
+            return { ok: false, error: this.configError };
         }
         let slot;
         try {
@@ -74,7 +86,7 @@ export class Maintenance {
         catch (err) {
             this.configError = err instanceof Error ? err.message : String(err);
             this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
-            return;
+            return { ok: false, error: this.configError };
         }
         const { schedule, timezone } = this.config.maintenance;
         try {
@@ -87,25 +99,30 @@ export class Maintenance {
             });
         }
         catch (err) {
-            this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${err instanceof Error ? err.message : String(err)}`);
-            return;
+            this.configError = err instanceof Error ? err.message : String(err);
+            this.deps.log?.warn?.(`Memory SAG maintenance is not scheduled: ${this.configError}`);
+            return { ok: false, error: this.configError };
         }
         // Only advertise a next run once the host accepted the registration.
         this.nextRunAtMs = slot;
         this.started = true;
+        return { ok: true };
     }
     /**
      * Apply a hot config change: re-read the cron and timezone, cancel the old
-     * registration, and arm the new schedule. In-flight passes are unaffected.
+     * registration, and arm the new schedule. In-flight passes are unaffected
+     * and must not re-arm the schedule once it has changed.
      */
     reconfigure() {
+        this.scheduleVersion += 1;
         this.reloadCron();
         if (!this.scheduler) {
+            // Nothing is armed in this lifetime; status still reports any config error.
             this.started = false;
             this.nextRunAtMs = undefined;
-            return;
+            return { ok: true };
         }
-        this.start(this.scheduler);
+        return this.start(this.scheduler);
     }
     /** Cancel the schedule and wait for any in-flight pass. */
     async stop() {
@@ -162,6 +179,7 @@ export class Maintenance {
             return this.running;
         }
         this.passError = undefined;
+        const version = this.scheduleVersion;
         const running = this.execute(trigger, slot)
             .catch((err) => {
             this.passError = err instanceof Error ? err.message : String(err);
@@ -169,13 +187,18 @@ export class Maintenance {
             return undefined;
         })
             .finally(() => {
-            this.armNext(slot);
+            this.armNext(slot, version);
             this.running = undefined;
         });
         this.running = running;
         return running;
     }
-    armNext(after) {
+    armNext(after, version) {
+        // A reconfigure already armed the new schedule; never overwrite it from a
+        // pass that started under the previous configuration.
+        if (version !== this.scheduleVersion) {
+            return;
+        }
         if (!this.started || !this.active || !this.cron) {
             this.nextRunAtMs = undefined;
             return;

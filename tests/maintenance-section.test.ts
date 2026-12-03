@@ -269,6 +269,12 @@ describe("Settings → Maintenance section", () => {
     expect(text).toContain("No next run");
     expect(text).toContain("library-rescan");
     expect(text).toContain("chronicle-reconcile");
+
+    const live = root.querySelector<HTMLElement>(
+      ".sag-maintenance-status [role='status'][aria-live='polite']",
+    )!;
+    expect(live.hidden).toBe(false);
+    expect(live.textContent).toContain("Maintenance is running");
   });
 
   it("renders the last-run task table and toggles the log", async () => {
