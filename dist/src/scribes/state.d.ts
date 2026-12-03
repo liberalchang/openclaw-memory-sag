@@ -104,9 +104,29 @@ export type ScribeSnapshot = {
         kind: "claims" | "records";
         morePossible: boolean;
     };
+    /**
+     * Set when a completed run's saves could not be counted: this plugin's `session_activity`
+     * output does not expose the per-run write projection the official page used. Task 6b may hide
+     * the saves line when this is set instead of showing "Couldn't check what was saved".
+     */
+    savedRecordsUnavailable?: true;
     /** How the automation's run message compares with the one Knowledge generates now. */
     runMessage?: RunMessageCheck;
 };
+/**
+ * An automation an agent turn created: its runs use that turn's account authority, which can't
+ * read channels such as Slack on a schedule, and an administrator's edit can't widen it.
+ */
+export declare const isTurnCreated: (job: ScribeJob) => boolean;
+/** Whether declaring the scribe again replaces an automation an agent turn created. */
+export declare const replacesTurnCreated: (snapshot: ScribeSnapshot) => boolean;
+/**
+ * Whether the scribe still runs on an automation an agent turn created, which the administrator
+ * upgrades by choice: the replacement can't carry over the model account recorded on it (the page
+ * can't read it), so its runs use the upgrading administrator's, and a rejected replacement leaves
+ * no automation. The page never replaces one on its own.
+ */
+export declare const needsUpgrade: (snapshot: ScribeSnapshot) => boolean;
 /**
  * Whether a plugin a scribe needs can be used: not installed, turned off, installed but not
  * signed in to its service (for a channel plugin: no configured, running default account), or

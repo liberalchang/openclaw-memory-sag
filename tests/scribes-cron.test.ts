@@ -65,6 +65,31 @@ it("rejects malformed expressions and unknown zones with readable errors", () =>
   expect(() => parseCron("*/0 * * * *", "UTC")).toThrow(/Invalid cron field/);
 });
 
+it("returns the first match strictly after the given instant", () => {
+  const daily = parseCron("0 0 * * *", "UTC");
+  // The instant itself is a match, but nextRun is strictly after it.
+  expect(new Date(nextRun(daily, Date.parse("2026-01-01T00:00:00Z"))).toISOString()).toBe(
+    "2026-01-02T00:00:00.000Z",
+  );
+  // Partway through a minute rounds up past that whole minute.
+  expect(new Date(nextRun(daily, Date.parse("2026-01-01T00:00:00.500Z"))).toISOString()).toBe(
+    "2026-01-02T00:00:00.000Z",
+  );
+});
+
+it("uses cron's OR rule when day-of-month and day-of-week are both restricted", () => {
+  // Jan 1 2026 is Thursday; the next match is Monday Jan 5, not the next month's first.
+  expect(next("0 0 1 * 1", "UTC", "2026-01-01T00:00:00Z")).toBe("2026-01-05T00:00:00.000Z");
+  expect(next("0 0 1 * 1", "UTC", "2026-01-05T00:00:00Z")).toBe("2026-01-12T00:00:00.000Z");
+  // Only one restricted field matches on that field alone.
+  expect(next("0 0 1 * *", "UTC", "2026-01-02T00:00:00Z")).toBe("2026-02-01T00:00:00.000Z");
+});
+
+it("honors a month restriction", () => {
+  expect(next("0 0 9 2 *", "UTC", "2026-01-01T00:00:00Z")).toBe("2026-02-09T00:00:00.000Z");
+  expect(next("0 0 9 2 *", "UTC", "2026-02-09T00:00:00Z")).toBe("2027-02-09T00:00:00.000Z");
+});
+
 it("accepts lists, ranges, steps and Sunday as 7", () => {
   const cron = parseCron("0 8,12,16 * * 1-5", "UTC");
   expect([...cron.minute.values]).toEqual([0]);

@@ -2,6 +2,20 @@
 import { checkRunMessage, SCRIBE_SESSION_TARGET, SCRIBES, scribeDeclarationKey, scribeLabel, } from "./catalog.js";
 import { SCRIBE_RPC } from "./rpc.js";
 import { isRecord } from "./util.js";
+/**
+ * An automation an agent turn created: its runs use that turn's account authority, which can't
+ * read channels such as Slack on a schedule, and an administrator's edit can't widen it.
+ */
+export const isTurnCreated = (job) => job.scheduledToolPolicy?.mode === "account";
+/** Whether declaring the scribe again replaces an automation an agent turn created. */
+export const replacesTurnCreated = (snapshot) => snapshot.jobs.some(isTurnCreated);
+/**
+ * Whether the scribe still runs on an automation an agent turn created, which the administrator
+ * upgrades by choice: the replacement can't carry over the model account recorded on it (the page
+ * can't read it), so its runs use the upgrading administrator's, and a rejected replacement leaves
+ * no automation. The page never replaces one on its own.
+ */
+export const needsUpgrade = (snapshot) => snapshot.status !== "missing" && replacesTurnCreated(snapshot);
 /** Readiness of the plugin `scribe` needs; undefined when it needs none or it was not read. */
 export const neededPluginState = (scribe, detection) => scribe.plugin && detection.plugins?.[scribe.plugin.id];
 /** Plain text of one transcript message: string content or its text parts. */
@@ -259,6 +273,10 @@ export async function loadScribes(host, agentId) {
             jobs: keyed,
         };
         Object.assign(snapshot, session && { session }, job && { job }, result && { result });
+        if (session && (result?.state === "done" || result?.state === "on")) {
+            // This plugin cannot project a run's writes from `session_activity`; keep the state honest.
+            snapshot.savedRecordsUnavailable = true;
+        }
         if (job?.payload?.message !== undefined) {
             snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
         }

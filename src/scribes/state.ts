@@ -108,9 +108,35 @@ export type ScribeSnapshot = {
   /** The last run's status line: a scheduled or Run now run, or a once run's answer. */
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
+  /**
+   * Set when a completed run's saves could not be counted: this plugin's `session_activity`
+   * output does not expose the per-run write projection the official page used. Task 6b may hide
+   * the saves line when this is set instead of showing "Couldn't check what was saved".
+   */
+  savedRecordsUnavailable?: true;
   /** How the automation's run message compares with the one Knowledge generates now. */
   runMessage?: RunMessageCheck;
 };
+
+/**
+ * An automation an agent turn created: its runs use that turn's account authority, which can't
+ * read channels such as Slack on a schedule, and an administrator's edit can't widen it.
+ */
+export const isTurnCreated = (job: ScribeJob) =>
+  job.scheduledToolPolicy?.mode === "account";
+
+/** Whether declaring the scribe again replaces an automation an agent turn created. */
+export const replacesTurnCreated = (snapshot: ScribeSnapshot) =>
+  snapshot.jobs.some(isTurnCreated);
+
+/**
+ * Whether the scribe still runs on an automation an agent turn created, which the administrator
+ * upgrades by choice: the replacement can't carry over the model account recorded on it (the page
+ * can't read it), so its runs use the upgrading administrator's, and a rejected replacement leaves
+ * no automation. The page never replaces one on its own.
+ */
+export const needsUpgrade = (snapshot: ScribeSnapshot) =>
+  snapshot.status !== "missing" && replacesTurnCreated(snapshot);
 
 /**
  * Whether a plugin a scribe needs can be used: not installed, turned off, installed but not
@@ -463,6 +489,10 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
+      if (session && (result?.state === "done" || result?.state === "on")) {
+        // This plugin cannot project a run's writes from `session_activity`; keep the state honest.
+        snapshot.savedRecordsUnavailable = true;
+      }
       if (job?.payload?.message !== undefined) {
         snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
       }

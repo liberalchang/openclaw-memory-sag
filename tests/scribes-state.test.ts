@@ -518,6 +518,13 @@ describe("scribes state", () => {
       state: "done",
       summary: "Saved 4",
     });
+    // This plugin cannot project the run's writes, so the snapshot says so explicitly.
+    expect(
+      snapshots.find((s) => s.scribe.id === "memory")!.savedRecordsUnavailable,
+    ).toBe(true);
+    expect(
+      snapshots.find((s) => s.scribe.id === "claim-consolidation")!.savedRecordsUnavailable,
+    ).toBeUndefined();
     expect(request).toHaveBeenCalledWith("sessions.list", {
       agentId: "main",
       search: scribeLabel(memory),
@@ -567,6 +574,68 @@ describe("scribes state", () => {
       "mine",
       "on",
     ]);
+  });
+
+  it("walks every page of cron.list", async () => {
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "cron.list") {
+        return params?.offset === 0
+          ? {
+              jobs: [{ ...job({ sessionTarget: "session:s-review" }) }],
+              hasMore: true,
+              nextOffset: 100,
+            }
+          : {
+              jobs: [
+                {
+                  id: "job-conv",
+                  declarationKey: "knowledge:scribe:conversations",
+                  enabled: true,
+                  sessionTarget: "session:s-conv",
+                  schedule: { kind: "cron", expr: "0 4 * * *" },
+                  state: {},
+                },
+              ],
+              hasMore: false,
+              nextOffset: null,
+            };
+      }
+      if (method === "sessions.describe") {
+        const rows: Record<string, { key: string; displayName: string }> = {
+          "s-review": {
+            key: "s-review",
+            displayName: scribeLabel(scribeById("claim-consolidation")!),
+          },
+          "s-conv": {
+            key: "s-conv",
+            displayName: scribeLabel(scribeById("conversations")!),
+          },
+        };
+        return { session: rows[String(params?.key)] ?? null };
+      }
+      return { messages: [], sessions: [] };
+    });
+    const snapshots = await loadScribes({ request } as never, "main");
+    expect(request).toHaveBeenCalledWith("cron.list", {
+      agentId: "main",
+      includeDisabled: true,
+      limit: 200,
+      offset: 0,
+    });
+    expect(request).toHaveBeenCalledWith("cron.list", {
+      agentId: "main",
+      includeDisabled: true,
+      limit: 200,
+      offset: 100,
+    });
+    const review = snapshots.find((snapshot) => snapshot.scribe.id === "claim-consolidation")!;
+    const conversations = snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
+    expect([review.session?.key, review.job?.id, review.status]).toEqual([
+      "s-review",
+      "job-review",
+      "on",
+    ]);
+    expect([conversations.session?.key, conversations.job?.id]).toEqual(["s-conv", "job-conv"]);
   });
 
   it("reads a fresh-session job's status from its latest run unless a later turn answered", async () => {
@@ -716,6 +785,30 @@ describe("run history projections", () => {
     );
     expect(runText({ ts: 1, summary: "All good." })).toBe("Scribe reported: All good.");
     expect(runText({ ts: 1 })).toBe("Finished");
+  });
+
+  it("renders the run copy in zh-CN", () => {
+    bindLocale({ locale: "zh-CN" });
+    try {
+      expect(runsSummary([{ ts: 1 }])).toBe("最近 1 次运行全部成功");
+      expect(runsSummary([{ ts: 1, status: "error" }, { ts: 2 }])).toBe(
+        "最近 2 次运行中 1 次失败",
+      );
+      expect(
+        resultSummary(
+          snapshot({
+            result: { state: "done", summary: "x" },
+            savedRecords: { count: 3, kind: "claims", morePossible: false },
+          }),
+        ),
+      ).toBe("已保存 3 条断言");
+      expect(resultSummary(snapshot({ result: { state: "done", summary: "x" } }))).toBe(
+        "无法确认已保存的内容",
+      );
+      expect(runText({ ts: 1, status: "skipped" })).toBe("已跳过");
+    } finally {
+      bindLocale({ locale: "en" });
+    }
   });
 });
 

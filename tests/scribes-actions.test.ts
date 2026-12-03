@@ -245,6 +245,47 @@ describe("start scribe", () => {
   });
 });
 
+describe("action failure classification", () => {
+  it("wraps a raw transport rejection and preserves its gateway code", async () => {
+    const conflict = Object.assign(new Error("revision changed"), { gatewayCode: "CONFLICT" });
+    const request = vi.fn(async () => {
+      throw conflict;
+    });
+    const error = await setScribePaused(hostWith(request), job(), true).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ScribeActionError);
+    expect((error as ScribeActionError).message).toBe("Couldn’t complete this action.");
+    expect((error as ScribeActionError).gatewayCode).toBe("CONFLICT");
+    expect((error as ScribeActionError).cause).toBe(conflict);
+  });
+
+  it("classifies a raw rejection while restoring a conversation for a once run", async () => {
+    const memory = scribeById("memory")!;
+    const request = vi.fn(async () => {
+      throw new Error("gateway unavailable");
+    });
+    const snap = snapshot({
+      scribe: memory,
+      session: { key: "s-old", displayName: scribeLabel(memory), archived: true },
+    });
+    const setup = scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC");
+    const error = await startScribe(hostWith(request), snap, "main", setup, "P", "a-reset").catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ScribeActionError);
+    expect((error as ScribeActionError).message).toBe("Couldn’t complete this action.");
+    expect((error as ScribeActionError).gatewayCode).toBeUndefined();
+  });
+
+  it("keeps actions' own classified failures unchanged", async () => {
+    const request = vi.fn(async () => {
+      throw new ScribeActionError("own failure");
+    });
+    const error = await turnOffScribe(hostWith(request), job()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ScribeActionError);
+    expect((error as ScribeActionError).message).toBe("own failure");
+  });
+});
+
 describe("run now", () => {
   it.each([[{ enqueued: true }], [{ ran: true }], [{ reason: "already-running" }]])(
     "accepts a queued, run or already-running answer %j",
@@ -375,6 +416,84 @@ describe("update and upgrade", () => {
     };
     expect(patch.schedule.expr).toBe(REVIEW_NIGHTLY_SCHEDULE);
     expect(patch.payload.message).toContain("retire 10 written Timelines and review 5 pages");
+  });
+
+  it("applies an explicit run message override", async () => {
+    const target = job({ id: "job-r", sessionKey: "s-1" });
+    const snap = snapshot({
+      status: "on",
+      session: { key: "s-1", displayName: label },
+      jobs: [target],
+    });
+    const { request, calls } = recorder(() => ({ id: "job-r", enabled: true }));
+    await updateScribe(hostWith(request), snap, target, "main", { runMessage: "CUSTOM PROMPT" });
+    expect(calls[0]!.params).toMatchObject({
+      patch: { payload: { kind: "agentTurn", message: "CUSTOM PROMPT" } },
+    });
+  });
+
+  it("removes replaced automations before adding, carrying saved options and the pause", async () => {
+    const turnCreated = job({
+      id: "job-turn",
+      enabled: false,
+      configRevision: "rev-t",
+      sessionKey: "s-other",
+      scheduledToolPolicy: { mode: "account" },
+      failureAlert: { after: 5 },
+      activeHours: { start: "09:00", end: "17:00" },
+      payload: {
+        kind: "agentTurn",
+        message: "OLD MESSAGE",
+        toolsAllow: ["read"],
+        temperature: 0.2,
+      },
+    });
+    const forAnotherConversation = job({
+      id: "job-elsewhere",
+      sessionTarget: "session:s-gone",
+      scheduledToolPolicy: { mode: "trusted" },
+    });
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.add") {
+        return { created: true, job: { id: "job-new", enabled: false } };
+      }
+      return {};
+    });
+    const snap = snapshot({
+      status: "on",
+      session: { key: "s-other", displayName: label },
+      jobs: [turnCreated, forAnotherConversation],
+    });
+    await updateScribe(hostWith(request), snap, turnCreated, "main");
+
+    // Every replaced automation is removed before the fresh declaration is added.
+    expect(calls.map((call) => call.method)).toEqual([
+      "cron.remove",
+      "cron.remove",
+      "cron.add",
+    ]);
+    expect(calls[0]!.params).toEqual({
+      id: "job-turn",
+      expectedConfigRevision: "rev-t",
+    });
+    expect(calls[1]!.params).toEqual({ id: "job-elsewhere" });
+    expect(calls[2]!.params).toMatchObject({
+      name: scribeAutomationName(conversations),
+      sessionKey: "s-other",
+      sessionTarget: "current",
+      // A replaced pause carries over when the caller does not force a state.
+      enabled: false,
+      schedule: turnCreated.schedule,
+      failureAlert: { after: 5 },
+      activeHours: { start: "09:00", end: "17:00" },
+      declarationKey: "knowledge:scribe:conversations",
+      payload: {
+        toolsAllow: ["read"],
+        temperature: 0.2,
+        kind: "agentTurn",
+        message: "OLD MESSAGE",
+      },
+    });
   });
 
   it("flags turn-created automations for an administrator upgrade", () => {

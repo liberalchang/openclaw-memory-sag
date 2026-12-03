@@ -1,18 +1,19 @@
 import { type ScribeSetup } from "./catalog.js";
 import type { ScribeHost } from "./host.js";
 import { type ScribeJob, type ScribeSnapshot } from "./state.js";
-/** Reader-safe failure from a classified scribe action, not a raw Gateway exception. */
-export declare class ScribeActionError extends Error {
-}
+export { needsUpgrade, replacesTurnCreated } from "./state.js";
 /**
- * Whether the scribe still runs on an automation an agent turn created, which the administrator
- * upgrades by choice: the replacement can't carry over the model account recorded on it (the page
- * can't read it), so its runs use the upgrading administrator's, and a rejected replacement leaves
- * no automation. The page never replaces one on its own.
+ * Reader-safe failure from a classified scribe action, not a raw Gateway exception. `gatewayCode`
+ * carries a wrapped transport error's code (for example a version conflict), and `cause` keeps the
+ * original error for Task 6b's diagnostics.
  */
-export declare const needsUpgrade: (snapshot: ScribeSnapshot) => boolean;
-/** Whether declaring the scribe again replaces an automation an agent turn created. */
-export declare const replacesTurnCreated: (snapshot: ScribeSnapshot) => boolean;
+export declare class ScribeActionError extends Error {
+    readonly gatewayCode?: string;
+    constructor(message: string, options?: {
+        cause?: unknown;
+        gatewayCode?: string;
+    });
+}
 /**
  * Start a scribe. A once scribe gets the prompt the start dialog shows, as generated or as the
  * operator edited it, in its conversation; `attempt` identifies one start so a retried send is
@@ -35,7 +36,7 @@ export declare function repairScribe(host: ScribeHost, snapshot: ScribeSnapshot,
  */
 export declare function runScribeNow(host: ScribeHost, job: ScribeJob): Promise<void>;
 /** Disable or enable the automation; rejected if it changed since it was read. */
-export declare const setScribePaused: (host: ScribeHost, job: ScribeJob, paused: boolean) => Promise<unknown>;
+export declare function setScribePaused(host: ScribeHost, job: ScribeJob, paused: boolean): Promise<unknown>;
 /**
  * Whether the page brings this scribe's automation up to date on its own, in place:
  * - more than one automation of this agent has its declaration key,
@@ -58,5 +59,5 @@ export declare function updateScribe(host: ScribeHost, snapshot: ScribeSnapshot,
     schedule?: ScribeJob["schedule"];
 }): Promise<void>;
 /** Turn the scribe off: remove its automation and keep its conversation. */
-export declare const turnOffScribe: (host: ScribeHost, job: ScribeJob) => Promise<unknown>;
+export declare function turnOffScribe(host: ScribeHost, job: ScribeJob): Promise<unknown>;
 //# sourceMappingURL=actions.d.ts.map

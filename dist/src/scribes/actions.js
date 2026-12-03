@@ -2,10 +2,43 @@
 import { t } from "../control-ui/i18n/index.js";
 import { checkRunMessage, defaultOptions, rescheduledRunMessage, runPrompt, SCRIBE_SESSION_TARGET, scribeAutomationName, scribeDeclarationKey, scribeLabel, scribeSetup, setupIdempotencyKey, } from "./catalog.js";
 import { SCRIBE_RPC } from "./rpc.js";
-import { jobConversationKey } from "./state.js";
+import { isTurnCreated, jobConversationKey, } from "./state.js";
 import { isRecord } from "./util.js";
-/** Reader-safe failure from a classified scribe action, not a raw Gateway exception. */
+export { needsUpgrade, replacesTurnCreated } from "./state.js";
+/**
+ * Reader-safe failure from a classified scribe action, not a raw Gateway exception. `gatewayCode`
+ * carries a wrapped transport error's code (for example a version conflict), and `cause` keeps the
+ * original error for Task 6b's diagnostics.
+ */
 export class ScribeActionError extends Error {
+    gatewayCode;
+    constructor(message, options = {}) {
+        super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+        this.name = "ScribeActionError";
+        this.gatewayCode = options.gatewayCode;
+    }
+}
+function gatewayCodeOf(error) {
+    return isRecord(error) && typeof error.gatewayCode === "string" ? error.gatewayCode : undefined;
+}
+/**
+ * Run one action and convert any raw transport failure into a readable `ScribeActionError`.
+ * Actions' own classified failures pass through unchanged, and a gateway code is preserved on the
+ * wrapper so callers can still recognize a version conflict.
+ */
+async function classified(run) {
+    try {
+        return await run();
+    }
+    catch (error) {
+        if (error instanceof ScribeActionError) {
+            throw error;
+        }
+        throw new ScribeActionError(t("sag.scribes.actionFailed"), {
+            cause: error,
+            gatewayCode: gatewayCodeOf(error),
+        });
+    }
 }
 /**
  * The scribe's conversation, ready for a message or an automation: its existing session (restored
@@ -38,20 +71,6 @@ async function conversation(host, snapshot, agentId) {
     snapshot.session = { key, displayName: scribeLabel(snapshot.scribe) };
     return key;
 }
-/**
- * An automation an agent turn created: its runs use that turn's account authority, which can't
- * read channels such as Slack on a schedule, and an administrator's edit can't widen it.
- */
-const isTurnCreated = (job) => job.scheduledToolPolicy?.mode === "account";
-/**
- * Whether the scribe still runs on an automation an agent turn created, which the administrator
- * upgrades by choice: the replacement can't carry over the model account recorded on it (the page
- * can't read it), so its runs use the upgrading administrator's, and a rejected replacement leaves
- * no automation. The page never replaces one on its own.
- */
-export const needsUpgrade = (snapshot) => snapshot.status !== "missing" && replacesTurnCreated(snapshot);
-/** Whether declaring the scribe again replaces an automation an agent turn created. */
-export const replacesTurnCreated = (snapshot) => snapshot.jobs.some(isTurnCreated);
 /**
  * Declare the scribe's one automation for this agent, in its conversation, as this page's
  * administrator: runs use the operator's authority, so they can read channel plugins.
@@ -113,32 +132,34 @@ async function declareScribe(host, snapshot, agentId, declaration) {
  * first run is requested unless the automation stays disabled.
  */
 export async function startScribe(host, snapshot, agentId, setup, text, attempt) {
-    if (setup.mode === "once") {
-        const sessionKey = await conversation(host, snapshot, agentId);
-        await host.request(SCRIBE_RPC.chatSend, {
-            sessionKey,
-            agentId,
-            message: text,
-            idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+    return classified(async () => {
+        if (setup.mode === "once") {
+            const sessionKey = await conversation(host, snapshot, agentId);
+            await host.request(SCRIBE_RPC.chatSend, {
+                sessionKey,
+                agentId,
+                message: text,
+                idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+            });
+            return;
+        }
+        const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
+        if (!expr) {
+            throw new ScribeActionError(t("sag.scribes.scheduleRequired"));
+        }
+        const job = await declareScribe(host, snapshot, agentId, {
+            schedule: { kind: "cron", expr, tz: setup.timezone },
+            runMessage: text,
         });
-        return;
-    }
-    const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
-    if (!expr) {
-        throw new ScribeActionError(t("sag.scribes.scheduleRequired"));
-    }
-    const job = await declareScribe(host, snapshot, agentId, {
-        schedule: { kind: "cron", expr, tz: setup.timezone },
-        runMessage: text,
+        if (job?.enabled) {
+            try {
+                await runScribeNow(host, job);
+            }
+            catch {
+                throw new ScribeActionError(t("sag.scribes.firstRunFailed"));
+            }
+        }
     });
-    if (job?.enabled) {
-        try {
-            await runScribeNow(host, job);
-        }
-        catch {
-            throw new ScribeActionError(t("sag.scribes.firstRunFailed"));
-        }
-    }
 }
 /** The run message a repair or update keeps: the job's own, an unedited earlier one upgraded. */
 function keptRunMessage(snapshot, job) {
@@ -159,18 +180,20 @@ function keptRunMessage(snapshot, job) {
  *   was deleted), keeping its schedule, run message and options.
  */
 export async function repairScribe(host, snapshot, job, agentId) {
-    if (snapshot.status === "missing" && snapshot.session?.archived && !isTurnCreated(job)) {
-        await conversation(host, snapshot, agentId);
-        if (!job.enabled) {
-            await setScribePaused(host, job, false);
+    return classified(async () => {
+        if (snapshot.status === "missing" && snapshot.session?.archived && !isTurnCreated(job)) {
+            await conversation(host, snapshot, agentId);
+            if (!job.enabled) {
+                await setScribePaused(host, job, false);
+            }
+            return;
         }
-        return;
-    }
-    await declareScribe(host, snapshot, agentId, {
-        schedule: job.schedule,
-        runMessage: keptRunMessage(snapshot, job),
-        saved: savedOptions(job),
-        enabled: true,
+        await declareScribe(host, snapshot, agentId, {
+            schedule: job.schedule,
+            runMessage: keptRunMessage(snapshot, job),
+            saved: savedOptions(job),
+            enabled: true,
+        });
     });
 }
 // Payload fields the page sets itself, or the scheduler derives; the rest are run options.
@@ -206,23 +229,27 @@ const RUN_REFUSALS = new Set(["stopped", "disabled", "ownerless", "invalid-spec"
  * Run the scribe's automation now, even when it is not due. Rejects unless the scheduler queued
  * or ran it (or one is already running): it can answer `ok` without running.
  */
-export async function runScribeNow(host, job) {
-    const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });
-    if (isRecord(answer) &&
-        (answer.enqueued === true || answer.ran === true || answer.reason === "already-running")) {
-        return;
-    }
-    const reason = isRecord(answer) && typeof answer.reason === "string" ? answer.reason : "";
-    throw new ScribeActionError(t(RUN_REFUSALS.has(reason)
-        ? `sag.scribes.refusals.${reason}`
-        : "sag.scribes.refusals.other"));
+export function runScribeNow(host, job) {
+    return classified(async () => {
+        const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });
+        if (isRecord(answer) &&
+            (answer.enqueued === true || answer.ran === true || answer.reason === "already-running")) {
+            return;
+        }
+        const reason = isRecord(answer) && typeof answer.reason === "string" ? answer.reason : "";
+        throw new ScribeActionError(t(RUN_REFUSALS.has(reason)
+            ? `sag.scribes.refusals.${reason}`
+            : "sag.scribes.refusals.other"));
+    });
 }
 /** Disable or enable the automation; rejected if it changed since it was read. */
-export const setScribePaused = (host, job, paused) => host.request(SCRIBE_RPC.cronUpdate, {
-    id: job.id,
-    patch: { enabled: !paused },
-    ...(job.configRevision ? { expectedConfigRevision: job.configRevision } : {}),
-});
+export function setScribePaused(host, job, paused) {
+    return classified(() => host.request(SCRIBE_RPC.cronUpdate, {
+        id: job.id,
+        patch: { enabled: !paused },
+        ...(job.configRevision ? { expectedConfigRevision: job.configRevision } : {}),
+    }));
+}
 /**
  * Whether the page brings this scribe's automation up to date on its own, in place:
  * - more than one automation of this agent has its declaration key,
@@ -257,21 +284,25 @@ export function needsUpdate(snapshot) {
  * schedule takes. A disabled automation stays disabled.
  */
 export async function updateScribe(host, snapshot, job, agentId, change = {}) {
-    const { schedule } = change;
-    const saved = job.payload?.message;
-    const runMessage = change.runMessage ??
-        (schedule && saved
-            ? rescheduledRunMessage(snapshot.scribe.id, saved, job.schedule, schedule)
-            : keptRunMessage(snapshot, job));
-    await declareScribe(host, snapshot, agentId, {
-        schedule: schedule ?? job.schedule,
-        runMessage,
-        saved: savedOptions(job),
+    return classified(async () => {
+        const { schedule } = change;
+        const saved = job.payload?.message;
+        const runMessage = change.runMessage ??
+            (schedule && saved
+                ? rescheduledRunMessage(snapshot.scribe.id, saved, job.schedule, schedule)
+                : keptRunMessage(snapshot, job));
+        await declareScribe(host, snapshot, agentId, {
+            schedule: schedule ?? job.schedule,
+            runMessage,
+            saved: savedOptions(job),
+        });
     });
 }
 /** Turn the scribe off: remove its automation and keep its conversation. */
-export const turnOffScribe = (host, job) => host.request(SCRIBE_RPC.cronRemove, {
-    id: job.id,
-    ...(job.configRevision ? { expectedConfigRevision: job.configRevision } : {}),
-});
+export function turnOffScribe(host, job) {
+    return classified(() => host.request(SCRIBE_RPC.cronRemove, {
+        id: job.id,
+        ...(job.configRevision ? { expectedConfigRevision: job.configRevision } : {}),
+    }));
+}
 //# sourceMappingURL=actions.js.map
