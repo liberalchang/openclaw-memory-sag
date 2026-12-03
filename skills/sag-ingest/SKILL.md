@@ -40,4 +40,4 @@ When the user asks to retain conclusions from a Library document (or a durable s
      "quote": "verbatim excerpt from sag_library_read"
    }
    ```
-3. Never call `sag_library_*` tools inside un-granted `conversation` sessions; request an owner grant or stick to `scope: "vault"`.
+3. Never call `sag_library_list`, `sag_library_read`, `sag_library_attach`, or `sag_library_attach_file` inside un-granted `conversation` sessions; request an owner grant or stick to `scope: "vault"`.
