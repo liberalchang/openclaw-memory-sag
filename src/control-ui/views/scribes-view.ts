@@ -148,6 +148,7 @@ function renderRuns(
   ui: SagUiController,
   snapshot: ScribeSnapshot,
   runs: ScribeRun[],
+  runsError: string,
 ): HTMLElement {
   const section = el("section", undefined, "sag-scribe-runs sag-panel");
   section.setAttribute("aria-label", t("sag.scribes.runs.heading"));
@@ -158,6 +159,9 @@ function renderRuns(
   }
   section.append(header);
 
+  if (runsError) {
+    section.append(el("p", runsError, "sag-error sag-scribe-runs-error"));
+  }
   if (!snapshot.job) {
     section.append(
       el("p", t("sag.scribes.runs.empty"), "sag-muted"),
@@ -183,6 +187,11 @@ function renderRuns(
       ),
     );
     item.append(row, el("p", runText(run), "sag-scribe-run-text"));
+    if (run.error) {
+      item.append(el("p", run.error, "sag-error sag-scribe-run-error"));
+    } else if (kind === "error") {
+      item.append(el("p", t("sag.scribes.runs.noDetails"), "sag-muted"));
+    }
     list.append(item);
   }
   section.append(list);
@@ -210,10 +219,16 @@ export async function renderScribesView(
 
   const selected = snapshots.find((snapshot) => snapshot.scribe.id === s.selectedScribe);
   let runs: ScribeRun[] = [];
+  let runsError = "";
   if (selected?.job) {
-    runs = await loadRuns(host, selected.job, agentId, 10);
-    if (!live(gen)) {
-      return;
+    try {
+      runs = await loadRuns(host, selected.job, agentId, 10);
+      if (!live(gen)) {
+        return;
+      }
+    } catch (err) {
+      // Run history is secondary: its failure must not hide the loaded cards.
+      runsError = ui.errorText(err);
     }
   }
   s.scribeRuns = runs;
@@ -266,9 +281,10 @@ export async function renderScribesView(
     const card = el("article", undefined, "sag-scribe-card");
     card.dataset.scribe = scribe.id;
     card.dataset.status = snapshot.status;
-    card.tabIndex = 0;
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-current", String(selectedCard));
+    card.dataset.selected = String(selectedCard);
+    if (selectedCard) {
+      card.classList.add("sag-scribe-card-selected");
+    }
     card.setAttribute(
       "aria-label",
       `${scribeTitle(scribe.id)} — ${statusLabel(snapshot.status)}`,
@@ -338,6 +354,16 @@ export async function renderScribesView(
     }
 
     const actions = el("div", undefined, "sag-scribe-actions");
+    const viewRuns = button(
+      t("sag.scribes.card.viewRuns"),
+      () => select(scribe.id),
+      "sag-button sag-quiet sag-scribe-select",
+    );
+    viewRuns.dataset.action = "scribe-select";
+    viewRuns.dataset.scribe = scribe.id;
+    viewRuns.setAttribute("aria-pressed", String(selectedCard));
+    viewRuns.addEventListener("click", (ev) => ev.stopPropagation());
+    actions.append(viewRuns);
     for (const spec of actionsFor(
       snapshot,
       blocked,
@@ -384,21 +410,12 @@ export async function renderScribesView(
     card.append(actions);
 
     card.addEventListener("click", () => select(scribe.id));
-    card.addEventListener("keydown", (ev) => {
-      if (ev.target !== card) {
-        return;
-      }
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        select(scribe.id);
-      }
-    });
     grid.append(card);
   }
   wrap.append(grid);
 
   if (selected) {
-    wrap.append(renderRuns(ui, selected, runs));
+    wrap.append(renderRuns(ui, selected, runs, runsError));
   }
   target.replaceChildren(wrap);
 }

@@ -428,12 +428,12 @@ export declare const enMessages: {
             };
             readonly card: {
                 readonly lastResult: "Last result";
-                readonly noResult: "No result yet";
                 readonly dependsOn: "Needs {plugin}";
                 readonly dependencyBlocked: "{plugin} is not ready. Install, enable and sign in to it before this scribe can run.";
                 readonly dependencyChannel: "Connect the {plugin} account in Settings → Channels before this scribe can run.";
                 readonly blockedBadge: "Unavailable";
                 readonly updateAvailable: "An updated run message is available in Settings.";
+                readonly viewRuns: "View runs";
             };
             readonly actions: {
                 readonly start: "Start";
@@ -457,6 +457,7 @@ export declare const enMessages: {
                 readonly startTitle: "Set up {scribe}";
                 readonly settingsTitle: "Settings · {scribe}";
                 readonly description: "Saved settings control what each run reads. The agent turn runs unattended and writes only through Knowledge tools.";
+                readonly optionsUnreadable: "The saved run instructions were edited, so these settings cannot be read. Change the instructions below to alter what the next run reads.";
                 readonly modeLabel: "Run";
                 readonly modes: {
                     readonly once: "Once, now";
@@ -485,7 +486,6 @@ export declare const enMessages: {
                 readonly sentLabel: "Also read mail you sent";
                 readonly userTokenLabel: "Use your Slack user token as well";
                 readonly dmsLabel: "Include direct messages and group DMs";
-                readonly sourcesLabel: "Memory files";
                 readonly sources: {
                     readonly "memory-md": "MEMORY.md";
                     readonly "daily-notes": "Daily notes (memory/YYYY-MM-DD.md)";
@@ -548,7 +548,6 @@ export declare const enMessages: {
                 readonly heading: "Recent runs";
                 readonly empty: "No runs yet";
                 readonly noAutomation: "This scribe has no automation yet, so it has no runs.";
-                readonly viewConversation: "View conversation";
                 readonly statuses: {
                     readonly ok: "Succeeded";
                     readonly error: "Failed";

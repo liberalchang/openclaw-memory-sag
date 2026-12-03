@@ -7,6 +7,9 @@ import { zhCnMessages } from "../src/control-ui/i18n/zh-CN.js";
 import {
   CONVERSATIONS_SCHEDULE,
   defaultOptions,
+  GRANOLA_SCHEDULE,
+  REVIEW_NIGHTLY_SCHEDULE,
+  REVIEW_WEEKLY_SCHEDULE,
   runPrompt,
   SCRIBES,
   scribeSetup,
@@ -23,6 +26,9 @@ type World = {
   pluginAnswers?: Record<string, unknown>;
   runs?: Array<Record<string, unknown>>;
   cronListFailures?: number;
+  cronRunsFail?: boolean;
+  cronUpdateFails?: boolean;
+  cronRunAnswer?: unknown;
 };
 
 const assistant = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
@@ -41,7 +47,11 @@ function defaultJob(id: ScribeId, over: Partial<ScribeJob> = {}): ScribeJob {
     enabled: true,
     sessionTarget: id === "claim-consolidation" ? `session:${key}` : "current",
     sessionKey: key,
-    schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "America/Los_Angeles" },
+    schedule: {
+      kind: "cron",
+      expr: id === "claim-consolidation" ? REVIEW_WEEKLY_SCHEDULE : CONVERSATIONS_SCHEDULE,
+      tz: "America/Los_Angeles",
+    },
     payload: { kind: "agentTurn", message: generated(id) },
     state: {},
     ...over,
@@ -179,6 +189,9 @@ function createScribesHost(world: World = {}) {
         return { messages: messages[String(params.sessionKey)] ?? [] };
       }
       if (method === "cron.runs") {
+        if (world.cronRunsFail) {
+          throw new Error("Run history unavailable");
+        }
         return {
           entries: world.runs ?? [
             {
@@ -224,13 +237,16 @@ function createScribesHost(world: World = {}) {
         return {};
       }
       if (method === "cron.update") {
+        if (world.cronUpdateFails) {
+          throw new Error("Update refused");
+        }
         return { id: params.id, enabled: true };
       }
       if (method === "cron.add") {
         return { created: true, job: { id: "job-new", enabled: true } };
       }
       if (method === "cron.run") {
-        return { enqueued: true };
+        return world.cronRunAnswer ?? { enqueued: true };
       }
       throw new Error(`unexpected ${method}`);
     }),
@@ -368,7 +384,13 @@ describe("Scribes Control UI page", () => {
     expect(granola.classList.contains("sag-scribe-card-disabled")).toBe(true);
     expect(granola.textContent).toContain("Granola");
     expect(action(root, "granola", "scribe-start")!.disabled).toBe(true);
-    expect(action(root, "granola", "scribe-deps")).not.toBeNull();
+    expect(action(root, "granola", "scribe-settings")!.disabled).toBe(true);
+    expect(action(root, "granola", "scribe-deps")!.disabled).toBe(false);
+    expect(
+      root.querySelector<HTMLButtonElement>(
+        ".sag-scribe-card[data-scribe='granola'] [data-action='scribe-select']",
+      )!.disabled,
+    ).toBe(false);
     expect(action(root, "conversations", "scribe-pause")!.disabled).toBe(false);
   });
 
@@ -525,20 +547,37 @@ describe("Scribes Control UI page", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("selects a card from the keyboard and renders its recent runs", async () => {
+  it("selects a card with its view-runs button and renders its recent runs", async () => {
     const mock = createScribesHost();
     const { root } = mountScribes(mock);
     await waitForCards(root);
 
-    const conversations = card(root, "conversations");
-    conversations.focus();
-    press(conversations, "Enter");
+    const viewRuns = root.querySelector<HTMLButtonElement>(
+      ".sag-scribe-card[data-scribe='conversations'] [data-action='scribe-select']",
+    )!;
+    expect(viewRuns.getAttribute("aria-pressed")).toBe("false");
+    viewRuns.focus();
+    expect(document.activeElement).toBe(viewRuns);
+    viewRuns.click();
 
     await vi.waitFor(() => {
       expect(root.querySelectorAll(".sag-scribe-run").length).toBe(2);
     });
+    expect(
+      root.querySelector("[data-scribe='conversations'] [data-action='scribe-select']")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     expect(root.querySelector(".sag-scribe-runs")!.textContent).toContain("4 saved");
     expect(root.querySelector(".sag-scribe-runs")!.textContent).toContain("1 of 2 recent runs failed");
+    expect(root.querySelector(".sag-scribe-runs")!.textContent).toContain("boom");
+    expect(mock.requests.find((call) => call.method === "cron.runs")!.params).toEqual({
+      agentId: "main",
+      scope: "job",
+      id: "job-conversations",
+      limit: 10,
+      sortDir: "desc",
+      view: "summary",
+    });
 
     action(root, "conversations", "scribe-conversation")!.click();
     expect(mock.openedSessions).toEqual([{ sessionKey: "s-conv", agentId: "main" }]);
@@ -553,9 +592,11 @@ describe("Scribes Control UI page", () => {
 
     expect(card(root, "memory").textContent).toContain("Couldn’t check what was saved");
 
-    const granola = card(root, "granola");
-    granola.focus();
-    press(granola, " ");
+    root
+      .querySelector<HTMLButtonElement>(
+        ".sag-scribe-card[data-scribe='granola'] [data-action='scribe-select']",
+      )!
+      .click();
     await vi.waitFor(() => {
       expect(root.querySelector(".sag-scribe-runs")).not.toBeNull();
     });
@@ -593,6 +634,234 @@ describe("Scribes Control UI page", () => {
       expect(root.querySelector(".sag-scribes-heading")?.textContent).toBe("知识抄写员");
     });
     expect(root.querySelector("[data-tab='scribes']")?.textContent).toContain("知识抄写员");
+  });
+
+  it("declares an ongoing start with the selected timezone, then requests the first run", async () => {
+    const mock = createScribesHost();
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "granola", "scribe-start")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    expect(dialog.querySelector<HTMLSelectElement>("[data-field='mode']")!.value).toBe("ongoing");
+    const timezone = dialog.querySelector<HTMLInputElement>("[data-field='timezone']")!;
+    timezone.value = "Europe/Paris";
+    timezone.dispatchEvent(new Event("input", { bubbles: true }));
+    dialog.querySelector<HTMLButtonElement>("[data-action='scribe-save']")!.click();
+    root
+      .querySelector<HTMLElement>(".sag-confirm-dialog")!
+      .querySelector<HTMLButtonElement>("[data-action='confirm-accept']")!
+      .click();
+
+    await vi.waitFor(() => {
+      expect(mock.requests.some((call) => call.method === "cron.add")).toBe(true);
+    });
+    const add = mock.requests.find((call) => call.method === "cron.add")!;
+    expect(add.params.schedule).toEqual({
+      kind: "cron",
+      expr: GRANOLA_SCHEDULE,
+      tz: "Europe/Paris",
+    });
+    expect(mock.requests.find((call) => call.method === "cron.run")!.params).toEqual({
+      id: "job-new",
+      mode: "force",
+    });
+  });
+
+  it("moves a claim-consolidation schedule between weekly and nightly", async () => {
+    const mock = createScribesHost({ jobs: [defaultJob("claim-consolidation")] });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "claim-consolidation", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const schedule = dialog.querySelector<HTMLSelectElement>("[data-field='schedule']")!;
+    expect(schedule.value).toBe(REVIEW_WEEKLY_SCHEDULE);
+    schedule.value = REVIEW_NIGHTLY_SCHEDULE;
+    schedule.dispatchEvent(new Event("change", { bubbles: true }));
+    const preview = dialog.querySelector<HTMLTextAreaElement>("[data-field='runMessage']")!;
+    expect(preview.value).toContain("retire 10 written Timelines and review 5 pages");
+    dialog.querySelector<HTMLButtonElement>("[data-action='scribe-save']")!.click();
+
+    await vi.waitFor(() => {
+      expect(mock.requests.some((call) => call.method === "cron.update")).toBe(true);
+    });
+    const patch = mock.requests.find((call) => call.method === "cron.update")!.params
+      .patch as { schedule: { expr: string }; payload: { message: string } };
+    expect(patch.schedule.expr).toBe(REVIEW_NIGHTLY_SCHEDULE);
+    expect(patch.payload.message).toContain("retire 10 written Timelines and review 5 pages");
+  });
+
+  it("keeps a hand-edited consolidation message and its nightly schedule", async () => {
+    const customMessage = `${generated("claim-consolidation")}\nTidy titles.`;
+    const mock = createScribesHost({
+      jobs: [
+        defaultJob("claim-consolidation", {
+          id: "job-custom",
+          schedule: { kind: "cron", expr: REVIEW_NIGHTLY_SCHEDULE, tz: "UTC" },
+          payload: { kind: "agentTurn", message: customMessage },
+        }),
+      ],
+    });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "claim-consolidation", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const schedule = dialog.querySelector<HTMLSelectElement>("[data-field='schedule']")!;
+    expect(schedule.value).toBe(REVIEW_NIGHTLY_SCHEDULE);
+    expect(schedule.disabled).toBe(true);
+    expect(dialog.textContent).toContain("edited");
+    dialog.querySelector<HTMLButtonElement>("[data-action='scribe-save']")!.click();
+
+    await vi.waitFor(() => {
+      expect(mock.requests.some((call) => call.method === "cron.update")).toBe(true);
+    });
+    const patch = mock.requests.find((call) => call.method === "cron.update")!.params
+      .patch as { schedule: { expr: string }; payload: { message: string } };
+    expect(patch.schedule.expr).toBe(REVIEW_NIGHTLY_SCHEDULE);
+    expect(patch.payload.message).toBe(customMessage);
+  });
+
+  it("surfaces a classified refusal when Run now is refused", async () => {
+    const mock = createScribesHost({ cronRunAnswer: { reason: "disabled" } });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "conversations", "scribe-run")!.click();
+    root
+      .querySelector<HTMLElement>(".sag-confirm-dialog")!
+      .querySelector<HTMLButtonElement>("[data-action='confirm-accept']")!
+      .click();
+
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector<HTMLElement>(".sag-confirm-dialog")!.textContent,
+      ).toContain("automation is disabled");
+    });
+    expect(root.querySelector<HTMLElement>(".sag-confirm-dialog")!.textContent).toContain(
+      "Couldn’t start the run",
+    );
+  });
+
+  it("reports update, pause and repair failures without losing the page", async () => {
+    const updateMock = createScribesHost({ cronUpdateFails: true });
+    const updateMount = mountScribes(updateMock);
+    await waitForCards(updateMount.root);
+    action(updateMount.root, "conversations", "scribe-settings")!.click();
+    updateMount.root
+      .querySelector<HTMLElement>(".sag-scribe-dialog")!
+      .querySelector<HTMLButtonElement>("[data-action='scribe-save']")!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        updateMount.root.querySelector<HTMLElement>(".sag-scribe-dialog .sag-error")!.textContent,
+      ).toContain("Couldn’t complete this action.");
+    });
+
+    const pauseMock = createScribesHost({ cronUpdateFails: true });
+    const pauseMount = mountScribes(pauseMock);
+    await waitForCards(pauseMount.root);
+    action(pauseMount.root, "conversations", "scribe-pause")!.click();
+    await vi.waitFor(() => {
+      expect(
+        pauseMount.root.querySelector<HTMLElement>("[data-testid='sag-action-notice']")!
+          .textContent,
+      ).toContain("Couldn’t complete this action.");
+    });
+
+    const repairMock = createScribesHost({
+      cronUpdateFails: true,
+      jobs: [defaultJob("conversations", { state: { consecutiveErrors: 2 } })],
+    });
+    const repairMount = mountScribes(repairMock);
+    await waitForCards(repairMount.root);
+    action(repairMount.root, "conversations", "scribe-repair")!.click();
+    await vi.waitFor(() => {
+      expect(
+        repairMount.root.querySelector<HTMLElement>("[data-testid='sag-action-notice']")!
+          .textContent,
+      ).toContain("Couldn’t complete this action.");
+    });
+    expect(repairMount.root.querySelectorAll(".sag-scribe-card").length).toBe(6);
+  });
+
+  it("keeps cards visible and reports an inline error when run history fails", async () => {
+    const mock = createScribesHost({ cronRunsFail: true });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    root
+      .querySelector<HTMLButtonElement>(
+        ".sag-scribe-card[data-scribe='conversations'] [data-action='scribe-select']",
+      )!
+      .click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-scribe-runs-error")?.textContent).toContain(
+        "Run history unavailable",
+      );
+    });
+    expect(root.querySelectorAll(".sag-scribe-card").length).toBe(6);
+  });
+
+  it("traps Tab focus inside the settings dialog", async () => {
+    const mock = createScribesHost();
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "conversations", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const focusable = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]",
+      ),
+    ];
+    const first = focusable[0]!;
+    const last = focusable.at(-1)!;
+    last.focus();
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    dialog.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }),
+    );
+    expect(document.activeElement).toBe(last);
+  });
+
+  it("shows the automation's fixed schedule only while the mode is ongoing", async () => {
+    const mock = createScribesHost();
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "granola", "scribe-start")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    const scheduleLine = [...dialog.querySelectorAll<HTMLElement>("p")].find((node) =>
+      node.textContent?.includes(GRANOLA_SCHEDULE),
+    )!;
+    expect(scheduleLine.hidden).toBe(false);
+    const mode = dialog.querySelector<HTMLSelectElement>("[data-field='mode']")!;
+    mode.value = "once";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(scheduleLine.hidden).toBe(true);
+  });
+
+  it("shows an existing automation's own fixed schedule", async () => {
+    const mock = createScribesHost({
+      jobs: [
+        defaultJob("conversations", {
+          id: "job-custom-schedule",
+          schedule: { kind: "cron", expr: "0 5 * * *", tz: "UTC" },
+        }),
+      ],
+    });
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    action(root, "conversations", "scribe-settings")!.click();
+    const dialog = root.querySelector<HTMLDialogElement>(".sag-scribe-dialog")!;
+    expect(dialog.textContent).toContain("0 5 * * *");
+    expect(dialog.textContent).not.toContain(CONVERSATIONS_SCHEDULE);
   });
 
   it("keeps every Scribe snapshot type covered by the view helpers", () => {

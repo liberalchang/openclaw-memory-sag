@@ -428,12 +428,12 @@ export const zhCnMessages = {
             },
             card: {
                 lastResult: "最近结果",
-                noResult: "暂无结果",
                 dependsOn: "需要 {plugin}",
                 dependencyBlocked: "{plugin} 尚未就绪。请先安装、启用并登录后再运行此 Scribe。",
                 dependencyChannel: "请先在 设置 → 渠道 中连接 {plugin} 账户，再运行此 Scribe。",
                 blockedBadge: "不可用",
                 updateAvailable: "设置中提供了更新后的运行说明。",
+                viewRuns: "查看运行",
             },
             actions: {
                 start: "启动",
@@ -457,6 +457,7 @@ export const zhCnMessages = {
                 startTitle: "设置 {scribe}",
                 settingsTitle: "设置 · {scribe}",
                 description: "保存后的设置决定每次运行读取哪些内容。Agent 回合将无人值守运行，且只通过知识库工具写入。",
+                optionsUnreadable: "已保存的运行说明被手动修改，无法读取这些设置。请修改下方运行说明以改变下次运行的读取范围。",
                 modeLabel: "运行方式",
                 modes: {
                     once: "立即运行一次",
@@ -485,7 +486,6 @@ export const zhCnMessages = {
                 sentLabel: "同时读取你发送的邮件",
                 userTokenLabel: "同时使用你的 Slack 用户令牌",
                 dmsLabel: "包含私信与群组私信",
-                sourcesLabel: "Memory 文件",
                 sources: {
                     "memory-md": "MEMORY.md",
                     "daily-notes": "每日笔记（memory/YYYY-MM-DD.md）",
@@ -536,7 +536,6 @@ export const zhCnMessages = {
                 heading: "最近运行",
                 empty: "暂无运行记录",
                 noAutomation: "此 Scribe 尚未创建自动化，因此没有运行记录。",
-                viewConversation: "查看会话",
                 statuses: {
                     ok: "成功",
                     error: "失败",

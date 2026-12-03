@@ -533,7 +533,7 @@
   outline-offset: 2px;
 }
 
-.sag-scribe-card[aria-current="true"] {
+.sag-scribe-card-selected {
   border-color: var(--sag-accent, #3b82f6);
   box-shadow: 0 0 0 1px var(--sag-accent, #3b82f6) inset;
 }

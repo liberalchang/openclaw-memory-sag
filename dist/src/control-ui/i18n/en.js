@@ -428,12 +428,12 @@ export const enMessages = {
             },
             card: {
                 lastResult: "Last result",
-                noResult: "No result yet",
                 dependsOn: "Needs {plugin}",
                 dependencyBlocked: "{plugin} is not ready. Install, enable and sign in to it before this scribe can run.",
                 dependencyChannel: "Connect the {plugin} account in Settings → Channels before this scribe can run.",
                 blockedBadge: "Unavailable",
                 updateAvailable: "An updated run message is available in Settings.",
+                viewRuns: "View runs",
             },
             actions: {
                 start: "Start",
@@ -457,6 +457,7 @@ export const enMessages = {
                 startTitle: "Set up {scribe}",
                 settingsTitle: "Settings · {scribe}",
                 description: "Saved settings control what each run reads. The agent turn runs unattended and writes only through Knowledge tools.",
+                optionsUnreadable: "The saved run instructions were edited, so these settings cannot be read. Change the instructions below to alter what the next run reads.",
                 modeLabel: "Run",
                 modes: {
                     once: "Once, now",
@@ -485,7 +486,6 @@ export const enMessages = {
                 sentLabel: "Also read mail you sent",
                 userTokenLabel: "Use your Slack user token as well",
                 dmsLabel: "Include direct messages and group DMs",
-                sourcesLabel: "Memory files",
                 sources: {
                     "memory-md": "MEMORY.md",
                     "daily-notes": "Daily notes (memory/YYYY-MM-DD.md)",
@@ -536,7 +536,6 @@ export const enMessages = {
                 heading: "Recent runs",
                 empty: "No runs yet",
                 noAutomation: "This scribe has no automation yet, so it has no runs.",
-                viewConversation: "View conversation",
                 statuses: {
                     ok: "Succeeded",
                     error: "Failed",

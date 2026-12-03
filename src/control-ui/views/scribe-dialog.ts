@@ -97,6 +97,15 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
   if (check && (check.state === "current" || check.state === "outdated")) {
     Object.assign(options, check.options as unknown as Record<string, unknown>);
   }
+  // The automation's own schedule is the truth; a custom message leaves no readable options.
+  const jobExpr =
+    snapshot.job?.schedule.kind === "cron" ? snapshot.job.schedule.expr : undefined;
+  if (jobExpr !== undefined && "schedule" in options) {
+    options.schedule = jobExpr;
+  }
+  const optionsReadable =
+    !check || check.state === "current" || check.state === "outdated";
+  let originalScheduleValue: string | undefined;
 
   const controls = new Map<string, Field>();
 
@@ -119,6 +128,11 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
 
   const optionsHeading = el("h4", t("sag.scribes.dialog.optionsHeading"), "sag-eyebrow");
   body.append(optionsHeading);
+  if (!optionsReadable) {
+    body.append(
+      el("p", t("sag.scribes.dialog.optionsUnreadable"), "sag-muted sag-scribe-options-locked"),
+    );
+  }
 
   const value = (field: string) => String(controls.get(field)?.value ?? "");
   const isChecked = (field: string) =>
@@ -212,12 +226,9 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
       );
     }
   } else if (id === "claim-consolidation") {
-    const current = text(options.schedule) || REVIEW_WEEKLY_SCHEDULE;
+    const current = jobExpr ?? (text(options.schedule) || REVIEW_WEEKLY_SCHEDULE);
     const custom =
-      snapshot.job?.schedule.kind === "cron" &&
-      snapshot.job.schedule.expr !== undefined &&
-      snapshot.job.schedule.expr !== REVIEW_WEEKLY_SCHEDULE &&
-      snapshot.job.schedule.expr !== REVIEW_NIGHTLY_SCHEDULE;
+      current !== REVIEW_WEEKLY_SCHEDULE && current !== REVIEW_NIGHTLY_SCHEDULE;
     addSelect(
       "schedule",
       t("sag.scribes.dialog.scheduleLabel"),
@@ -228,28 +239,35 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
           ? [
               [
                 "custom",
-                t("sag.scribes.dialog.scheduleExpr", {
-                  expr: snapshot.job?.schedule.expr ?? "",
-                }),
+                t("sag.scribes.dialog.scheduleExpr", { expr: current }),
               ] as [string, string],
             ]
           : []),
       ],
       custom ? "custom" : current,
     );
+    originalScheduleValue = value("schedule");
   }
 
   // A fixed schedule for an ongoing scribe that offers no schedule choice.
+  const fixedExpr = jobExpr ?? (typeof options.schedule === "string" ? options.schedule : "");
   const fixedSchedule =
-    id !== "claim-consolidation" && typeof options.schedule === "string"
-      ? el(
-          "p",
-          t("sag.scribes.dialog.scheduleExpr", { expr: options.schedule }),
-          "sag-muted sag-mono",
-        )
+    id !== "claim-consolidation" && fixedExpr
+      ? el("p", t("sag.scribes.dialog.scheduleExpr", { expr: fixedExpr }), "sag-muted sag-mono")
       : undefined;
   if (fixedSchedule) {
     body.append(fixedSchedule);
+  }
+  const updateFixedSchedule = () => {
+    if (fixedSchedule) {
+      fixedSchedule.hidden = modeSelect.value !== "ongoing";
+    }
+  };
+
+  if (!optionsReadable) {
+    for (const control of controls.values()) {
+      control.disabled = true;
+    }
   }
 
   const messageLabel = el("label", undefined, "sag-field");
@@ -309,8 +327,12 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
   messageInput.addEventListener("input", () => {
     messageDirty = true;
   });
-  modeSelect.addEventListener("change", syncMessage);
+  modeSelect.addEventListener("change", () => {
+    updateFixedSchedule();
+    syncMessage();
+  });
   timezone.addEventListener("input", syncMessage);
+  updateFixedSchedule();
 
   const resetMessage = button(
     t("sag.scribes.dialog.resetMessage"),
@@ -343,19 +365,24 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
     collectOptions();
     const mode = modeSelect.value as ScribeMode;
     const timezoneValue = timezone.value.trim() || timezoneDefault;
-    const runMessage = messageInput.value.trim() || generateMessage();
+    const runMessage =
+      messageInput.value.trim() ||
+      (optionsReadable ? generateMessage() : (snapshot.job?.payload?.message ?? ""));
+    const selectedSchedule = value("schedule");
+    // Only an explicit schedule-select change moves an existing automation's schedule.
+    const scheduleChanged =
+      optionsReadable &&
+      id === "claim-consolidation" &&
+      originalScheduleValue !== undefined &&
+      selectedSchedule !== originalScheduleValue &&
+      selectedSchedule !== "custom";
     save.disabled = true;
     feedback.textContent = "";
     try {
       if (editingJob) {
-        const expr = typeof options.schedule === "string" ? options.schedule : undefined;
-        const schedule =
-          mode === "ongoing" &&
-          editingJob.schedule.kind === "cron" &&
-          expr &&
-          value("schedule") !== "custom"
-            ? { kind: "cron", expr, tz: timezoneValue }
-            : undefined;
+        const schedule = scheduleChanged
+          ? { kind: "cron", expr: selectedSchedule, tz: timezoneValue }
+          : undefined;
         await updateScribe(host, snapshot, editingJob, s.agentId, {
           runMessage,
           ...(schedule ? { schedule } : {}),

@@ -430,12 +430,12 @@ export declare function selectMessages(locale: string): {
             };
             readonly card: {
                 readonly lastResult: string;
-                readonly noResult: string;
                 readonly dependsOn: string;
                 readonly dependencyBlocked: string;
                 readonly dependencyChannel: string;
                 readonly blockedBadge: string;
                 readonly updateAvailable: string;
+                readonly viewRuns: string;
             };
             readonly actions: {
                 readonly start: string;
@@ -459,6 +459,7 @@ export declare function selectMessages(locale: string): {
                 readonly startTitle: string;
                 readonly settingsTitle: string;
                 readonly description: string;
+                readonly optionsUnreadable: string;
                 readonly modeLabel: string;
                 readonly modes: {
                     readonly once: string;
@@ -487,7 +488,6 @@ export declare function selectMessages(locale: string): {
                 readonly sentLabel: string;
                 readonly userTokenLabel: string;
                 readonly dmsLabel: string;
-                readonly sourcesLabel: string;
                 readonly sources: {
                     readonly "memory-md": string;
                     readonly "daily-notes": string;
@@ -550,7 +550,6 @@ export declare function selectMessages(locale: string): {
                 readonly heading: string;
                 readonly empty: string;
                 readonly noAutomation: string;
-                readonly viewConversation: string;
                 readonly statuses: {
                     readonly ok: string;
                     readonly error: string;
