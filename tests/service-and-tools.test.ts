@@ -778,4 +778,151 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 25_000);
+
+  it("paginates search (fast/deep/match) across offset>0 without boundary overrun, clears scoring fields/API key, and enforces DNS SSRF in settings_update", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-fix-regressions-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: {
+          provider: "rerank-http",
+          baseUrl: "http://127.0.0.1:19999",
+          path: "/custom/rerank",
+          model: "custom-reranker-v1",
+          apiKey: "sk-initial-key",
+          allowPrivateNetwork: true,
+        },
+      },
+      runtime: { stateDir },
+    };
+
+    const lookup = vi.fn(async (hostname: string) => {
+      if (hostname === "rebind.evil.test") return ["127.0.0.1"];
+      if (hostname === "public.ok.test") return ["93.184.216.34"];
+      return [];
+    });
+
+    const service = createMemorySagService(mockApi as never, undefined, { lookup });
+
+    try {
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const privToolCtx = {
+        source: "tool" as const,
+        toolCallId: "tc-reg-1",
+        tool: {
+          agentId: "main",
+          sessionKey: "priv:main",
+          sandboxed: false,
+          memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+        },
+      };
+
+      // Seed 4 Vault pages for pagination testing across fast, deep, and match
+      for (let i = 1; i <= 4; i++) {
+        await service.handlers.save_page(
+          {
+            requestId: `req-pg-${i}`,
+            type: "concept",
+            title: `Pagination Target ${i}`,
+            body: `SharedTokenPagination item ${i} content.`,
+          },
+          privToolCtx,
+        );
+      }
+
+      for (const mode of ["fast", "deep", "match"] as const) {
+        const p1 = await service.handlers.search(
+          { query: "SharedTokenPagination", mode, scope: "vault", limit: 2, offset: 0 },
+          adminCtx,
+        );
+        expect(p1.hits).toHaveLength(2);
+        expect(p1.nextOffset).toBe(2);
+
+        const p2 = await service.handlers.search(
+          { query: "SharedTokenPagination", mode, scope: "vault", limit: 2, offset: 2 },
+          adminCtx,
+        );
+        expect(p2.hits).toHaveLength(2);
+        expect(p2.nextOffset).toBeNull();
+        const ids1 = p1.hits.map((h) => h.sourceId);
+        const ids2 = p2.hits.map((h) => h.sourceId);
+        expect(new Set([...ids1, ...ids2]).size, `mode=${mode}: page1=${ids1.join(",")} page2=${ids2.join(",")}`).toBe(4);
+      }
+
+      // scorer_test with baseUrl: "" must NOT reuse stale saved baseUrl (which would try http://127.0.0.1:19999)
+      const probeBlank = await service.handlers.scorer_test(
+        {
+          scoring: {
+            provider: "rerank-http",
+            baseUrl: "",
+            path: "",
+            model: "",
+            clearApiKey: true,
+          },
+        },
+        adminCtx,
+      );
+      expect(probeBlank.backend).toBe("bm25-only");
+      expect(probeBlank.degraded).toBe(true);
+      expect(probeBlank.degradedReason).toMatch(/Missing scoring\.baseUrl/i);
+
+      // settings_update with "" clears saved path, model, baseUrl and clearApiKey clears apiKey
+      const cleared = await service.handlers.settings_update(
+        {
+          scoring: {
+            provider: "auto",
+            baseUrl: "",
+            path: "",
+            model: "",
+            clearApiKey: true,
+            allowPrivateNetwork: false,
+          },
+        },
+        adminCtx,
+      );
+      expect(cleared.config.scoring.baseUrl).toBeUndefined();
+      expect(cleared.config.scoring.path).toBeUndefined();
+      expect(cleared.config.scoring.model).toBeUndefined();
+      expect(cleared.config.scoring.hasApiKey).toBe(false);
+
+      // settings_update rejects domain resolving via DNS to 127.0.0.1 when allowPrivateNetwork=false
+      await expect(
+        service.handlers.settings_update(
+          {
+            scoring: {
+              provider: "rerank-http",
+              baseUrl: "https://rebind.evil.test/v1/rerank",
+              allowPrivateNetwork: false,
+            },
+          },
+          adminCtx,
+        ),
+      ).rejects.toThrow(/private|loopback|blocked/i);
+      expect(lookup).toHaveBeenCalledWith("rebind.evil.test");
+
+      // settings_update accepts domain resolving to a public IP
+      const publicSaved = await service.handlers.settings_update(
+        {
+          scoring: {
+            provider: "rerank-http",
+            baseUrl: "https://public.ok.test/v1/rerank",
+            allowPrivateNetwork: false,
+          },
+        },
+        adminCtx,
+      );
+      expect(publicSaved.config.scoring.baseUrl).toBe("https://public.ok.test/v1/rerank");
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

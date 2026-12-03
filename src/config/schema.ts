@@ -37,9 +37,9 @@ export const ScoringConfigSchema = Type.Object(
   {
     provider: Type.Optional(ScoringProviderSchema),
     baseUrl: Type.Optional(Type.String({ maxLength: 2048 })),
-    path: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    path: Type.Optional(Type.String({ maxLength: 512 })),
     apiKey: Type.Optional(Type.String({ maxLength: 1024 })),
-    model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+    model: Type.Optional(Type.String({ maxLength: 256 })),
     allowPrivateNetwork: Type.Optional(Type.Boolean()),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000 })),
     maxConcurrency: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
@@ -245,6 +245,14 @@ export type RedactedMemorySagConfig = Omit<MemorySagConfig, "scoring" | "library
   library: Omit<LibraryConfig, "ocr"> & { ocr: RedactedOcrConfig };
 };
 
+function normalizeOptionalNonEmpty(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
 function validateOptionalBaseUrl(rawUrl: string | undefined, fieldPath: string): string | undefined {
   if (rawUrl === undefined) {
     return undefined;
@@ -304,7 +312,12 @@ export function parsePluginConfig(raw: unknown): MemorySagConfig {
   }
 
   const scoringBaseUrl = validateOptionalBaseUrl(scoringRaw.baseUrl, "scoring.baseUrl");
+  const scoringPath = normalizeOptionalNonEmpty(scoringRaw.path);
+  const scoringApiKey = normalizeOptionalNonEmpty(scoringRaw.apiKey);
+  const scoringModel = normalizeOptionalNonEmpty(scoringRaw.model);
   const ocrBaseUrl = validateOptionalBaseUrl(ocrRaw.baseUrl, "library.ocr.baseUrl");
+  const ocrApiKey = normalizeOptionalNonEmpty(ocrRaw.apiKey);
+  const ocrModel = normalizeOptionalNonEmpty(ocrRaw.model);
 
   const stores: Record<string, NamedStoreConfig> = {};
   for (const [key, store] of Object.entries(value.stores ?? {})) {
@@ -334,9 +347,9 @@ export function parsePluginConfig(raw: unknown): MemorySagConfig {
     scoring: {
       provider: scoringRaw.provider ?? "auto",
       ...(scoringBaseUrl !== undefined ? { baseUrl: scoringBaseUrl } : {}),
-      ...(scoringRaw.path !== undefined ? { path: scoringRaw.path } : {}),
-      ...(scoringRaw.apiKey !== undefined ? { apiKey: scoringRaw.apiKey } : {}),
-      ...(scoringRaw.model !== undefined ? { model: scoringRaw.model } : {}),
+      ...(scoringPath !== undefined ? { path: scoringPath } : {}),
+      ...(scoringApiKey !== undefined ? { apiKey: scoringApiKey } : {}),
+      ...(scoringModel !== undefined ? { model: scoringModel } : {}),
       allowPrivateNetwork: scoringRaw.allowPrivateNetwork ?? true,
       timeoutMs: scoringRaw.timeoutMs ?? DEFAULT_SCORING_TIMEOUT_MS,
       maxConcurrency: scoringRaw.maxConcurrency ?? DEFAULT_SCORING_MAX_CONCURRENCY,
@@ -354,8 +367,8 @@ export function parsePluginConfig(raw: unknown): MemorySagConfig {
         enabled: ocrRaw.enabled ?? false,
         provider: ocrRaw.provider ?? "none",
         ...(ocrBaseUrl !== undefined ? { baseUrl: ocrBaseUrl } : {}),
-        ...(ocrRaw.apiKey !== undefined ? { apiKey: ocrRaw.apiKey } : {}),
-        ...(ocrRaw.model !== undefined ? { model: ocrRaw.model } : {}),
+        ...(ocrApiKey !== undefined ? { apiKey: ocrApiKey } : {}),
+        ...(ocrModel !== undefined ? { model: ocrModel } : {}),
       },
     },
     recallGate: {

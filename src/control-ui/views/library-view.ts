@@ -13,6 +13,13 @@ type LibraryFile = FeatureOutput<FullOutputContract, "library_list">["files"][nu
 type MountedRootCfg = FeatureOutput<FullOutputContract, "settings_snapshot">["config"]["library"]["mountedRoots"][number];
 type LiveMountInfo = FeatureOutput<FullOutputContract, "library_list">["mountedRoots"][number];
 
+function parseExcludeGlobs(raw: string): string[] {
+  return raw
+    .split(/[,\r\n]+/)
+    .map((g) => g.trim())
+    .filter(Boolean);
+}
+
 /** Shared read-only mountedRoots manager with risk confirmation dialog. */
 export function renderMountedRootsEditor(
   ui: SagUiController,
@@ -124,6 +131,16 @@ export function renderMountedRootsEditor(
   const labelInput = el("input");
   labelInput.name = "mountLabel";
   labelInput.placeholder = t("sag.library.mountLabel");
+  const excludesInput = el("input");
+  excludesInput.name = "mountExcludes";
+  excludesInput.placeholder = t("sag.library.mountExcludes");
+  let excludesEdited = false;
+  const markExcludesEdited = () => {
+    excludesEdited = true;
+  };
+  excludesInput.addEventListener("input", markExcludesEdited);
+  excludesInput.addEventListener("change", markExcludesEdited);
+
   const addMountBtn = button(
     t("sag.library.addMount"),
     () => addMountForm.requestSubmit(),
@@ -136,19 +153,32 @@ export function renderMountedRootsEditor(
     const idVal = idInput.value.trim();
     const pathVal = pathInput.value.trim();
     if (!idVal || !pathVal) return;
-    const next: MountedRootCfg[] = [
-      ...configuredRoots.filter((r) => r.id !== idVal),
-      {
-        id: idVal,
-        path: pathVal,
-        ...(labelInput.value.trim() ? { label: labelInput.value.trim() } : {}),
-        excludeGlobs: [],
-        enabled: true,
-      },
-    ];
+
+    const existing = configuredRoots.find((r) => r.id === idVal);
+    const rawExcludes = excludesInput.value.trim();
+    const excludeGlobs = rawExcludes
+      ? parseExcludeGlobs(rawExcludes)
+      : excludesEdited
+        ? []
+        : existing
+          ? [...existing.excludeGlobs]
+          : [];
+    const labelVal = labelInput.value.trim() || existing?.label;
+    const updated: MountedRootCfg = {
+      id: idVal,
+      path: pathVal,
+      ...(labelVal ? { label: labelVal } : {}),
+      ...(existing?.stores !== undefined ? { stores: [...existing.stores] } : {}),
+      ...(existing?.agents !== undefined ? { agents: [...existing.agents] } : {}),
+      excludeGlobs,
+      enabled: existing ? existing.enabled : true,
+    };
+    const next: MountedRootCfg[] = existing
+      ? configuredRoots.map((r) => (r.id === idVal ? updated : r))
+      : [...configuredRoots, updated];
     saveMountedRoots(next);
   });
-  addMountForm.append(idInput, pathInput, labelInput, addMountBtn);
+  addMountForm.append(idInput, pathInput, labelInput, excludesInput, addMountBtn);
   mountCard.append(addMountForm);
   return mountCard;
 }

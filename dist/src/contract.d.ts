@@ -1973,6 +1973,7 @@ export declare const contract: {
                     baseUrl: Type.TOptional<Type.TString>;
                     path: Type.TOptional<Type.TString>;
                     apiKey: Type.TOptional<Type.TString>;
+                    clearApiKey: Type.TOptional<Type.TBoolean>;
                     model: Type.TOptional<Type.TString>;
                     allowPrivateNetwork: Type.TOptional<Type.TBoolean>;
                     timeoutMs: Type.TOptional<Type.TInteger>;

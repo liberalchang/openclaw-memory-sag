@@ -329,7 +329,7 @@ export async function queryFilteredTempFtsBm25(
       }
       const matched = db
         .prepare(
-          "SELECT rowid, bm25(sag_query_fts_v1, 8.0, 6.0, 3.0, 1.0) AS bm25 FROM temp.sag_query_fts_v1 WHERE sag_query_fts_v1 MATCH ? ORDER BY bm25 ASC LIMIT ? OFFSET ?",
+          "SELECT rowid, bm25(sag_query_fts_v1, 8.0, 6.0, 3.0, 1.0) AS bm25 FROM temp.sag_query_fts_v1 WHERE sag_query_fts_v1 MATCH ? ORDER BY bm25 ASC, rowid ASC LIMIT ? OFFSET ?",
         )
         .all(expr, limit, offset) as Array<{ rowid: number; bm25: number }>;
 

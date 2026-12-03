@@ -857,4 +857,107 @@ describe("Unified Scorer & SAG2 multi-hop core", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("paginates fast, deep, and match search cleanly without repeating page 1 or overshooting exact boundaries", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-page-search-"));
+    const access = resolveFeaturePrincipal({
+      source: "tool",
+      agentId: "main",
+      audience: { kind: "owner-private" },
+    });
+
+    try {
+      const targetFiles = [0, 1, 2, 3].map((i) => {
+        const p = path.join(dir, `doc-${i}.md`);
+        const text = `NeedleMatch line in doc ${i}`;
+        const fsPath = p;
+        return { id: `doc-${i}`, path: fsPath, title: `Doc ${i}`, text };
+      });
+      const { writeFileSync } = await import("node:fs");
+      for (const f of targetFiles) {
+        writeFileSync(f.path, f.text, "utf8");
+      }
+
+      const rawHits = [0, 1, 2, 3].map((i) => ({
+        chunkId: `v-${i}::0`,
+        sourceKind: "vault" as const,
+        sourceId: `v-${i}`,
+        title: `Doc ${i}`,
+        heading: "",
+        path: targetFiles[i]!.path,
+        startLine: 1,
+        endLine: 1,
+        text: `pagetoken doc ${i}`,
+        score: 0.95 - i * 0.1,
+        bm25: -(4 - i),
+      }));
+
+      const scorer = createScorer(
+        {
+          provider: "rerank-http",
+          baseUrl: "https://rerank.example",
+          allowPrivateNetwork: false,
+          timeoutMs: 5000,
+          maxConcurrency: 4,
+          batchTokenBudget: 24000,
+        },
+        undefined,
+        (async (_url: string | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body)) as { documents: string[] };
+          return new Response(
+            JSON.stringify({
+              results: body.documents.map((doc, idx) => {
+                const m = /doc (\d+)/.exec(doc);
+                const rank = m ? Number(m[1]) : idx;
+                return { index: idx, relevance_score: 0.99 - rank * 0.1 };
+              }),
+            }),
+            { status: 200 },
+          );
+        }) as never,
+      );
+
+      const fed = new FederatedSearchEngine({
+        scorer,
+        searchVault: async (_a, input) => {
+          const off = input.offset ?? 0;
+          const lim = input.limit ?? 20;
+          return rawHits.slice(off, off + lim);
+        },
+        listVaultTargets: async () =>
+          targetFiles.map((f) => ({
+            id: f.id,
+            sourceKind: "vault" as const,
+            path: f.path,
+            title: f.title,
+          })),
+      });
+
+      // Fast mode: 4 hits total, limit=2 => page 1 hasMore=true, page 2 hasMore=false (exact boundary)
+      const fastP1 = await fed.search(access, { query: "pagetoken", mode: "fast", limit: 2, offset: 0 });
+      const fastP2 = await fed.search(access, { query: "pagetoken", mode: "fast", limit: 2, offset: 2 });
+      expect(fastP1.hits.map((h) => h.chunkId)).toEqual(["v-0::0", "v-1::0"]);
+      expect(fastP1.hasMore).toBe(true);
+      expect(fastP2.hits.map((h) => h.chunkId)).toEqual(["v-2::0", "v-3::0"]);
+      expect(fastP2.hasMore).toBe(false);
+
+      // Deep mode: 4 hits total, limit=2 => page 2 returns items 2,3 instead of repeating 0,1
+      const deepP1 = await fed.search(access, { query: "pagetoken", mode: "deep", maxHops: 0, limit: 2, offset: 0 });
+      const deepP2 = await fed.search(access, { query: "pagetoken", mode: "deep", maxHops: 0, limit: 2, offset: 2 });
+      expect(deepP1.hits.map((h) => h.chunkId)).toEqual(["v-0::0", "v-1::0"]);
+      expect(deepP1.hasMore).toBe(true);
+      expect(deepP2.hits.map((h) => h.chunkId)).toEqual(["v-2::0", "v-3::0"]);
+      expect(deepP2.hasMore).toBe(false);
+
+      // Match mode: 4 hits total, limit=2 => page 2 returns items 2,3 and stops at exact boundary
+      const matchP1 = await fed.search(access, { query: "NeedleMatch", mode: "match", limit: 2, offset: 0 });
+      const matchP2 = await fed.search(access, { query: "NeedleMatch", mode: "match", limit: 2, offset: 2 });
+      expect(matchP1.hits.map((h) => h.sourceId)).toEqual(["doc-0", "doc-1"]);
+      expect(matchP1.hasMore).toBe(true);
+      expect(matchP2.hits.map((h) => h.sourceId)).toEqual(["doc-2", "doc-3"]);
+      expect(matchP2.hasMore).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

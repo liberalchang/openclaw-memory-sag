@@ -212,13 +212,45 @@ function buildTemporalFilters(ui: SagUiController): Record<string, string> {
   return out;
 }
 
+function renderSearchPager(
+  ui: SagUiController,
+  res: FeatureOutput<FullOutputContract, "search">,
+): HTMLElement {
+  const { s, load } = ui;
+  const pager = el("div", undefined, "sag-pagination");
+  const prevBtn = button(
+    t("sag.common.previous"),
+    () => {
+      s.offset = Math.max(0, res.offset - SEARCH_LIMIT);
+      void load();
+    },
+    "sag-button sag-quiet",
+  );
+  prevBtn.dataset.action = "search-prev";
+  prevBtn.disabled = res.offset === 0;
+  const nextBtn = button(
+    t("sag.common.next"),
+    () => {
+      if (res.nextOffset !== null) {
+        s.offset = res.nextOffset;
+        void load();
+      }
+    },
+    "sag-button sag-quiet",
+  );
+  nextBtn.dataset.action = "search-next";
+  nextBtn.disabled = res.nextOffset === null;
+  pager.append(prevBtn, nextBtn);
+  return pager;
+}
+
 /** Render Fast / Deep (SAG2) / Match federated search with degraded notices and Hop traces. */
 export async function renderSearchView(
   ui: SagUiController,
   gen: number,
   target: HTMLElement,
 ): Promise<void> {
-  const { s, feature, live, openRecord, openLibraryFile, load } = ui;
+  const { s, feature, live, openRecord, openLibraryFile } = ui;
   const wrap = el("section", undefined, "sag-search-view");
   wrap.append(el("h2", t("sag.search.heading"), "sag-section-title"), buildSearchControls(ui));
 
@@ -290,6 +322,9 @@ export async function renderSearchView(
 
   if (res.hits.length === 0) {
     wrap.append(el("p", t("sag.search.noResults", { query: s.query.trim() }), "sag-empty"));
+    if (res.offset > 0) {
+      wrap.append(renderSearchPager(ui, res));
+    }
     target.replaceChildren(wrap);
     return;
   }
@@ -351,29 +386,7 @@ export async function renderSearchView(
   wrap.append(list);
 
   if (res.offset > 0 || res.nextOffset !== null) {
-    const pager = el("div", undefined, "sag-pagination");
-    const prevBtn = button(
-      t("sag.common.previous"),
-      () => {
-        s.offset = Math.max(0, res.offset - SEARCH_LIMIT);
-        void load();
-      },
-      "sag-button sag-quiet",
-    );
-    prevBtn.disabled = res.offset === 0;
-    const nextBtn = button(
-      t("sag.common.next"),
-      () => {
-        if (res.nextOffset !== null) {
-          s.offset = res.nextOffset;
-          void load();
-        }
-      },
-      "sag-button sag-quiet",
-    );
-    nextBtn.disabled = res.nextOffset === null;
-    pager.append(prevBtn, nextBtn);
-    wrap.append(pager);
+    wrap.append(renderSearchPager(ui, res));
   }
 
   target.replaceChildren(wrap);

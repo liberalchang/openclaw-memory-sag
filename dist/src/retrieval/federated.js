@@ -138,6 +138,13 @@ function parseDateBoundMs(value, bound) {
     const ms = Date.parse(trimmed);
     return Number.isFinite(ms) ? ms : undefined;
 }
+function slicePage(items, offset, limit) {
+    const end = offset + limit;
+    return {
+        paged: items.slice(offset, end),
+        hasMore: items.length > end,
+    };
+}
 /**
  * Cross-layer federated retrieval orchestrator unifying Vault (`StorageClient`)
  * and authorized shared Library (`LibraryClient`) across `fast`, `deep` (SAG2 V10),
@@ -249,6 +256,7 @@ export class FederatedSearchEngine {
                 scope,
                 backend: "bm25-only",
                 degraded: false,
+                hasMore: false,
             };
         }
         if (mode === "match") {
@@ -328,7 +336,7 @@ export class FederatedSearchEngine {
         const { searchVault, searchLibrary } = this.resolveSearchFns();
         const limit = Math.max(1, Math.floor(req.limit ?? 20));
         const offset = Math.max(0, Math.floor(req.offset ?? 0));
-        const fetchWindow = offset + limit;
+        const fetchWindow = offset + limit + 1;
         const [vaultRaw, libRaw] = await Promise.all([
             flags.includeVault && searchVault
                 ? searchVault(access, this.buildVaultInput(req, fetchWindow, 0))
@@ -338,10 +346,13 @@ export class FederatedSearchEngine {
                 : Promise.resolve([]),
         ]);
         const merged = [...vaultRaw.map(normalizeRawHit), ...libRaw.map(normalizeRawHit)];
-        merged.sort((a, b) => b.score - a.score ||
-            (a.bm25 ?? 0) - (b.bm25 ?? 0) ||
-            a.chunkId.localeCompare(b.chunkId));
-        const paged = merged.slice(offset, offset + limit);
+        // Do not add a chunkId tie-break here: each source already returns its hits in a
+        // deterministic total order (bm25, updated_ms DESC, chunk_id). Re-sorting ties by
+        // chunkId would break the prefix property of a truncated window, so page 2 could
+        // repeat items from page 1 once the fetch window widens. A stable sort preserves
+        // the per-source order and therefore offset pagination.
+        merged.sort((a, b) => b.score - a.score || (a.bm25 ?? 0) - (b.bm25 ?? 0));
+        const { paged, hasMore } = slicePage(merged, offset, limit);
         const enriched = await this.enrichVaultHitsWithWarnings(access, paged);
         return {
             hits: enriched,
@@ -349,6 +360,7 @@ export class FederatedSearchEngine {
             scope: flags.scope,
             backend: "bm25-only",
             degraded: false,
+            hasMore,
         };
     }
     async runDeepSearch(access, req, flags) {
@@ -439,14 +451,18 @@ export class FederatedSearchEngine {
                 }
                 return [...titles];
             };
+        const limit = Math.max(1, Math.floor(req.limit ?? req.topK ?? 20));
+        const offset = Math.max(0, Math.floor(req.offset ?? 0));
+        const probeTopK = offset + limit + 1;
+        const candidateK = Math.max(req.candidateK ?? 50, probeTopK);
         const sag2Result = await runSag2DeepSearch({
             query: req.query,
             scorer,
-            candidateK: req.candidateK,
+            candidateK,
             seedK: req.seedK,
             expansionTermLimit: req.expansionTermLimit,
             maxHops: req.maxHops,
-            topK: req.topK ?? req.limit,
+            topK: probeTopK,
             diversify: req.diversify ?? false,
             timeoutMs: req.timeoutMs,
             signal: req.signal,
@@ -456,22 +472,23 @@ export class FederatedSearchEngine {
             totalChunks: this.deps.getTotalChunks
                 ? () => this.deps.getTotalChunks(access, flags.includeLibrary)
                 : undefined,
-            searchFts: async ({ query, mode, limit }) => {
+            searchFts: async ({ query, mode, limit: ftsLimit }) => {
                 const subReq = { ...req, query, ftsMode: mode };
                 const [vaultRaw, libRaw] = await Promise.all([
                     flags.includeVault && searchVault
-                        ? searchVault(access, this.buildVaultInput(subReq, limit, 0))
+                        ? searchVault(access, this.buildVaultInput(subReq, ftsLimit, 0))
                         : Promise.resolve([]),
                     flags.includeLibrary && searchLibrary
-                        ? searchLibrary(this.buildLibraryInput(access, subReq, limit, 0))
+                        ? searchLibrary(this.buildLibraryInput(access, subReq, ftsLimit, 0))
                         : Promise.resolve([]),
                 ]);
                 const merged = [...vaultRaw.map(normalizeRawHit), ...libRaw.map(normalizeRawHit)];
                 merged.sort((a, b) => b.score - a.score || (a.bm25 ?? 0) - (b.bm25 ?? 0));
-                return merged.slice(0, limit).map(toSag2Candidate);
+                return merged.slice(0, ftsLimit).map(toSag2Candidate);
             },
         });
-        const converted = sag2Result.hits.map(fromSag2Candidate);
+        const { paged, hasMore } = slicePage(sag2Result.hits, offset, limit);
+        const converted = paged.map(fromSag2Candidate);
         const enriched = await this.enrichVaultHitsWithWarnings(access, converted);
         return {
             hits: enriched,
@@ -481,6 +498,7 @@ export class FederatedSearchEngine {
             degraded: sag2Result.degraded,
             ...(sag2Result.degradedReason ? { degradedReason: sag2Result.degradedReason } : {}),
             trace: sag2Result.trace,
+            hasMore,
         };
     }
     async runMatchSearch(access, req, flags) {
@@ -498,6 +516,9 @@ export class FederatedSearchEngine {
                 })
                 : Promise.resolve([]),
         ]);
+        const limit = Math.max(1, Math.floor(req.limit ?? 20));
+        const offset = Math.max(0, Math.floor(req.offset ?? 0));
+        const fetchWindow = offset + limit + 1;
         const matchHits = await matchLinesInAuthorizedFiles([...vaultTargets, ...libTargets], req.query, {
             regex: req.regex,
             ignoreCase: req.ignoreCase,
@@ -505,15 +526,17 @@ export class FederatedSearchEngine {
             beforeLines: req.beforeLines,
             afterLines: req.afterLines,
             contextLines: req.contextLines,
-            limit: req.limit,
+            limit: fetchWindow,
         });
-        const enriched = await this.enrichVaultHitsWithWarnings(access, matchHits.map(fromMatchHit));
+        const { paged, hasMore } = slicePage(matchHits, offset, limit);
+        const enriched = await this.enrichVaultHitsWithWarnings(access, paged.map(fromMatchHit));
         return {
             hits: enriched,
             mode: "match",
             scope: flags.scope,
             backend: "bm25-only",
             degraded: false,
+            hasMore,
         };
     }
 }

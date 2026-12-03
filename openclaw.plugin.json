@@ -226,7 +226,6 @@
           },
           "path": {
             "type": "string",
-            "minLength": 1,
             "maxLength": 512
           },
           "apiKey": {
@@ -235,7 +234,6 @@
           },
           "model": {
             "type": "string",
-            "minLength": 1,
             "maxLength": 256
           },
           "allowPrivateNetwork": {
@@ -511,9 +509,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/4a6f33dcc4abc9cd45d2b7fcd0253fbec90db53b06c5e93e642e701cbae9b861/index.js",
+    "entry": "dist/control-ui/0387bac200ea95f69ddda55eb551e01b20b12aa39f0d3e5dad4a5aaa9d406ef6/index.js",
     "styles": [
-      "dist/control-ui/4a6f33dcc4abc9cd45d2b7fcd0253fbec90db53b06c5e93e642e701cbae9b861/index.css"
+      "dist/control-ui/0387bac200ea95f69ddda55eb551e01b20b12aa39f0d3e5dad4a5aaa9d406ef6/index.css"
     ]
   }
 }

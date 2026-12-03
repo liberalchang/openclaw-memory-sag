@@ -40,6 +40,6 @@ if (toolMeta) {
 }
 export { contract } from "./contract.js";
 export { browserContract } from "./browser-contract.js";
-export { createMemorySagService } from "./service.js";
+export { createMemorySagService, } from "./service.js";
 export default memorySagPlugin;
 //# sourceMappingURL=index.js.map

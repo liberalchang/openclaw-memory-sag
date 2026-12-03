@@ -100,6 +100,7 @@ export type FederatedSearchResult = {
     degraded: boolean;
     degradedReason?: string;
     trace?: Sag2SearchTrace;
+    hasMore?: boolean;
 };
 type GenericRawHit = {
     chunkId: string;

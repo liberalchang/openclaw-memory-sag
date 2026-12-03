@@ -1161,4 +1161,262 @@ describe("Control UI SDK adapter, coalescing, reading state, and views", () => {
     ).toBe("upload");
     expect(root.textContent).not.toContain("scan.pdf");
   });
+
+  it("preserves mounted root stores/agents/excludeGlobs on ID update, parses excludeGlobs, paginates search, and clears scoring fields", async () => {
+    const initialSnap = createMockHost().host.request("plugins.sessionAction", {
+      actionId: "settings_snapshot",
+    }) as Promise<{ result: Record<string, unknown> }>;
+    const snapResult = (await initialSnap).result as {
+      config: {
+        library: {
+          mountedRoots: Array<Record<string, unknown>>;
+        };
+      };
+    };
+    snapResult.config.library.mountedRoots = [
+      {
+        id: "specs",
+        path: "/data/agv-specs",
+        label: "AGV Specs",
+        stores: ["eng"],
+        agents: ["code_expert"],
+        excludeGlobs: ["**/draft/**", "*.tmp"],
+        enabled: false,
+      },
+    ];
+
+    const searchPages: Record<string, unknown> = {
+      "deep:0": {
+        hits: Array.from({ length: 20 }, (_, i) => ({
+          chunkId: `d-${i}`,
+          sourceKind: "vault",
+          sourceId: `rec-${i}`,
+          title: `Deep Hit ${i}`,
+          heading: "",
+          path: `pages/${i}.md`,
+          startLine: 1,
+          endLine: 2,
+          text: `deep text ${i}`,
+          score: 0.9 - i * 0.01,
+        })),
+        mode: "deep",
+        scope: "all",
+        backend: "bm25-only",
+        degraded: false,
+        vaultId: "v1",
+        total: 21,
+        offset: 0,
+        nextOffset: 20,
+      },
+      "deep:20": {
+        hits: [
+          {
+            chunkId: "d-20",
+            sourceKind: "vault",
+            sourceId: "rec-20",
+            title: "Deep Hit 20",
+            heading: "",
+            path: "pages/20.md",
+            startLine: 1,
+            endLine: 2,
+            text: "deep text 20",
+            score: 0.5,
+          },
+        ],
+        mode: "deep",
+        scope: "all",
+        backend: "bm25-only",
+        degraded: false,
+        vaultId: "v1",
+        total: 21,
+        offset: 20,
+        nextOffset: null,
+      },
+      "match:0": {
+        hits: Array.from({ length: 20 }, (_, i) => ({
+          chunkId: `m-${i}`,
+          sourceKind: "library",
+          sourceId: `file-${i}`,
+          title: `Match Hit ${i}`,
+          heading: "",
+          path: `uploads/${i}.md`,
+          startLine: i + 1,
+          endLine: i + 1,
+          text: `match line ${i}`,
+          score: 1,
+        })),
+        mode: "match",
+        scope: "all",
+        backend: "bm25-only",
+        degraded: false,
+        vaultId: "v1",
+        total: 20,
+        offset: 0,
+        nextOffset: null,
+      },
+    };
+
+    const mock = createMockHost({
+      settings_snapshot: snapResult,
+      search: (payload: unknown) => {
+        const p = payload as { mode?: string; offset?: number };
+        return searchPages[`${p.mode ?? "fast"}:${p.offset ?? 0}`];
+      },
+    });
+
+    const deactivate = controlUiPlugin.activate(mock.host as never);
+    const controller = new AbortController();
+    const root = document.createElement("div");
+    document.body.append(root);
+
+    const view = mock.getRegisteredPage()!.mount(root, {
+      host: mock.host,
+      props: { "p.view": "settings", "p.section": "scoring" },
+      signal: controller.signal,
+      presented: true,
+    });
+    onTestFinished(() => {
+      controller.abort();
+      (view as { dispose?: () => void })?.dispose?.();
+      (deactivate as (() => void) | undefined)?.();
+    });
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("input[name='mountExcludes']")).not.toBeNull();
+    });
+
+    // 1a. Updating existing root ID without editing mountExcludes preserves stores, agents, enabled, and excludeGlobs
+    root.querySelector<HTMLInputElement>("input[name='mountId']")!.value = "specs";
+    root.querySelector<HTMLInputElement>("input[name='mountPath']")!.value = "/data/agv-specs-v2";
+    root.querySelector<HTMLButtonElement>("[data-action='add-mount-root']")!.click();
+    const modal1 = root.querySelector<HTMLDialogElement>("dialog.sag-confirm-dialog")!;
+    modal1.querySelector<HTMLButtonElement>("[data-action='confirm-accept']")!.click();
+    await vi.waitFor(() => {
+      const mountUpdates = mock.requests.filter(
+        (r) =>
+          r.params.actionId === "settings_update" &&
+          Boolean((r.params.payload as { library?: { mountedRoots?: unknown } }).library?.mountedRoots),
+      );
+      expect(mountUpdates.length).toBe(1);
+    });
+    const firstMountPayload = (
+      mock.requests.find(
+        (r) =>
+          r.params.actionId === "settings_update" &&
+          Boolean((r.params.payload as { library?: { mountedRoots?: unknown } }).library?.mountedRoots),
+      )!.params.payload as { library: { mountedRoots: Array<Record<string, unknown>> } }
+    ).library.mountedRoots;
+    expect(firstMountPayload[0]).toEqual({
+      id: "specs",
+      path: "/data/agv-specs-v2",
+      label: "AGV Specs",
+      stores: ["eng"],
+      agents: ["code_expert"],
+      excludeGlobs: ["**/draft/**", "*.tmp"],
+      enabled: false,
+    });
+
+    // 1b. Explicitly setting comma/newline-separated mountExcludes updates excludeGlobs while keeping stores/agents
+    const excludesEl = root.querySelector<HTMLInputElement>("input[name='mountExcludes']")!;
+    excludesEl.value = "**/archive/**,\n *.bak ";
+    excludesEl.dispatchEvent(new Event("input"));
+    root.querySelector<HTMLButtonElement>("[data-action='add-mount-root']")!.click();
+    const modal2 = root.querySelector<HTMLDialogElement>("dialog.sag-confirm-dialog")!;
+    modal2.querySelector<HTMLButtonElement>("[data-action='confirm-accept']")!.click();
+    await vi.waitFor(() => {
+      const mountUpdates = mock.requests.filter(
+        (r) =>
+          r.params.actionId === "settings_update" &&
+          Boolean((r.params.payload as { library?: { mountedRoots?: unknown } }).library?.mountedRoots),
+      );
+      expect(mountUpdates.length).toBe(2);
+    });
+    const secondMountPayload = (
+      mock.requests
+        .filter(
+          (r) =>
+            r.params.actionId === "settings_update" &&
+            Boolean((r.params.payload as { library?: { mountedRoots?: unknown } }).library?.mountedRoots),
+        )[1]!
+        .params.payload as { library: { mountedRoots: Array<Record<string, unknown>> } }
+    ).library.mountedRoots;
+    expect(secondMountPayload[0]).toMatchObject({
+      id: "specs",
+      stores: ["eng"],
+      agents: ["code_expert"],
+      excludeGlobs: ["**/archive/**", "*.bak"],
+      enabled: false,
+    });
+
+    // 3. Clearing baseUrl, path, model sends explicit "" in both scorer_test and settings_update
+    root.querySelector<HTMLInputElement>("input[name='scoringBaseUrl']")!.value = "";
+    root.querySelector<HTMLInputElement>("input[name='scoringPath']")!.value = "";
+    root.querySelector<HTMLInputElement>("input[name='scoringModel']")!.value = "";
+    root.querySelector<HTMLInputElement>("input[name='clearScoringApiKey']")!.checked = true;
+    root.querySelector<HTMLButtonElement>("[data-action='scorer-test']")!.click();
+    await vi.waitFor(() => {
+      expect(mock.requests.some((r) => r.params.actionId === "scorer_test")).toBe(true);
+    });
+    const testCall = mock.requests.find((r) => r.params.actionId === "scorer_test")!;
+    const testScoring = (testCall.params.payload as { scoring: Record<string, unknown> }).scoring;
+    expect(testScoring.baseUrl).toBe("");
+    expect(testScoring.path).toBe("");
+    expect(testScoring.model).toBe("");
+    expect(testScoring.clearApiKey).toBe(true);
+
+    root.querySelector<HTMLButtonElement>("[data-action='settings-save']")!.click();
+    await vi.waitFor(() => {
+      const saveCall = mock.requests.find(
+        (r) =>
+          r.params.actionId === "settings_update" &&
+          Boolean((r.params.payload as { scoring?: unknown }).scoring),
+      );
+      expect(saveCall).toBeDefined();
+    });
+    const saveCall = mock.requests.find(
+      (r) =>
+        r.params.actionId === "settings_update" &&
+        Boolean((r.params.payload as { scoring?: unknown }).scoring),
+    )!;
+    const savedScoring = (saveCall.params.payload as { scoring: Record<string, unknown> }).scoring;
+    expect(savedScoring.baseUrl).toBe("");
+    expect(savedScoring.path).toBe("");
+    expect(savedScoring.model).toBe("");
+    expect(savedScoring.clearApiKey).toBe(true);
+
+    // 2. Search pagination advances Next -> Page 2 in deep mode and stops at nextOffset === null in match mode
+    root.querySelector<HTMLButtonElement>("[data-tab='search']")!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("input[type='search']")).not.toBeNull();
+    });
+    const qInput = root.querySelector<HTMLInputElement>(".sag-search-controls input[type='search']")!;
+    qInput.value = "急停";
+    root.querySelector<HTMLFormElement>(".sag-search-controls")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(mock.requests.some((r) => r.params.actionId === "search")).toBe(true);
+    });
+    root.querySelector<HTMLButtonElement>("[data-mode='deep']")!.click();
+    await vi.waitFor(() => {
+      expect(root.textContent).toContain("Deep Hit 0");
+    });
+    const nextBtn = [...root.querySelectorAll<HTMLButtonElement>(".sag-pagination button")].find((b) =>
+      b.textContent?.includes("Next"),
+    )!;
+    expect(nextBtn.disabled).toBe(false);
+    nextBtn.click();
+    await vi.waitFor(() => {
+      expect(root.textContent).toContain("Deep Hit 20");
+    });
+    const nextBtnPage2 = [...root.querySelectorAll<HTMLButtonElement>(".sag-pagination button")].find((b) =>
+      b.textContent?.includes("Next"),
+    )!;
+    expect(nextBtnPage2.disabled).toBe(true);
+
+    // Match mode at exact boundary (20 hits, nextOffset: null) does not enable Next
+    root.querySelector<HTMLButtonElement>("[data-mode='match']")!.click();
+    await vi.waitFor(() => {
+      expect(root.textContent).toContain("Match Hit 0");
+    });
+    expect(root.querySelector(".sag-pagination")).toBeNull();
+  });
 });

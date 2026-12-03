@@ -369,9 +369,9 @@ function renderScoringSection(
     const newKey = apiKeyInput.value.trim();
     return {
       provider: providerSel.value as SettingsSnapshot["config"]["scoring"]["provider"],
-      ...(baseUrlInput.value.trim() ? { baseUrl: baseUrlInput.value.trim() } : { baseUrl: "" }),
-      ...(pathInput.value.trim() ? { path: pathInput.value.trim() } : {}),
-      ...(modelInput.value.trim() ? { model: modelInput.value.trim() } : {}),
+      baseUrl: baseUrlInput.value.trim(),
+      path: pathInput.value.trim(),
+      model: modelInput.value.trim(),
       ...(newKey ? { apiKey: newKey } : {}),
       ...(clearKeyCheck.checked ? { clearApiKey: true } : {}),
       allowPrivateNetwork: privateNetCheck.checked,
@@ -392,10 +392,11 @@ function renderScoringSection(
         const res = await base.invoke("scorer_test", {
           scoring: {
             provider: draft.provider,
-            ...(draft.baseUrl ? { baseUrl: draft.baseUrl } : {}),
-            ...(draft.path ? { path: draft.path } : {}),
-            ...(draft.model ? { model: draft.model } : {}),
+            baseUrl: draft.baseUrl,
+            path: draft.path,
+            model: draft.model,
             ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
+            ...(draft.clearApiKey ? { clearApiKey: true } : {}),
             allowPrivateNetwork: draft.allowPrivateNetwork,
             timeoutMs: draft.timeoutMs,
           },

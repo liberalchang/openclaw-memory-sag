@@ -10,7 +10,7 @@ import {
   resolveFeaturePrincipal,
   type VaultAccess,
 } from "./access.js";
-import { isPrivateOrBlockedHostname } from "./client/network-policy.js";
+import { validateOutboundUrl, type HostLookup } from "./client/network-policy.js";
 import { PLUGIN_ID } from "./config/defaults.js";
 import {
   parsePluginConfig,
@@ -44,6 +44,11 @@ import { loadEffectiveOntology, type Ontology } from "./vault/ontology.js";
 const SERVICE_ID = "memory-sag:live-state";
 const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
 const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
+
+export type CreateMemorySagServiceOptions = {
+  /** Optional DNS lookup override (primarily for SSRF unit tests). */
+  lookup?: HostLookup;
+};
 
 export type MemorySagService = {
   stores: Stores;
@@ -229,6 +234,49 @@ function buildPrimitiveMap(ontology: Ontology | null): Map<string, string> {
   return map;
 }
 
+function normalizeOptionalText(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function mergeScoringPatch(
+  base: ScoringConfig,
+  patch?: Partial<ScoringConfig> & { clearApiKey?: boolean },
+): ScoringConfig {
+  if (!patch) {
+    return { ...base };
+  }
+  const merged: ScoringConfig = { ...base, ...patch };
+  delete (merged as { clearApiKey?: boolean }).clearApiKey;
+
+  const applyOptional = (key: "baseUrl" | "path" | "model", val: string | undefined) => {
+    const norm = normalizeOptionalText(val);
+    if (norm !== undefined) {
+      merged[key] = norm;
+    } else {
+      delete merged[key];
+    }
+  };
+  applyOptional("baseUrl", merged.baseUrl);
+  applyOptional("path", merged.path);
+  applyOptional("model", merged.model);
+
+  const nextApiKey = patch.clearApiKey
+    ? undefined
+    : patch.apiKey !== undefined
+      ? normalizeOptionalText(patch.apiKey)
+      : normalizeOptionalText(base.apiKey);
+  if (nextApiKey !== undefined) {
+    merged.apiKey = nextApiKey;
+  } else {
+    delete merged.apiKey;
+  }
+  return merged;
+}
+
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
@@ -238,6 +286,7 @@ function buildPrimitiveMap(ontology: Ontology | null): Map<string, string> {
 export function createMemorySagService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<FullOutputContract>,
+  options?: CreateMemorySagServiceOptions,
 ): MemorySagService {
   maybeOverridePackageRoot(api);
   const stateDir = resolveStateDir(api);
@@ -480,7 +529,7 @@ export function createMemorySagService(
       const scope = input.scope ?? "all";
       const mode = input.mode ?? "fast";
       const offset = Math.max(0, Math.floor(input.offset ?? 0));
-      const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 20)));
+      const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? input.topK ?? 20)));
       const updatedAfterMs =
         input.updatedAfterMs ?? parseOptionalDateMs(input.updatedAfter, "start");
       const updatedBeforeMs =
@@ -542,6 +591,7 @@ export function createMemorySagService(
         ...(updatedBeforeMs !== undefined ? { updatedBeforeMs } : {}),
       });
 
+      const hasMore = res.hasMore ?? false;
       const full: ContractOutput<"search"> = {
         hits: res.hits,
         mode: res.mode,
@@ -550,9 +600,9 @@ export function createMemorySagService(
         degraded: res.degraded,
         ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}),
         ...(vaultId ? { vaultId } : {}),
-        total: res.hits.length + offset,
+        total: res.hits.length === 0 ? 0 : offset + res.hits.length + (hasMore ? 1 : 0),
         offset,
-        nextOffset: res.hits.length >= limit ? offset + res.hits.length : null,
+        nextOffset: hasMore ? offset + limit : null,
         ...(res.trace ? { trace: res.trace } : {}),
       };
       return maybeProject(context, "search", full);
@@ -1474,30 +1524,7 @@ export function createMemorySagService(
     async settings_update(input, context) {
       await resolveContextAccess(context, { write: true, requireAdmin: true });
 
-      const nextRawScoring = input.scoring
-        ? {
-            ...currentConfig.scoring,
-            ...input.scoring,
-            apiKey: input.scoring.clearApiKey
-              ? undefined
-              : input.scoring.apiKey !== undefined
-                ? input.scoring.apiKey
-                : currentConfig.scoring.apiKey,
-          }
-        : currentConfig.scoring;
-
-      if ("clearApiKey" in nextRawScoring) {
-        delete (nextRawScoring as { clearApiKey?: boolean }).clearApiKey;
-      }
-
-      if (nextRawScoring.baseUrl && nextRawScoring.allowPrivateNetwork === false) {
-        const parsed = new URL(nextRawScoring.baseUrl);
-        if (isPrivateOrBlockedHostname(parsed.hostname)) {
-          throw new Error(
-            `Blocked private/loopback scoring.baseUrl "${parsed.hostname}" when allowPrivateNetwork=false.`,
-          );
-        }
-      }
+      const nextRawScoring = mergeScoringPatch(currentConfig.scoring, input.scoring);
 
       const nextRawLibrary = input.library
         ? {
@@ -1514,6 +1541,17 @@ export function createMemorySagService(
         scoring: nextRawScoring,
         library: nextRawLibrary,
       });
+
+      if (parsedNext.scoring.baseUrl && parsedNext.scoring.allowPrivateNetwork === false) {
+        await validateOutboundUrl(parsedNext.scoring.baseUrl, false, options?.lookup);
+      }
+      if (
+        parsedNext.library.ocr.enabled &&
+        parsedNext.library.ocr.baseUrl &&
+        parsedNext.scoring.allowPrivateNetwork === false
+      ) {
+        await validateOutboundUrl(parsedNext.library.ocr.baseUrl, false, options?.lookup);
+      }
 
       if (input.library?.mountedRoots) {
         for (const root of parsedNext.library.mountedRoots) {
@@ -1569,14 +1607,7 @@ export function createMemorySagService(
     async scorer_test(input, context) {
       await resolveContextAccess(context, { write: false, requireAdmin: true });
 
-      const mergedScoring: ScoringConfig = {
-        ...currentConfig.scoring,
-        ...(input.scoring ?? {}),
-        apiKey:
-          input.scoring?.apiKey !== undefined
-            ? input.scoring.apiKey
-            : currentConfig.scoring.apiKey,
-      };
+      const mergedScoring = mergeScoringPatch(currentConfig.scoring, input.scoring);
       const probeScorer = createScorer(mergedScoring, api.runtime?.decisions);
       const started = Date.now();
       const res = await probeScorer.score({

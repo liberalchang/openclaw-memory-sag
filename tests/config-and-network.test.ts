@@ -55,13 +55,23 @@ describe("config schema & SSRF network policy", () => {
     expect(redacted.library.ocr.hasApiKey).toBe(true);
 
     const blankBase = parsePluginConfig({
-      scoring: { baseUrl: "   " },
-      library: { ocr: { baseUrl: "" } },
+      scoring: { baseUrl: "   ", path: "", model: "  ", apiKey: "" },
+      library: { ocr: { baseUrl: "", model: "  ", apiKey: "" } },
     });
     expect(blankBase.scoring.baseUrl).toBeUndefined();
     expect("baseUrl" in blankBase.scoring).toBe(false);
+    expect(blankBase.scoring.path).toBeUndefined();
+    expect("path" in blankBase.scoring).toBe(false);
+    expect(blankBase.scoring.model).toBeUndefined();
+    expect("model" in blankBase.scoring).toBe(false);
+    expect(blankBase.scoring.apiKey).toBeUndefined();
+    expect("apiKey" in blankBase.scoring).toBe(false);
     expect(blankBase.library.ocr.baseUrl).toBeUndefined();
     expect("baseUrl" in blankBase.library.ocr).toBe(false);
+    expect(blankBase.library.ocr.model).toBeUndefined();
+    expect("model" in blankBase.library.ocr).toBe(false);
+    expect(blankBase.library.ocr.apiKey).toBeUndefined();
+    expect("apiKey" in blankBase.library.ocr).toBe(false);
   });
 
   it("rejects invalid config ranges, unknown keys, and credentialed URLs", () => {

@@ -14,7 +14,7 @@ import {
   writeFileSync,
   fsyncSync,
 } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { inflateSync } from "node:zlib";
 import type { DatabaseSync } from "node:sqlite";
@@ -1086,7 +1086,10 @@ export class LibraryStorage {
       );
     }
 
-    const workspaceReal = realpathSync(input.workspaceDir);
+    // Use the async realpath resolver so the workspace root shares the exact
+    // canonical form returned by assertPathInsideRoot (UTF-8 long names on Windows,
+    // not the 8.3 short form that realpathSync can yield).
+    const workspaceReal = await realpath(input.workspaceDir);
     const resolvedTarget = path.resolve(workspaceReal, input.filePath);
     const relLex = path.relative(workspaceReal, resolvedTarget).replace(/\\/g, "/");
     if (!relLex || relLex.startsWith("..") || path.isAbsolute(relLex)) {

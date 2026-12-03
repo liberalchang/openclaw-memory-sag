@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { AccessDeniedError, partitionKey, resolveFeaturePrincipal, } from "./access.js";
-import { isPrivateOrBlockedHostname } from "./client/network-policy.js";
+import { validateOutboundUrl } from "./client/network-policy.js";
 import { PLUGIN_ID } from "./config/defaults.js";
 import { parsePluginConfig, redactConfigSecrets, } from "./config/schema.js";
 import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
@@ -172,13 +172,51 @@ function buildPrimitiveMap(ontology) {
     }
     return map;
 }
+function normalizeOptionalText(raw) {
+    if (raw === undefined) {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    return trimmed === "" ? undefined : trimmed;
+}
+function mergeScoringPatch(base, patch) {
+    if (!patch) {
+        return { ...base };
+    }
+    const merged = { ...base, ...patch };
+    delete merged.clearApiKey;
+    const applyOptional = (key, val) => {
+        const norm = normalizeOptionalText(val);
+        if (norm !== undefined) {
+            merged[key] = norm;
+        }
+        else {
+            delete merged[key];
+        }
+    };
+    applyOptional("baseUrl", merged.baseUrl);
+    applyOptional("path", merged.path);
+    applyOptional("model", merged.model);
+    const nextApiKey = patch.clearApiKey
+        ? undefined
+        : patch.apiKey !== undefined
+            ? normalizeOptionalText(patch.apiKey)
+            : normalizeOptionalText(base.apiKey);
+    if (nextApiKey !== undefined) {
+        merged.apiKey = nextApiKey;
+    }
+    else {
+        delete merged.apiKey;
+    }
+    return merged;
+}
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
  * all 15 Control UI operator actions, `MemoryCapability`, `LearnContribution`,
  * both `before_prompt_build` hooks, and `apiVersion: 2` service lifecycle.
  */
-export function createMemorySagService(api, events) {
+export function createMemorySagService(api, events, options) {
     maybeOverridePackageRoot(api);
     const stateDir = resolveStateDir(api);
     const sdkUrls = resolvePluginWorkerSdkUrls(import.meta.url);
@@ -375,7 +413,7 @@ export function createMemorySagService(api, events) {
             const scope = input.scope ?? "all";
             const mode = input.mode ?? "fast";
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 20)));
+            const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? input.topK ?? 20)));
             const updatedAfterMs = input.updatedAfterMs ?? parseOptionalDateMs(input.updatedAfter, "start");
             const updatedBeforeMs = input.updatedBeforeMs ?? parseOptionalDateMs(input.updatedBefore, "end");
             if (scope === "library") {
@@ -430,6 +468,7 @@ export function createMemorySagService(api, events) {
                 ...(updatedAfterMs !== undefined ? { updatedAfterMs } : {}),
                 ...(updatedBeforeMs !== undefined ? { updatedBeforeMs } : {}),
             });
+            const hasMore = res.hasMore ?? false;
             const full = {
                 hits: res.hits,
                 mode: res.mode,
@@ -438,9 +477,9 @@ export function createMemorySagService(api, events) {
                 degraded: res.degraded,
                 ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}),
                 ...(vaultId ? { vaultId } : {}),
-                total: res.hits.length + offset,
+                total: res.hits.length === 0 ? 0 : offset + res.hits.length + (hasMore ? 1 : 0),
                 offset,
-                nextOffset: res.hits.length >= limit ? offset + res.hits.length : null,
+                nextOffset: hasMore ? offset + limit : null,
                 ...(res.trace ? { trace: res.trace } : {}),
             };
             return maybeProject(context, "search", full);
@@ -1260,26 +1299,7 @@ export function createMemorySagService(api, events) {
         },
         async settings_update(input, context) {
             await resolveContextAccess(context, { write: true, requireAdmin: true });
-            const nextRawScoring = input.scoring
-                ? {
-                    ...currentConfig.scoring,
-                    ...input.scoring,
-                    apiKey: input.scoring.clearApiKey
-                        ? undefined
-                        : input.scoring.apiKey !== undefined
-                            ? input.scoring.apiKey
-                            : currentConfig.scoring.apiKey,
-                }
-                : currentConfig.scoring;
-            if ("clearApiKey" in nextRawScoring) {
-                delete nextRawScoring.clearApiKey;
-            }
-            if (nextRawScoring.baseUrl && nextRawScoring.allowPrivateNetwork === false) {
-                const parsed = new URL(nextRawScoring.baseUrl);
-                if (isPrivateOrBlockedHostname(parsed.hostname)) {
-                    throw new Error(`Blocked private/loopback scoring.baseUrl "${parsed.hostname}" when allowPrivateNetwork=false.`);
-                }
-            }
+            const nextRawScoring = mergeScoringPatch(currentConfig.scoring, input.scoring);
             const nextRawLibrary = input.library
                 ? {
                     ...currentConfig.library,
@@ -1294,6 +1314,14 @@ export function createMemorySagService(api, events) {
                 scoring: nextRawScoring,
                 library: nextRawLibrary,
             });
+            if (parsedNext.scoring.baseUrl && parsedNext.scoring.allowPrivateNetwork === false) {
+                await validateOutboundUrl(parsedNext.scoring.baseUrl, false, options?.lookup);
+            }
+            if (parsedNext.library.ocr.enabled &&
+                parsedNext.library.ocr.baseUrl &&
+                parsedNext.scoring.allowPrivateNetwork === false) {
+                await validateOutboundUrl(parsedNext.library.ocr.baseUrl, false, options?.lookup);
+            }
             if (input.library?.mountedRoots) {
                 for (const root of parsedNext.library.mountedRoots) {
                     if (!root.enabled)
@@ -1346,13 +1374,7 @@ export function createMemorySagService(api, events) {
         },
         async scorer_test(input, context) {
             await resolveContextAccess(context, { write: false, requireAdmin: true });
-            const mergedScoring = {
-                ...currentConfig.scoring,
-                ...(input.scoring ?? {}),
-                apiKey: input.scoring?.apiKey !== undefined
-                    ? input.scoring.apiKey
-                    : currentConfig.scoring.apiKey,
-            };
+            const mergedScoring = mergeScoringPatch(currentConfig.scoring, input.scoring);
             const probeScorer = createScorer(mergedScoring, api.runtime?.decisions);
             const started = Date.now();
             const res = await probeScorer.score({
