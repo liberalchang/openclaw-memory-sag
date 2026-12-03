@@ -3802,6 +3802,68 @@ export declare const contract: {
                 detail: Type.TOptional<Type.TUnknown>;
             }>;
         };
+        maintenance_status: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{}>;
+            output: Type.TObject<{
+                enabled: Type.TBoolean;
+                writesEnabled: Type.TBoolean;
+                schedule: Type.TString;
+                timezone: Type.TString;
+                configError: Type.TOptional<Type.TString>;
+                running: Type.TBoolean;
+                nextRunAt: Type.TUnion<[Type.TString, Type.TNull]>;
+                lastRun: Type.TUnion<[Type.TObject<{
+                    trigger: Type.TUnion<[Type.TLiteral<"scheduled">, Type.TLiteral<"manual">]>;
+                    slot: Type.TString;
+                    startedAt: Type.TString;
+                    finishedAt: Type.TString;
+                    linked: Type.TInteger;
+                    vaults: Type.TArray<Type.TObject<{
+                        binding: Type.TString;
+                        label: Type.TString;
+                        outcome: Type.TUnion<[Type.TLiteral<"ok">, Type.TLiteral<"failed">, Type.TLiteral<"skipped">]>;
+                        partitions: Type.TInteger;
+                        scanned: Type.TInteger;
+                        linked: Type.TInteger;
+                        ambiguous: Type.TInteger;
+                        noSubject: Type.TInteger;
+                        failed: Type.TInteger;
+                        message: Type.TOptional<Type.TString>;
+                    }>>;
+                }>, Type.TNull]>;
+                jobs: Type.TArray<Type.TString>;
+            }>;
+        };
+        maintenance_run: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{}>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                run: Type.TUnion<[Type.TObject<{
+                    trigger: Type.TUnion<[Type.TLiteral<"scheduled">, Type.TLiteral<"manual">]>;
+                    slot: Type.TString;
+                    startedAt: Type.TString;
+                    finishedAt: Type.TString;
+                    linked: Type.TInteger;
+                    vaults: Type.TArray<Type.TObject<{
+                        binding: Type.TString;
+                        label: Type.TString;
+                        outcome: Type.TUnion<[Type.TLiteral<"ok">, Type.TLiteral<"failed">, Type.TLiteral<"skipped">]>;
+                        partitions: Type.TInteger;
+                        scanned: Type.TInteger;
+                        linked: Type.TInteger;
+                        ambiguous: Type.TInteger;
+                        noSubject: Type.TInteger;
+                        failed: Type.TInteger;
+                        message: Type.TOptional<Type.TString>;
+                    }>>;
+                }>, Type.TNull]>;
+                message: Type.TOptional<Type.TString>;
+            }>;
+        };
     };
 };
 export type FullOutputContract = typeof contract;

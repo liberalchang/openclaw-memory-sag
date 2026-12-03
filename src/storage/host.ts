@@ -9,6 +9,7 @@ import {
 import { openVerifiedDatabase, runImmediateTx } from "../host-compat/sqlite.js";
 import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
 import { chronicleQuery } from "../chronicle/chronicle.js";
+import { reconcileChronicle as reconcileChronicleIndex } from "../chronicle/index.js";
 import type {
   ChronicleOutput,
   DayQueryInput,
@@ -403,6 +404,30 @@ export class StorageHost {
   /** Forward `VaultStorage.status()`. */
   status(access: VaultStorageAccess) {
     return this.vault.status(access);
+  }
+
+  /**
+   * Reconcile the rebuildable temporal chronicle projection for `access.scope`.
+   * Scans the partition, applies lifecycle guards, then rewrites changed date rows
+   * in one immediate transaction. Never writes Markdown or triggers Git.
+   */
+  async reconcileChronicle(
+    access: VaultStorageAccess,
+  ): Promise<{ reconciled: number; snapshot: string }> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    const partition = partitionKey(access.scope);
+    const binding = `${this.vault.vaultId}:${partition}`;
+    const partDir = path.join(this.vaultDir, partition);
+    const scan = await this.scanner.scan(partDir, { expectedScope: access.scope });
+    applyLifecycleGuards(this.db, scan.records, binding);
+    const withdrawn = readWithdrawnIds(this.db, binding);
+    const records = computeEligibleVaultRecords([...scan.records], withdrawn, false);
+    access.assertCurrent();
+    const snapshot = runImmediateTx(this.db, () =>
+      reconcileChronicleIndex(this.db, records, binding),
+    );
+    return { reconciled: records.length, snapshot };
   }
 
   /** Publish a page and update FTS5, `evidence_anchors`, and `session_activity`. */

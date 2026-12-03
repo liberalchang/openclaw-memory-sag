@@ -313,6 +313,11 @@ export class StorageClient implements StoreClientLike {
     return this.callWithAccess("syncIndex", access);
   }
 
+  /** Reconcile the rebuildable temporal chronicle projection for `access.scope`. */
+  reconcileChronicle(access: VaultStorageAccess): Promise<{ reconciled: number; snapshot: string }> {
+    return this.callWithAccess("reconcileChronicle", access);
+  }
+
   searchFts(
     access: VaultStorageAccess,
     input: VaultFtsSearchInput,

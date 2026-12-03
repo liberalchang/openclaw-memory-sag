@@ -158,6 +158,8 @@ async function dispatchRpc(
       return activeHost.readRawFile(access!, args.relPath as string);
     case "syncIndex":
       return activeHost.syncIndex(access!);
+    case "reconcileChronicle":
+      return activeHost.reconcileChronicle(access!);
     case "searchFts":
       return activeHost.searchFts(access!, args.input as VaultFtsSearchInput);
     case "chronicle":

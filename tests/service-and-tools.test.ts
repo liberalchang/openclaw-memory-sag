@@ -301,6 +301,24 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
       await service.handlers.library_delete({ fileId: libAttached.fileId }, adminCtx);
       await service.handlers.agent_action({ agentId: "main", action: "reconcile_anchors" }, adminCtx);
 
+      const maintenanceStatus = await service.handlers.maintenance_status({}, adminCtx);
+      expect(maintenanceStatus.enabled).toBe(true);
+      expect(maintenanceStatus.writesEnabled).toBe(true);
+      expect(maintenanceStatus.running).toBe(false);
+      expect(maintenanceStatus.lastRun).toBeNull();
+      expect(maintenanceStatus.jobs).toEqual([
+        "library-rescan",
+        "sync-index",
+        "relink",
+        "anchor-reconcile",
+        "chronicle-reconcile",
+      ]);
+      const maintenanceRun = await service.handlers.maintenance_run({}, adminCtx);
+      expect(maintenanceRun.ok).toBe(true);
+      expect(maintenanceRun.run?.trigger).toBe("manual");
+      const defaultVault = maintenanceRun.run?.vaults.find((v) => v.binding === "default");
+      expect(defaultVault?.outcome).toBe("ok");
+
       const recDetail = await service.handlers.record_detail(
         { agentId: "main", id: savedPage.id },
         readOnlyOpCtx,
@@ -535,6 +553,43 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     }
   }, 25_000);
 
+  it("maintenance_status/run report writesEnabled=false and refuse a manual pass", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-disabled-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: false,
+        scoring: { provider: "bm25-only" },
+        maintenance: { enabled: true, schedule: "0 3 * * *", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const status = await service.handlers.maintenance_status({}, adminCtx);
+      expect(status.enabled).toBe(true);
+      expect(status.writesEnabled).toBe(false);
+      expect(status.nextRunAt).toBeNull();
+
+      const run = await service.handlers.maintenance_run({}, adminCtx);
+      expect(run.ok).toBe(false);
+      expect(run.run).toBeNull();
+      expect(run.message).toContain("writesEnabled=false");
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("enforces evidence_read Library ACLs/AUTHORITY_REVOKED/offset parity and fail-closed requireAdmin across all caller sources", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sag-fix1-"));
     const stateDir = path.join(dir, "state");
@@ -599,6 +654,8 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
         ["settings_update", (ctx) => service.handlers.settings_update({ writesEnabled: true }, ctx)],
         ["scorer_test", (ctx) => service.handlers.scorer_test({}, ctx)],
         ["agent_action", (ctx) => service.handlers.agent_action({ agentId: "main", action: "sync_index" }, ctx)],
+        ["maintenance_status", (ctx) => service.handlers.maintenance_status({}, ctx)],
+        ["maintenance_run", (ctx) => service.handlers.maintenance_run({}, ctx)],
       ];
 
       for (const [_opName, fn] of adminCalls) {

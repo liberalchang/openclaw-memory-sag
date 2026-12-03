@@ -82,6 +82,11 @@ export declare class StorageClient implements StoreClientLike {
     evidenceRead(access: VaultStorageAccess, input: EvidenceReadInput): ReturnType<StorageHost["evidenceRead"]>;
     readRawFile(access: VaultStorageAccess, relPath: string): Promise<string>;
     syncIndex(access: VaultStorageAccess): ReturnType<StorageHost["syncIndex"]>;
+    /** Reconcile the rebuildable temporal chronicle projection for `access.scope`. */
+    reconcileChronicle(access: VaultStorageAccess): Promise<{
+        reconciled: number;
+        snapshot: string;
+    }>;
     searchFts(access: VaultStorageAccess, input: VaultFtsSearchInput): Promise<VaultHydratedChunk[]>;
     chronicle(access: VaultStorageAccess, input: TimelineQueryInput, day?: DayQueryInput): Promise<ChronicleOutput>;
     hydrateChunks(access: VaultStorageAccess, items: ReadonlyArray<{

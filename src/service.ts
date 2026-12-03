@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
 import type { FeatureEventEmitter, FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
-import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   AccessDeniedError,
   partitionKey,
@@ -32,6 +32,7 @@ import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
 import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/worker.js";
 import { LibraryClient } from "./library/client.js";
+import { Maintenance, type MaintenanceStoreClient } from "./maintenance/index.js";
 import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
 import type { LibraryFileSummary } from "./library/storage.js";
 import { assertSessionKeyForAgent } from "./vault/conversations.js";
@@ -52,7 +53,6 @@ import { bundledOntologyView } from "./ontology/view.js";
 import { toRememberInput } from "./vault/structured-ops.js";
 
 const SERVICE_ID = "memory-sag:live-state";
-const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
 const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
 
 export type CreateMemorySagServiceOptions = {
@@ -381,6 +381,18 @@ export function createMemorySagService(
       return currentScorer.score(req);
     },
   };
+
+  const maintenance = new Maintenance({
+    getConfig: () => currentConfig,
+    snapshot: () => stores.snapshot(),
+    library: libraryClient,
+    runOnStore: (access, fn) =>
+      runOnStore(access, (client, pinned) => fn(client as MaintenanceStoreClient, pinned)),
+    log: {
+      info: (message) => api.logger?.info?.(message),
+      warn: (message) => api.logger?.warn?.(message),
+    },
+  });
 
   const federated = new FederatedSearchEngine({
     scorer: dynamicScorer,
@@ -2247,6 +2259,16 @@ export function createMemorySagService(
         },
       };
     },
+
+    async maintenance_status(_input, context) {
+      await resolveContextAccess(context, { write: false, requireAdmin: true });
+      return maintenance.status();
+    },
+
+    async maintenance_run(_input, context) {
+      await resolveContextAccess(context, { write: false, requireAdmin: true });
+      return maintenance.runNow();
+    },
   };
 
   // Register Memory Capability + Learn Contribution + Dual Hooks
@@ -2284,14 +2306,13 @@ export function createMemorySagService(
   registerRecallGateHook(api, stores, federated, () => currentScorer);
 
   let disposingPromise: Promise<void> | null = null;
-  let activeScheduler: PluginServiceSchedulerV1 | undefined;
 
   const dispose = (): Promise<void> => {
     if (disposingPromise) {
       return disposingPromise;
     }
     disposingPromise = (async () => {
-      activeScheduler?.cancel?.(MAINTENANCE_JOB_ID);
+      await maintenance.stop();
       storesUnsub();
       await stores.dispose();
     })();
@@ -2302,33 +2323,7 @@ export function createMemorySagService(
     apiVersion: 2,
     id: SERVICE_ID,
     async start(ctx) {
-      activeScheduler = ctx?.scheduler;
-      if (currentConfig.maintenance.enabled && activeScheduler?.scheduleCron) {
-        activeScheduler.scheduleCron({
-          id: MAINTENANCE_JOB_ID,
-          schedule: currentConfig.maintenance.schedule,
-          timezone: currentConfig.maintenance.timezone,
-          run: async () => {
-            await libraryClient.rescan().catch(() => {});
-            const snap = await stores.snapshot().catch(() => null);
-            if (!snap) return;
-            for (const s of snap.stores) {
-              if (s.status !== "active" || s.agents.length === 0) continue;
-              const agentId = s.agents[0]!;
-              const principal = resolveFeaturePrincipal({
-                source: "service",
-                agentId,
-                storeKey: s.storeKey,
-                write: false,
-                writesEnabled: currentConfig.writesEnabled,
-              });
-              await runOnStore(principal, (client, pinned) =>
-                client.reconcileAnchors(pinned, libraryClient),
-              ).catch(() => {});
-            }
-          },
-        });
-      }
+      maintenance.start(ctx?.scheduler);
     },
     stop() {
       return dispose();

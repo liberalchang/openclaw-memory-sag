@@ -732,6 +732,26 @@ const ScribeLessonInputSchema = Type.Object({
     dependencies: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
     excerpt: Type.String({ minLength: 1, maxLength: 50_000 }),
 }, { additionalProperties: false });
+const MaintenanceVaultSchema = Type.Object({
+    binding: Type.String({ maxLength: 120 }),
+    label: Type.String({ maxLength: 160 }),
+    outcome: Type.Union([Type.Literal("ok"), Type.Literal("failed"), Type.Literal("skipped")]),
+    partitions: Type.Integer({ minimum: 0 }),
+    scanned: Type.Integer({ minimum: 0 }),
+    linked: Type.Integer({ minimum: 0 }),
+    ambiguous: Type.Integer({ minimum: 0 }),
+    noSubject: Type.Integer({ minimum: 0 }),
+    failed: Type.Integer({ minimum: 0 }),
+    message: Type.Optional(Type.String({ maxLength: 1000 })),
+}, { additionalProperties: false });
+const MaintenanceRunSchema = Type.Object({
+    trigger: Type.Union([Type.Literal("scheduled"), Type.Literal("manual")]),
+    slot: Type.String({ maxLength: 40 }),
+    startedAt: Type.String({ maxLength: 40 }),
+    finishedAt: Type.String({ maxLength: 40 }),
+    linked: Type.Integer({ minimum: 0 }),
+    vaults: Type.Array(MaintenanceVaultSchema, { maxItems: 500 }),
+}, { additionalProperties: false });
 /**
  * Full TypeBox feature contract for `memory-sag` covering all 25 `sag_*`
  * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.
@@ -2465,6 +2485,32 @@ export const contract = defineContract({
                 storeKey: Type.String(),
                 detail: Type.Optional(Type.Unknown()),
             }),
+        },
+        maintenance_status: {
+            kind: "query",
+            description: "Control UI query returning nightly maintenance schedule, last pass, and per-job status (requires operator.admin).",
+            input: Type.Object({}, { additionalProperties: false }),
+            output: Type.Object({
+                enabled: Type.Boolean(),
+                writesEnabled: Type.Boolean(),
+                schedule: Type.String({ maxLength: 100 }),
+                timezone: Type.String({ maxLength: 100 }),
+                configError: Type.Optional(Type.String({ maxLength: 1000 })),
+                running: Type.Boolean(),
+                nextRunAt: Type.Union([Type.String({ maxLength: 40 }), Type.Null()]),
+                lastRun: Type.Union([MaintenanceRunSchema, Type.Null()]),
+                jobs: Type.Array(Type.String({ maxLength: 40 }), { maxItems: 10 }),
+            }, { additionalProperties: false }),
+        },
+        maintenance_run: {
+            kind: "action",
+            description: "Run one zero-LLM maintenance pass now, refused while another pass runs or when writesEnabled=false (requires operator.admin).",
+            input: Type.Object({}, { additionalProperties: false }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                run: Type.Union([MaintenanceRunSchema, Type.Null()]),
+                message: Type.Optional(Type.String({ maxLength: 1000 })),
+            }, { additionalProperties: false }),
         },
     },
 });

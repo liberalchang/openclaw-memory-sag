@@ -119,6 +119,15 @@ export declare class StorageHost {
         };
         issues: import("../vault/scanner.js").ScanIssue[];
     }>;
+    /**
+     * Reconcile the rebuildable temporal chronicle projection for `access.scope`.
+     * Scans the partition, applies lifecycle guards, then rewrites changed date rows
+     * in one immediate transaction. Never writes Markdown or triggers Git.
+     */
+    reconcileChronicle(access: VaultStorageAccess): Promise<{
+        reconciled: number;
+        snapshot: string;
+    }>;
     /** Publish a page and update FTS5, `evidence_anchors`, and `session_activity`. */
     savePage(access: VaultStorageAccess, input: SavePageInput): Promise<import("../vault/storage.js").VaultReceipt>;
     /** Remember claims and update FTS5, `evidence_anchors`, and `session_activity`. */

@@ -94,6 +94,8 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.readRawFile(access, args.relPath);
         case "syncIndex":
             return activeHost.syncIndex(access);
+        case "reconcileChronicle":
+            return activeHost.reconcileChronicle(access);
         case "searchFts":
             return activeHost.searchFts(access, args.input);
         case "chronicle":

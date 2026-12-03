@@ -12,6 +12,7 @@ import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
 import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/worker.js";
 import { LibraryClient } from "./library/client.js";
+import { Maintenance } from "./maintenance/index.js";
 import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
 import { assertSessionKeyForAgent } from "./vault/conversations.js";
 import { registerMemoryIndexHook } from "./memory/index-hook.js";
@@ -29,7 +30,6 @@ import { loadEffectiveOntology } from "./vault/ontology.js";
 import { bundledOntologyView } from "./ontology/view.js";
 import { toRememberInput } from "./vault/structured-ops.js";
 const SERVICE_ID = "memory-sag:live-state";
-const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
 const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
 function resolveStateDir(api) {
     const fromApi = api.runtime?.stateDir?.trim();
@@ -294,6 +294,16 @@ export function createMemorySagService(api, events, options) {
             return currentScorer.score(req);
         },
     };
+    const maintenance = new Maintenance({
+        getConfig: () => currentConfig,
+        snapshot: () => stores.snapshot(),
+        library: libraryClient,
+        runOnStore: (access, fn) => runOnStore(access, (client, pinned) => fn(client, pinned)),
+        log: {
+            info: (message) => api.logger?.info?.(message),
+            warn: (message) => api.logger?.warn?.(message),
+        },
+    });
     const federated = new FederatedSearchEngine({
         scorer: dynamicScorer,
         libraryClient,
@@ -1888,6 +1898,14 @@ export function createMemorySagService(api, events, options) {
                 },
             };
         },
+        async maintenance_status(_input, context) {
+            await resolveContextAccess(context, { write: false, requireAdmin: true });
+            return maintenance.status();
+        },
+        async maintenance_run(_input, context) {
+            await resolveContextAccess(context, { write: false, requireAdmin: true });
+            return maintenance.runNow();
+        },
     };
     // Register Memory Capability + Learn Contribution + Dual Hooks
     const memoryCapability = {
@@ -1920,13 +1938,12 @@ export function createMemorySagService(api, events, options) {
     registerMemoryIndexHook(api, stores);
     registerRecallGateHook(api, stores, federated, () => currentScorer);
     let disposingPromise = null;
-    let activeScheduler;
     const dispose = () => {
         if (disposingPromise) {
             return disposingPromise;
         }
         disposingPromise = (async () => {
-            activeScheduler?.cancel?.(MAINTENANCE_JOB_ID);
+            await maintenance.stop();
             storesUnsub();
             await stores.dispose();
         })();
@@ -1936,33 +1953,7 @@ export function createMemorySagService(api, events, options) {
         apiVersion: 2,
         id: SERVICE_ID,
         async start(ctx) {
-            activeScheduler = ctx?.scheduler;
-            if (currentConfig.maintenance.enabled && activeScheduler?.scheduleCron) {
-                activeScheduler.scheduleCron({
-                    id: MAINTENANCE_JOB_ID,
-                    schedule: currentConfig.maintenance.schedule,
-                    timezone: currentConfig.maintenance.timezone,
-                    run: async () => {
-                        await libraryClient.rescan().catch(() => { });
-                        const snap = await stores.snapshot().catch(() => null);
-                        if (!snap)
-                            return;
-                        for (const s of snap.stores) {
-                            if (s.status !== "active" || s.agents.length === 0)
-                                continue;
-                            const agentId = s.agents[0];
-                            const principal = resolveFeaturePrincipal({
-                                source: "service",
-                                agentId,
-                                storeKey: s.storeKey,
-                                write: false,
-                                writesEnabled: currentConfig.writesEnabled,
-                            });
-                            await runOnStore(principal, (client, pinned) => client.reconcileAnchors(pinned, libraryClient)).catch(() => { });
-                        }
-                    },
-                });
-            }
+            maintenance.start(ctx?.scheduler);
         },
         stop() {
             return dispose();

@@ -64,5 +64,7 @@ export const browserContract: FeatureClientContract<FullOutputContract> = {
     scorer_test: { kind: "action" },
     agent_query: { kind: "query" },
     agent_action: { kind: "action" },
+    maintenance_status: { kind: "query" },
+    maintenance_run: { kind: "action" },
   },
 };

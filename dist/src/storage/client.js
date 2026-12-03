@@ -135,6 +135,10 @@ export class StorageClient {
     syncIndex(access) {
         return this.callWithAccess("syncIndex", access);
     }
+    /** Reconcile the rebuildable temporal chronicle projection for `access.scope`. */
+    reconcileChronicle(access) {
+        return this.callWithAccess("reconcileChronicle", access);
+    }
     searchFts(access, input) {
         return this.callWithAccess("searchFts", access, { input });
     }
