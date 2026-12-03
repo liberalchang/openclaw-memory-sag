@@ -281,19 +281,20 @@ export class VaultStorage {
     }
     readSourceReceiptRow(binding, provider, key) {
         return this.db
-            .prepare("SELECT provider, key, sha256, request_id, receipt_json, at FROM source_receipts_v1 WHERE binding = ? AND provider = ? AND key = ?")
+            .prepare("SELECT provider, key, sha256, request_id, receipt_json, payload_hash, at FROM source_receipts_v1 WHERE binding = ? AND provider = ? AND key = ?")
             .get(binding, provider, key);
     }
-    writeSourceReceiptRow(binding, source, requestId, receipt) {
+    writeSourceReceiptRow(binding, source, requestId, payloadHash, receipt) {
         this.db
-            .prepare(`INSERT INTO source_receipts_v1 (binding, provider, key, sha256, request_id, receipt_json, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+            .prepare(`INSERT INTO source_receipts_v1 (binding, provider, key, sha256, request_id, receipt_json, payload_hash, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(binding, provider, key) DO UPDATE SET
            sha256 = excluded.sha256,
            request_id = excluded.request_id,
            receipt_json = excluded.receipt_json,
+           payload_hash = excluded.payload_hash,
            at = excluded.at`)
-            .run(binding, source.provider, source.key, source.sha256, requestId, JSON.stringify(receipt), new Date().toISOString());
+            .run(binding, source.provider, source.key, source.sha256, requestId, JSON.stringify(receipt), payloadHash, new Date().toISOString());
     }
     /** Reject a batch accept when the source receipt moved after validation. */
     assertSourceFence(fence) {
@@ -670,7 +671,7 @@ export class VaultStorage {
                     this.recordHistoryAndObservation(scope, rec, "agent", plan.agentId);
                 }
                 if (plan.sourceReceipt) {
-                    this.writeSourceReceiptRow(plan.sourceReceipt.binding, plan.sourceReceipt.source, plan.sourceReceipt.requestId, receipt);
+                    this.writeSourceReceiptRow(plan.sourceReceipt.binding, plan.sourceReceipt.source, plan.sourceReceipt.requestId, plan.sourceReceipt.payloadHash, receipt);
                 }
                 const gitChanges = plan.ops
                     .filter((op) => op.path !== "vault.json")
@@ -1152,10 +1153,15 @@ export class VaultStorage {
                 report: this.batchReport(input, receipt),
             };
         }
+        const { requestId: _requestId, expectedPreviousRequestId: _previous, ...payload } = input;
+        const payloadHash = digest(canonicalJson(payload));
         let sourceState;
         if (input.source) {
             const row = this.readSourceReceiptRow(binding, input.source.provider, input.source.key);
             if (row && row.sha256 === input.source.sha256) {
+                if (row.payload_hash !== payloadHash) {
+                    throw new Error("Source unchanged but the batch payload differs from the prior receipt; supply the identical payload or a changed source sha256.");
+                }
                 const receipt = JSON.parse(row.receipt_json);
                 return {
                     ok: true,
@@ -1206,12 +1212,48 @@ export class VaultStorage {
             now,
             agentId: access.agentId,
             requestId: input.requestId,
+            expectedVaultId: input.expectedVaultId,
+            expectedOntologyFingerprint: input.expectedOntologyFingerprint,
             ontology: scan.ontology,
             existing: eligible,
             hubPercentile: this.hubPercentile,
             defaultAttribution: `Conversation memory (${access.agentId})`,
             resolvePath,
         });
+        if (input.source &&
+            !plan.records.some((record) => record.metadata.evidence?.some((e) => e.sha256 === input.source.sha256))) {
+            throw new Error("Source sha256 must match retained evidence on a batch record; no batch accepted.");
+        }
+        if (plan.records.length === 0) {
+            const first = plan.items[0].record;
+            const receipt = {
+                requestId: input.requestId,
+                state: "published",
+                id: first.id,
+                path: first.path,
+                revision: first.revision,
+                hash: first.hash,
+                at: now,
+                message: "All batch items already exist in active memory.",
+                operation: "publishBatch",
+                items: [],
+                indexed: false,
+                ontologyFingerprint: scan.ontologyFingerprint,
+            };
+            return {
+                ok: true,
+                receipt,
+                report: {
+                    items: plan.items.map((item) => ({
+                        key: item.key,
+                        kind: item.kind,
+                        id: item.record.id,
+                        revision: item.record.revision,
+                        hash: item.record.hash,
+                    })),
+                },
+            };
+        }
         const ops = [];
         for (const [relPath, raw] of Object.entries(plan.artifacts)) {
             ops.push({ path: `${scope}/${relPath}`, before: null, after: raw, role: "artifact" });
@@ -1235,14 +1277,18 @@ export class VaultStorage {
             }
             return checked;
         });
+        const validatedByPath = new Map(validated.map((record) => [record.path, record]));
         const report = {
-            items: validated.map((record, index) => ({
-                key: input.items[index].key,
-                kind: input.items[index].kind,
-                id: record.id,
-                revision: record.revision,
-                hash: record.hash,
-            })),
+            items: plan.items.map((item) => {
+                const record = validatedByPath.get(item.record.path) ?? item.record;
+                return {
+                    key: item.key,
+                    kind: item.kind,
+                    id: record.id,
+                    revision: record.revision,
+                    hash: record.hash,
+                };
+            }),
             ...(input.source ? { source: { state: sourceState, requestId: input.requestId } } : {}),
         };
         const receipt = await this.acceptAndSettle({
@@ -1265,13 +1311,25 @@ export class VaultStorage {
                             ? { expectedPreviousRequestId: input.expectedPreviousRequestId }
                             : {}),
                     },
-                    sourceReceipt: { binding, source: input.source, requestId: input.requestId },
+                    sourceReceipt: {
+                        binding,
+                        source: input.source,
+                        requestId: input.requestId,
+                        payloadHash,
+                    },
                 }
                 : {}),
         });
         return { ok: receipt.state === "published", receipt, report };
     }
     batchReport(input, receipt, source) {
+        const stored = receipt.report;
+        if (stored && Array.isArray(stored.items)) {
+            return {
+                items: stored.items,
+                ...(source ? { source } : stored.source ? { source: stored.source } : {}),
+            };
+        }
         const items = (receipt.items ?? []).map((row, index) => {
             const item = input.items[index];
             return {

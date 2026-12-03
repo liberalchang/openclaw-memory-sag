@@ -400,10 +400,19 @@ export function ensureSourceReceiptsSchema(db: DatabaseSync): void {
       sha256 TEXT NOT NULL,
       request_id TEXT NOT NULL,
       receipt_json TEXT NOT NULL,
+      payload_hash TEXT NOT NULL DEFAULT '',
       at TEXT NOT NULL,
       PRIMARY KEY(binding, provider, key)
     ) STRICT;
   `);
+  const columns = db.prepare("PRAGMA table_info(source_receipts_v1)").all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((column) => column.name === "payload_hash")) {
+    db.exec(
+      "ALTER TABLE source_receipts_v1 ADD COLUMN payload_hash TEXT NOT NULL DEFAULT ''",
+    );
+  }
 }
 
 /** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */

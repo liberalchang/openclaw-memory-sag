@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { Check } from "typebox/value";
+import { contract } from "../contract.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { checkPageBodyBudget } from "./lifecycle.js";
 import { RECORD_FORMAT, canonicalJson, digest, parseMarkdownRecord, serializeMarkdownRecord, } from "./model.js";
@@ -286,17 +288,41 @@ function claimSubject(claim, pages) {
     });
     return matches.length === 1 ? [matches[0].id] : [];
 }
+function claimSignature(kind, text, entities) {
+    return [String(kind), normalizeQueryText(text), canonicalJson([...entities].sort())].join("\u0000");
+}
+/** Re-check every resolved item against the same TypeBox schema its single-record tool uses. */
+function assertResolvedPayloads(items, context) {
+    for (const item of items) {
+        const schema = item.kind === "page"
+            ? contract.operations.save_page.input
+            : item.kind === "claim"
+                ? contract.operations.create_claim.input
+                : contract.operations.create_relationship.input;
+        const payload = {
+            ...item.input,
+            requestId: context.requestId,
+            expectedVaultId: context.expectedVaultId,
+            expectedOntologyFingerprint: context.expectedOntologyFingerprint,
+        };
+        if (!Check(schema, payload)) {
+            throw new Error(`Invalid resolved payload for batch item "${item.key}".`);
+        }
+    }
+}
 /**
  * Build every batch record in memory against the scanned eligible set. Pages are built
  * first so any later claim or relationship may reference a page created in the same batch.
+ * Claims dedupe exactly like `remember`: same kind, normalized text, and sorted entities
+ * reuse an active claim (existing or planned) instead of inserting a duplicate.
  * No file or journal write happens here; callers publish the whole plan in one settlement.
  */
 export function planBatchRecords(items, ids, context) {
+    assertResolvedPayloads(items, context);
     const artifacts = {};
     const pages = [];
     const plannedWeb = [...context.existing];
     const pageById = new Map();
-    const claimTexts = [];
     for (const item of items) {
         if (item.kind !== "page") {
             continue;
@@ -315,11 +341,11 @@ export function planBatchRecords(items, ids, context) {
             ...(input.attachments ?? []),
         ];
         if (isObject(input.source) && typeof input.source.text === "string") {
-            const attribution = String(input.source.attribution ?? "");
+            const attribution = String(input.attribution ?? input.source.attribution ?? "");
             if (!attribution.trim()) {
                 throw new Error(`Page item "${item.key}" source requires an attribution.`);
             }
-            const artifactRel = `artifacts/${context.requestId}/${item.key}.txt`;
+            const artifactRel = `artifacts/${context.requestId}/sources/${item.key}.txt`;
             artifacts[artifactRel] = input.source.text;
             evidence.push({
                 sourceKind: "vault",
@@ -330,6 +356,7 @@ export function planBatchRecords(items, ids, context) {
                 end_line: input.source.text.replace(/\r\n/g, "\n").split("\n").length,
             });
         }
+        const attribution = input.attribution ?? (isObject(input.source) ? input.source.attribution : undefined);
         const envelope = {
             format: RECORD_FORMAT,
             id,
@@ -345,7 +372,7 @@ export function planBatchRecords(items, ids, context) {
             ...(input.aliases !== undefined ? { aliases: input.aliases } : {}),
             ...(input.tags !== undefined ? { tags: input.tags } : {}),
             ...(input.dependencies !== undefined ? { dependencies: input.dependencies } : {}),
-            ...(input.attribution !== undefined ? { attribution: String(input.attribution) } : {}),
+            ...(attribution !== undefined ? { attribution: String(attribution) } : {}),
             ...(evidence.length > 0 ? { evidence } : {}),
             ...(input.record_class !== undefined
                 ? { record_class: input.record_class }
@@ -358,20 +385,65 @@ export function planBatchRecords(items, ids, context) {
         plannedWeb.push(record);
         pageById.set(item.key, record);
     }
-    // A shared excerpt backs claims that omit evidence, matching sag_create_claim behavior.
-    const defaultEvidenceByClaim = new Map();
-    for (const item of items) {
+    const activePages = [...activePageIds(plannedWeb).values()];
+    // Match `remember`'s exact duplicate rule against eligible active claims.
+    const existingClaims = new Map();
+    for (const record of context.existing) {
+        if (record.kind === "claim" && record.lifecycle === "active") {
+            existingClaims.set(claimSignature(record.metadata.claim_kind, record.body, record.metadata.entities ?? []), record);
+        }
+    }
+    const claimEntries = [];
+    const claimByItemIndex = new Map();
+    const plannedClaimSignatures = new Map();
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+        const item = items[itemIndex];
         if (item.kind !== "claim") {
             continue;
         }
         const claim = item.input.claim;
-        if (!Array.isArray(claim.evidence) || claim.evidence.length === 0) {
-            claimTexts.push(String(claim.text));
-            defaultEvidenceByClaim.set(item.key, { sourceKind: "vault", path: "", sha256: "" });
+        const text = String(claim.text);
+        const entities = claimSubject(claim, activePages);
+        const signature = claimSignature(claim.kind, text, entities);
+        const entry = {
+            entryIndex: claimEntries.length,
+            itemIndex,
+            item,
+            claim,
+            text,
+            entities,
+            signature,
+        };
+        const existing = existingClaims.get(signature);
+        if (existing) {
+            entry.duplicateOf = existing;
+        }
+        else {
+            const prior = plannedClaimSignatures.get(signature);
+            if (prior !== undefined) {
+                entry.duplicateIndex = prior;
+            }
+            else {
+                plannedClaimSignatures.set(signature, entry.entryIndex);
+            }
+        }
+        claimEntries.push(entry);
+        claimByItemIndex.set(itemIndex, entry);
+    }
+    // A shared excerpt backs newly created claims that omit evidence, matching `remember`.
+    const defaultEvidenceByEntry = new Map();
+    const createdClaimTexts = [];
+    for (const entry of claimEntries) {
+        if (entry.duplicateOf || entry.duplicateIndex !== undefined) {
+            continue;
+        }
+        const explicit = entry.claim.evidence;
+        if (!Array.isArray(explicit) || explicit.length === 0) {
+            createdClaimTexts.push(entry.text);
         }
     }
-    if (defaultEvidenceByClaim.size > 0) {
-        const excerptText = claimTexts.join("\n");
+    if (createdClaimTexts.length > 0) {
+        const excerptText = createdClaimTexts.join("\n");
         const excerptRel = `artifacts/${context.requestId}/excerpt.txt`;
         artifacts[excerptRel] = excerptText;
         const defaultEvidence = {
@@ -385,27 +457,43 @@ export function planBatchRecords(items, ids, context) {
             start_line: 1,
             end_line: excerptText.replace(/\r\n/g, "\n").split("\n").length,
         };
-        for (const key of defaultEvidenceByClaim.keys()) {
-            defaultEvidenceByClaim.set(key, defaultEvidence);
+        for (const entry of claimEntries) {
+            if (entry.duplicateOf || entry.duplicateIndex !== undefined) {
+                continue;
+            }
+            const explicit = entry.claim.evidence;
+            if (!Array.isArray(explicit) || explicit.length === 0) {
+                defaultEvidenceByEntry.set(entry.entryIndex, defaultEvidence);
+            }
         }
     }
-    const activePages = [...activePageIds(plannedWeb).values()];
-    const plannedById = new Map(pages.map((p) => [p.id, p]));
+    const plannedById = new Map(pages.map((page) => [page.id, page]));
     const records = [];
-    for (const item of items) {
+    const planItems = [];
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+        const item = items[itemIndex];
         const id = ids.get(item.key);
         if (item.kind === "page") {
-            records.push(pageById.get(item.key));
+            const record = pageById.get(item.key);
+            records.push(record);
+            planItems.push({ key: item.key, kind: "page", record, created: true });
             continue;
         }
         if (item.kind === "claim") {
-            const claim = item.input.claim;
-            const text = String(claim.text);
-            const resolvedSubject = claimSubject(claim, activePages);
-            const evidence = claim.evidence?.length
-                ? claim.evidence
-                : [defaultEvidenceByClaim.get(item.key)];
-            const title = summarizeClaimTitle(text);
+            const entry = claimByItemIndex.get(itemIndex);
+            if (entry.duplicateOf) {
+                planItems.push({ key: item.key, kind: "claim", record: entry.duplicateOf, created: false });
+                continue;
+            }
+            if (entry.duplicateIndex !== undefined) {
+                const prior = claimEntries[entry.duplicateIndex];
+                planItems.push({ key: item.key, kind: "claim", record: prior.record, created: false });
+                continue;
+            }
+            const evidence = entry.claim.evidence?.length
+                ? entry.claim.evidence
+                : [defaultEvidenceByEntry.get(entry.entryIndex)];
+            const title = summarizeClaimTitle(entry.text);
             const relPath = context.resolvePath("claims/", title, id);
             const envelope = {
                 format: RECORD_FORMAT,
@@ -417,34 +505,38 @@ export function planBatchRecords(items, ids, context) {
                 recorded_at: context.now,
                 updated_at: context.now,
                 lifecycle: "active",
-                claim_kind: claim.kind,
-                assertion_origin: claim.origin ?? "source",
-                attribution: String(claim.attribution ?? item.input.attribution ?? "").trim() ||
+                claim_kind: entry.claim.kind,
+                assertion_origin: entry.claim.origin ?? "source",
+                attribution: String(entry.claim.attribution ?? item.input.attribution ?? "").trim() ||
                     context.defaultAttribution,
                 evidence,
-                ...(resolvedSubject.length > 0 ? { entities: resolvedSubject } : {}),
-                ...(typeof claim.about === "string" && claim.about.trim()
-                    ? { subject_hint: claim.about.trim() }
+                ...(entry.entities.length > 0 ? { entities: entry.entities } : {}),
+                ...(typeof entry.claim.about === "string" && entry.claim.about.trim()
+                    ? { subject_hint: entry.claim.about.trim() }
                     : {}),
-                ...(claim.occurredAt ? { occurred_at: String(claim.occurredAt) } : {}),
-                ...(claim.dueAt ? { due_at: String(claim.dueAt) } : {}),
-                ...(claim.validFrom ? { valid_from: String(claim.validFrom) } : {}),
-                ...(claim.validUntil ? { valid_until: String(claim.validUntil) } : {}),
-                ...(claim.expiresAt ? { expires_at: String(claim.expiresAt) } : {}),
-                ...(claim.owner ? { owner: String(claim.owner) } : {}),
-                ...(Array.isArray(claim.dependencies) ? { dependencies: claim.dependencies } : {}),
-                body: text,
+                ...(entry.claim.occurredAt ? { occurred_at: String(entry.claim.occurredAt) } : {}),
+                ...(entry.claim.dueAt ? { due_at: String(entry.claim.dueAt) } : {}),
+                ...(entry.claim.validFrom ? { valid_from: String(entry.claim.validFrom) } : {}),
+                ...(entry.claim.validUntil ? { valid_until: String(entry.claim.validUntil) } : {}),
+                ...(entry.claim.expiresAt ? { expires_at: String(entry.claim.expiresAt) } : {}),
+                ...(entry.claim.owner ? { owner: String(entry.claim.owner) } : {}),
+                ...(Array.isArray(entry.claim.dependencies)
+                    ? { dependencies: entry.claim.dependencies }
+                    : {}),
+                body: entry.text,
             };
             const record = parseMarkdownRecord(serializeMarkdownRecord(envelope), relPath);
+            entry.record = record;
             records.push(record);
             plannedById.set(record.id, record);
+            planItems.push({ key: item.key, kind: "claim", record, created: true });
             continue;
         }
         const rel = item.input.relationship;
         const fromId = String(rel.from);
         const toId = String(rel.to);
-        const from = activePages.find((p) => p.id === fromId && p.kind === "page");
-        const to = activePages.find((p) => p.id === toId && p.kind === "page");
+        const from = activePages.find((page) => page.id === fromId && page.kind === "page");
+        const to = activePages.find((page) => page.id === toId && page.kind === "page");
         if (!from) {
             throw new Error(`Relationship item "${item.key}" from endpoint "${fromId}" is not an active page.`);
         }
@@ -491,6 +583,7 @@ export function planBatchRecords(items, ids, context) {
         const record = parseMarkdownRecord(serializeMarkdownRecord(envelope), relPath);
         records.push(record);
         plannedById.set(record.id, record);
+        planItems.push({ key: item.key, kind: "relationship", record, created: true });
     }
     const knownIds = new Set([...context.existing.map((r) => r.id), ...plannedById.keys()]);
     for (const record of records) {
@@ -505,10 +598,10 @@ export function planBatchRecords(items, ids, context) {
             }
         }
     }
-    const paths = new Set(records.map((r) => r.path));
+    const paths = new Set(records.map((record) => record.path));
     if (paths.size !== records.length) {
         throw new Error("Batch record path collision.");
     }
-    return { records, artifacts };
+    return { records, items: planItems, artifacts };
 }
 //# sourceMappingURL=batch.js.map

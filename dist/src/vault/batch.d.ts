@@ -68,6 +68,8 @@ export type BatchPlanContext = {
     now: string;
     agentId: string;
     requestId: string;
+    expectedVaultId: string;
+    expectedOntologyFingerprint: string;
     ontology: {
         definitions: readonly BatchOntologyDefinition[];
     };
@@ -76,13 +78,24 @@ export type BatchPlanContext = {
     defaultAttribution: string;
     resolvePath: (directory: string, title: string, id: string) => string;
 };
+export type BatchPlanItem = {
+    key: string;
+    kind: BatchItemKind;
+    record: LoadedRecord;
+    created: boolean;
+};
 export type BatchPlan = {
+    /** Distinct records that need a file write, in input order. */
     records: LoadedRecord[];
+    /** One entry per input item, including replayed duplicates of existing records. */
+    items: BatchPlanItem[];
     artifacts: Record<string, string>;
 };
 /**
  * Build every batch record in memory against the scanned eligible set. Pages are built
  * first so any later claim or relationship may reference a page created in the same batch.
+ * Claims dedupe exactly like `remember`: same kind, normalized text, and sorted entities
+ * reuse an active claim (existing or planned) instead of inserting a duplicate.
  * No file or journal write happens here; callers publish the whole plan in one settlement.
  */
 export declare function planBatchRecords(items: readonly PublishBatchItem[], ids: ReadonlyMap<string, string>, context: BatchPlanContext): BatchPlan;

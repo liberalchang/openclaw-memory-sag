@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { AccessDeniedError } from "../src/access.js";
 import { contract } from "../src/contract.js";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { createMemorySagService } from "../src/service.js";
+import { digest } from "../src/vault/model.js";
 import { VaultStorage, type VaultStorageAccess } from "../src/vault/storage.js";
 
 const rid = () => randomUUID();
@@ -19,13 +20,23 @@ const LIB = (name: string) => ({
   startLine: 1,
   endLine: 2,
 });
+const sourceEvidence = (sha256: string) => [
+  {
+    sourceKind: "library" as const,
+    path: "docs/source.md",
+    sha256,
+    startLine: 1,
+    endLine: 2,
+  },
+];
 
-function setup() {
+function setup(onStage?: (stage: string, db: ReturnType<typeof openVerifiedDatabase>) => void) {
   const dir = mkdtempSync(path.join(tmpdir(), "sag-batch-"));
   const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
   const vault = new VaultStorage({
     vaultRoot: path.join(dir, "vault"),
     db,
+    ...(onStage ? { hook: (stage: string) => onStage(stage, db) } : {}),
   });
   const access: VaultStorageAccess = {
     agentId: "main",
@@ -310,7 +321,18 @@ describe("sag_publish_batch source coordination and sag_source_check", () => {
       const firstInput = batchInput(
         vault,
         fp,
-        [{ key: "p1", kind: "page", input: { type: "person", title: "One", body: "b" } }],
+        [
+          {
+            key: "p1",
+            kind: "page",
+            input: {
+              type: "person",
+              title: "One",
+              body: "b",
+              evidence: sourceEvidence(SOURCE_A.sha256),
+            },
+          },
+        ],
         { source: SOURCE_A },
       );
       const first = await vault.publishBatch(access, firstInput as never);
@@ -321,11 +343,22 @@ describe("sag_publish_batch source coordination and sag_source_check", () => {
       expect(unchanged.state).toBe("unchanged");
       expect(unchanged.receipt?.requestId).toBe(first.receipt.requestId);
 
-      // Same source bytes return the existing receipt without a second publication.
+      // Same source bytes and payload return the existing receipt without a second publication.
       const repeatInput = batchInput(
         vault,
         fp,
-        [{ key: "p1", kind: "page", input: { type: "person", title: "Two", body: "c" } }],
+        [
+          {
+            key: "p1",
+            kind: "page",
+            input: {
+              type: "person",
+              title: "One",
+              body: "b",
+              evidence: sourceEvidence(SOURCE_A.sha256),
+            },
+          },
+        ],
         { source: SOURCE_A },
       );
       const repeat = await vault.publishBatch(access, repeatInput as never);
@@ -335,7 +368,16 @@ describe("sag_publish_batch source coordination and sag_source_check", () => {
 
       const changedSource = { ...SOURCE_A, sha256: "c".repeat(64) };
       const changedItems = [
-        { key: "p1", kind: "page", input: { type: "person", title: "Three", body: "d" } },
+        {
+          key: "p1",
+          kind: "page",
+          input: {
+            type: "person",
+            title: "Three",
+            body: "d",
+            evidence: sourceEvidence(changedSource.sha256),
+          },
+        },
       ];
       await expect(
         vault.publishBatch(
@@ -365,6 +407,371 @@ describe("sag_publish_batch source coordination and sag_source_check", () => {
           batchInput(vault, fp, changedItems, { expectedPreviousRequestId: rid() }) as never,
         ),
       ).rejects.toThrow(/requires source identity/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("batch parity and validation follow-ups", () => {
+  it("reuses an active claim exactly like remember, including planned duplicates", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      const remembered = await vault.remember(access, {
+        requestId: rid(),
+        items: [{ kind: "fact", text: "Repeat claim.", evidence: [LIB("repeat")] }],
+      });
+      const firstId = remembered.recordIds[0]!;
+
+      const duplicate = await vault.publishBatch(
+        access,
+        batchInput(vault, fp, [
+          {
+            key: "dup",
+            kind: "claim",
+            input: { claim: { kind: "fact", text: "Repeat claim.", evidence: [LIB("repeat")] } },
+          },
+        ]) as never,
+      );
+      expect(duplicate.report.items[0]!.id).toBe(firstId);
+      expect((await vault.records(access, { kind: "claim" })).total).toBe(1);
+
+      const planned = await vault.publishBatch(
+        access,
+        batchInput(vault, fp, [
+          {
+            key: "one",
+            kind: "claim",
+            input: { claim: { kind: "fact", text: "Planned twice.", evidence: [LIB("plan")] } },
+          },
+          {
+            key: "two",
+            kind: "claim",
+            input: { claim: { kind: "fact", text: "Planned twice.", evidence: [LIB("plan")] } },
+          },
+        ]) as never,
+      );
+      expect(planned.report.items[0]!.id).toBe(planned.report.items[1]!.id);
+      expect((await vault.records(access, { kind: "claim" })).total).toBe(2);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects source identities whose sha256 is not retained on any planned record", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      const source = { provider: "drive", key: "unretained", sha256: "e".repeat(64) };
+      await expect(
+        vault.publishBatch(
+          access,
+          batchInput(
+            vault,
+            fp,
+            [
+              {
+                key: "p",
+                kind: "page",
+                input: {
+                  type: "person",
+                  title: "No retain",
+                  body: "b",
+                  evidence: sourceEvidence("a".repeat(64)),
+                },
+              },
+            ],
+            { source },
+          ) as never,
+        ),
+      ).rejects.toThrow(/retained evidence/i);
+      expect((await vault.records(access, {})).total).toBe(0);
+      expect(counts(vault)).toEqual({ mutations: 0, sourceReceipts: 0 });
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an unchanged source whose payload differs from the prior receipt", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      const input = batchInput(
+        vault,
+        fp,
+        [
+          {
+            key: "p",
+            kind: "page",
+            input: {
+              type: "person",
+              title: "Same source",
+              body: "b",
+              evidence: sourceEvidence(SOURCE_A.sha256),
+            },
+          },
+        ],
+        { source: SOURCE_A },
+      );
+      await vault.publishBatch(access, input as never);
+
+      const different = batchInput(
+        vault,
+        fp,
+        [
+          {
+            key: "p",
+            kind: "page",
+            input: {
+              type: "person",
+              title: "Different payload",
+              body: "c",
+              evidence: sourceEvidence(SOURCE_A.sha256),
+            },
+          },
+        ],
+        { source: SOURCE_A },
+      );
+      await expect(vault.publishBatch(access, different as never)).rejects.toThrow(
+        /payload differs/i,
+      );
+      expect(counts(vault).mutations).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rechecks the source fence inside the accept transaction via the hook", async () => {
+    let armed = false;
+    const { dir, db, vault, access } = setup((stage) => {
+      if (armed && stage === "before-accept") {
+        db.prepare("DELETE FROM source_receipts_v1").run();
+        armed = false;
+      }
+    });
+    try {
+      const fp = await fingerprint(vault, access);
+      const first = await vault.publishBatch(
+        access,
+        batchInput(
+          vault,
+          fp,
+          [
+            {
+              key: "p",
+              kind: "page",
+              input: {
+                type: "person",
+                title: "First",
+                body: "b",
+                evidence: sourceEvidence(SOURCE_A.sha256),
+              },
+            },
+          ],
+          { source: SOURCE_A },
+        ) as never,
+      );
+      expect(first.ok).toBe(true);
+
+      const changed = { ...SOURCE_A, sha256: "c".repeat(64) };
+      armed = true;
+      await expect(
+        vault.publishBatch(
+          access,
+          batchInput(
+            vault,
+            fp,
+            [
+              {
+                key: "p",
+                kind: "page",
+                input: {
+                  type: "person",
+                  title: "Second",
+                  body: "c",
+                  evidence: sourceEvidence(changed.sha256),
+                },
+              },
+            ],
+            {
+              source: changed,
+              expectedPreviousRequestId: first.receipt.requestId,
+            },
+          ) as never,
+        ),
+      ).rejects.toThrow(/Source changed during validation/i);
+      expect((await vault.records(access, {})).total).toBe(1);
+      expect(counts(vault).mutations).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retains a correct shared excerpt artifact for claims without evidence", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      const requestId = rid();
+      const input = {
+        ...batchInput(vault, fp, [
+          {
+            key: "bare",
+            kind: "claim",
+            input: { claim: { kind: "fact", text: "Bare claim needs excerpt." } },
+          },
+        ]),
+        requestId,
+      };
+      const out = await vault.publishBatch(access, input as never);
+      const claim = await vault.record(access, { id: out.report.items[0]!.id });
+      const evidence = claim.record?.metadata.evidence?.[0];
+      expect(evidence?.path).toBe(`artifacts/${requestId}/excerpt.txt`);
+      expect(evidence?.sha256).toBe(digest("Bare claim needs excerpt."));
+      const artifactPath = path.join(
+        vault.vaultRoot,
+        "private",
+        "artifacts",
+        requestId,
+        "excerpt.txt",
+      );
+      expect(readFileSync(artifactPath, "utf8")).toBe("Bare claim needs excerpt.");
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects over-limit claim text, invalid claim kinds, and more than 25 items", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      await expect(
+        vault.publishBatch(
+          access,
+          batchInput(vault, fp, [
+            {
+              key: "long",
+              kind: "claim",
+              input: {
+                claim: { kind: "fact", text: "x".repeat(4_001), evidence: [LIB("long")] },
+              },
+            },
+          ]) as never,
+        ),
+      ).rejects.toThrow(/Invalid resolved payload/i);
+
+      await expect(
+        vault.publishBatch(
+          access,
+          batchInput(vault, fp, [
+            {
+              key: "bad",
+              kind: "claim",
+              input: { claim: { kind: "rumor", text: "x", evidence: [LIB("bad")] } },
+            },
+          ]) as never,
+        ),
+      ).rejects.toThrow(/Invalid resolved payload/i);
+
+      const many = Array.from({ length: 26 }, (_, index) => ({
+        key: `k${index}`,
+        kind: "page",
+        input: { type: "person", title: `P${index}`, body: "b" },
+      }));
+      await expect(vault.publishBatch(access, batchInput(vault, fp, many) as never)).rejects.toThrow(
+        /1 to 25/i,
+      );
+      expect(counts(vault).mutations).toBe(0);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates source receipts per partition", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      await vault.publishBatch(
+        access,
+        batchInput(
+          vault,
+          fp,
+          [
+            {
+              key: "p",
+              kind: "page",
+              input: {
+                type: "person",
+                title: "Private source",
+                body: "b",
+                evidence: sourceEvidence(SOURCE_A.sha256),
+              },
+            },
+          ],
+          { source: SOURCE_A },
+        ) as never,
+      );
+      const conversation: VaultStorageAccess = {
+        ...access,
+        scope: { visibility: "conversation", sessionId: "conv-1" },
+      };
+      const isolated = await vault.sourceCheck(conversation, SOURCE_A);
+      expect(isolated.state).toBe("missing");
+      expect(isolated.receipt).toBeNull();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes no artifact when a later item fails planning", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const fp = await fingerprint(vault, access);
+      const requestId = rid();
+      const input = {
+        ...batchInput(vault, fp, [
+          {
+            key: "excerpt",
+            kind: "page",
+            input: {
+              type: "person",
+              title: "Artifact page",
+              body: "b",
+              source: { text: "artifact text", attribution: "test" },
+            },
+          },
+          {
+            key: "loop",
+            kind: "relationship",
+            input: {
+              relationship: {
+                type: "loop",
+                label: "leads",
+                from: "@excerpt",
+                to: "@excerpt",
+                attribution: "test",
+                evidence: [LIB("loop")],
+              },
+            },
+          },
+        ]),
+        requestId,
+      };
+      await expect(vault.publishBatch(access, input as never)).rejects.toThrow(
+        /different pages/i,
+      );
+      expect(
+        existsSync(path.join(vault.vaultRoot, "private", "artifacts", requestId)),
+      ).toBe(false);
+      expect(counts(vault)).toEqual({ mutations: 0, sourceReceipts: 0 });
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
