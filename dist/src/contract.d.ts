@@ -91,6 +91,49 @@ declare const SearchHitSchema: Type.TObject<{
         label: Type.TString;
     }>>>;
 }>;
+/** Validated input schema shared with `emptyChronicle` so direct calls cannot emit invalid output. */
+export declare const TimelineInputSchema: Type.TObject<{
+    timeField: Type.TOptional<Type.TUnion<[Type.TLiteral<"occurred_at">, Type.TLiteral<"recorded_at">, Type.TLiteral<"updated_at">, Type.TLiteral<"due_at">]>>;
+    since: Type.TOptional<Type.TString>;
+    until: Type.TOptional<Type.TString>;
+    order: Type.TOptional<Type.TUnion<[Type.TLiteral<"asc">, Type.TLiteral<"desc">]>>;
+    entity: Type.TOptional<Type.TString>;
+    kind: Type.TOptional<Type.TString>;
+    eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+    includeSources: Type.TOptional<Type.TBoolean>;
+    offset: Type.TOptional<Type.TInteger>;
+    limit: Type.TOptional<Type.TInteger>;
+    snapshot: Type.TOptional<Type.TString>;
+}>;
+export declare const ChronicleDayInputSchema: Type.TObject<{
+    date: Type.TString;
+    week: Type.TOptional<Type.TBoolean>;
+    timezone: Type.TOptional<Type.TString>;
+    entity: Type.TOptional<Type.TString>;
+    kind: Type.TOptional<Type.TString>;
+    eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+    includeSources: Type.TOptional<Type.TBoolean>;
+    offset: Type.TOptional<Type.TInteger>;
+    limit: Type.TOptional<Type.TInteger>;
+    snapshot: Type.TOptional<Type.TString>;
+}>;
+export declare const ChronicleSinceInputSchema: Type.TObject<{
+    since: Type.TString;
+    until: Type.TOptional<Type.TString>;
+    entity: Type.TOptional<Type.TString>;
+    kind: Type.TOptional<Type.TString>;
+    eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+    includeSources: Type.TOptional<Type.TBoolean>;
+    offset: Type.TOptional<Type.TInteger>;
+    limit: Type.TOptional<Type.TInteger>;
+    snapshot: Type.TOptional<Type.TString>;
+}>;
+export declare const ChronicleLastSeenInputSchema: Type.TObject<{
+    entity: Type.TString;
+    occurredOnOrBefore: Type.TOptional<Type.TString>;
+    eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+    includeSources: Type.TOptional<Type.TBoolean>;
+}>;
 /**
  * Full TypeBox feature contract for `memory-sag` covering all 20 Phase 1 `sag_*`
  * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.

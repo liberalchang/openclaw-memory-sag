@@ -448,6 +448,57 @@ const ChronicleOutputSchema = Type.Object({
   coverage: ChronicleCoverageSchema,
 });
 
+/** Validated input schema shared with `emptyChronicle` so direct calls cannot emit invalid output. */
+export const TimelineInputSchema = Type.Object(
+  {
+    ...PagingProps,
+    ...TemporalFilterProps,
+    timeField: Type.Optional(TimeFieldSchema),
+    since: Type.Optional(SinceProps.since),
+    until: SinceProps.until,
+    order: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])),
+  },
+  { additionalProperties: false },
+);
+
+export const ChronicleDayInputSchema = Type.Object(
+  {
+    ...PagingProps,
+    ...TemporalFilterProps,
+    date: Type.String({ minLength: 10, maxLength: 10 }),
+    week: Type.Optional(Type.Boolean()),
+    timezone: Type.Optional(Type.String({ maxLength: 100 })),
+  },
+  { additionalProperties: false },
+);
+
+export const ChronicleSinceInputSchema = Type.Object(
+  {
+    ...PagingProps,
+    ...TemporalFilterProps,
+    since: SinceProps.since,
+    until: SinceProps.until,
+  },
+  { additionalProperties: false },
+);
+
+export const ChronicleLastSeenInputSchema = Type.Object(
+  {
+    entity: Type.String({ maxLength: 96 }),
+    occurredOnOrBefore: Type.Optional(
+      Type.String({
+        minLength: 10,
+        maxLength: 40,
+        description:
+          "Inclusive cutoff; YYYY-MM-DD or ISO timestamp with explicit timezone. Defaults to now.",
+      }),
+    ),
+    eligibility: Type.Optional(EligibilitySchema),
+    includeSources: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
 const LastSeenOutputSchema = Type.Object({
   entity: Type.String(),
   selection: Type.Object({
@@ -1337,17 +1388,7 @@ export const contract = defineContract({
         sideEffecting: false,
         profiles: ["coding"],
       },
-      input: Type.Object(
-        {
-          ...PagingProps,
-          ...TemporalFilterProps,
-          timeField: Type.Optional(TimeFieldSchema),
-          since: Type.Optional(SinceProps.since),
-          until: SinceProps.until,
-          order: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])),
-        },
-        { additionalProperties: false },
-      ),
+      input: TimelineInputSchema,
       output: ChronicleOutputSchema,
     },
 
@@ -1362,16 +1403,7 @@ export const contract = defineContract({
         sideEffecting: false,
         profiles: ["coding"],
       },
-      input: Type.Object(
-        {
-          ...PagingProps,
-          ...TemporalFilterProps,
-          date: Type.String({ minLength: 10, maxLength: 10 }),
-          week: Type.Optional(Type.Boolean()),
-          timezone: Type.Optional(Type.String({ maxLength: 100 })),
-        },
-        { additionalProperties: false },
-      ),
+      input: ChronicleDayInputSchema,
       output: ChronicleOutputSchema,
     },
 
@@ -1385,15 +1417,7 @@ export const contract = defineContract({
         sideEffecting: false,
         profiles: ["coding"],
       },
-      input: Type.Object(
-        {
-          ...PagingProps,
-          ...TemporalFilterProps,
-          since: SinceProps.since,
-          until: SinceProps.until,
-        },
-        { additionalProperties: false },
-      ),
+      input: ChronicleSinceInputSchema,
       output: ChronicleOutputSchema,
     },
 
@@ -1408,22 +1432,7 @@ export const contract = defineContract({
         sideEffecting: false,
         profiles: ["coding"],
       },
-      input: Type.Object(
-        {
-          entity: Type.String({ maxLength: 96 }),
-          occurredOnOrBefore: Type.Optional(
-            Type.String({
-              minLength: 10,
-              maxLength: 40,
-              description:
-                "Inclusive cutoff; YYYY-MM-DD or ISO timestamp with explicit timezone. Defaults to now.",
-            }),
-          ),
-          eligibility: Type.Optional(EligibilitySchema),
-          includeSources: Type.Optional(Type.Boolean()),
-        },
-        { additionalProperties: false },
-      ),
+      input: ChronicleLastSeenInputSchema,
       output: LastSeenOutputSchema,
     },
 

@@ -1,4 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
+import { Check } from "typebox/value";
+import {
+  ChronicleDayInputSchema,
+  ChronicleLastSeenInputSchema,
+  TimelineInputSchema,
+} from "../contract.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { mergeRedirects, computeEligibleVaultRecords } from "../vault/lifecycle.js";
@@ -261,6 +267,9 @@ export function emptyChronicle(
   input: TimelineQueryInput,
   onDay?: DayQueryInput,
 ): ChronicleOutput {
+  if (!Check(TimelineInputSchema, input) || (onDay && !Check(ChronicleDayInputSchema, onDay))) {
+    throw new Error("Invalid temporal query input.");
+  }
   timeBounds(input);
   if (onDay) {
     dayPredicate(onDay);
@@ -292,6 +301,9 @@ export function emptyChronicle(
 
 /** Empty last-seen projection for an unprovisioned store. */
 export function emptyLastSeen(input: LastSeenQueryInput): LastSeenOutput {
+  if (!Check(ChronicleLastSeenInputSchema, input)) {
+    throw new Error("Invalid last-seen input.");
+  }
   const cutoff = input.occurredOnOrBefore ?? new Date().toISOString();
   const result = emptyChronicle({
     entity: input.entity,

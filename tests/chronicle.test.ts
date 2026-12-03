@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
+import { emptyChronicle, emptyLastSeen } from "../src/chronicle/chronicle.js";
 import { dateInterval, timeBounds } from "../src/chronicle/temporal-query.js";
 import { contract } from "../src/contract.js";
 import { createMemorySagService, type MemorySagService } from "../src/service.js";
+import { updateFrontmatterYaml } from "../src/vault/model.js";
 
 type Context = Parameters<MemorySagService["handlers"]["status"]>[1];
 
@@ -30,6 +33,8 @@ function setup(): {
     more?: Record<string, unknown>,
   ) => Promise<string>;
   savePage: (ctx: Context, input: Record<string, unknown>) => Promise<string>;
+  storePaths: () => Promise<{ vaultDir: string; stateDbPath: string }>;
+  editRecord: (vaultDir: string, relPath: string, updates: Record<string, unknown>) => void;
 } {
   const dir = mkdtempSync(path.join(tmpdir(), "sag-chronicle-"));
   const stateDir = path.join(dir, "state");
@@ -102,7 +107,19 @@ function setup(): {
     return out.id;
   };
 
-  return { service, priv, conv, admin, remember, savePage };
+  const storePaths = async () => {
+    const status = await service.handlers.status({}, admin);
+    const root = path.join(stateDir, "memory-sag", "stores", status.vaultId!);
+    return { vaultDir: path.join(root, "vault"), stateDbPath: path.join(root, "state.sqlite") };
+  };
+
+  const editRecord = (vaultDir: string, relPath: string, updates: Record<string, unknown>) => {
+    const file = path.join(vaultDir, "private", relPath);
+    const raw = readFileSync(file, "utf8");
+    writeFileSync(file, updateFrontmatterYaml(raw, updates), "utf8");
+  };
+
+  return { service, priv, conv, admin, remember, savePage, storePaths, editRecord };
 }
 
 const ids = (result: { items: Array<{ record: { id: string } }> }) =>
@@ -283,6 +300,67 @@ describe("Temporal chronicle: since ranges, eligibility, and withdrawal", () => 
     expect(ids(historical)).not.toContain(withdrawn);
   });
 
+  it("returns populated since results oldest-first with inclusive endpoints and worker RPC", async () => {
+    const f = setup();
+    const older = await f.remember(f.priv, "Older event", { occurred_at: "2020-05-09" });
+    const first = await f.remember(f.priv, "First in range", { occurred_at: "2020-05-10" });
+    const second = await f.remember(f.priv, "Second in range", { occurred_at: "2020-05-11" });
+    const later = await f.remember(f.priv, "Later event", { occurred_at: "2020-05-12" });
+
+    const result = await f.service.handlers.chronicle_since(
+      { since: "2020-05-10", until: "2020-05-11" },
+      f.priv,
+    );
+    expect(ids(result)).toStrictEqual([first, second]);
+    expect(result.items.map((row) => row.date)).toStrictEqual(["2020-05-10", "2020-05-11"]);
+    expect(result.total).toBe(2);
+    expect(ids(result)).not.toContain(older);
+    expect(ids(result)).not.toContain(later);
+
+    const full = await f.service.handlers.chronicle_since(
+      { since: "2020-05-10", until: "2020-05-11" },
+      f.admin,
+    );
+    expect(Check(contract.operations.chronicle_since.output, full)).toBe(true);
+    expect(ids(full)).toStrictEqual([first, second]);
+  });
+
+  it("excludes fixtures, expired records, and duplicate IDs before counting", async () => {
+    const f = setup();
+    const active = await f.remember(f.priv, "Active event", { occurred_at: "2020-05-10" });
+    const fixture = await f.remember(f.priv, "Fixture event", { occurred_at: "2020-05-10" });
+    const expired = await f.remember(f.priv, "Expired event", {
+      occurred_at: "2020-05-10",
+      expires_at: "2020-06-01T00:00:00Z",
+    });
+    const duplicate = await f.remember(f.priv, "Duplicate event", { occurred_at: "2020-05-10" });
+
+    const { vaultDir } = await f.storePaths();
+    const all = await f.service.handlers.records({ limit: 100 }, f.admin);
+    const pathOf = (id: string) => all.records.find((r) => r.id === id)!.path;
+    f.editRecord(vaultDir, pathOf(fixture), { record_class: "fixture" });
+    const duplicateRaw = readFileSync(path.join(vaultDir, "private", pathOf(duplicate)), "utf8");
+    writeFileSync(
+      path.join(vaultDir, "private", "claims", `dup-${randomUUID()}.md`),
+      duplicateRaw,
+      "utf8",
+    );
+
+    const current = await f.service.handlers.timeline(
+      { since: "2020-05-10", until: "2020-05-10" },
+      f.priv,
+    );
+    expect(ids(current)).toStrictEqual([active]);
+
+    const inactive = await f.service.handlers.timeline(
+      { since: "2020-05-10", until: "2020-05-10", eligibility: "include_inactive" },
+      f.priv,
+    );
+    expect(ids(inactive).toSorted()).toStrictEqual([active, expired].toSorted());
+    expect(ids(inactive)).not.toContain(fixture);
+    expect(ids(inactive)).not.toContain(duplicate);
+  });
+
   it("filters by exact record.type and paginates with a snapshot fence", async () => {
     const f = setup();
     const meetingOne = await f.savePage(f.priv, {
@@ -340,6 +418,155 @@ describe("Temporal chronicle: since ranges, eligibility, and withdrawal", () => 
     expect(refreshed.total).toBe(4);
     expect(ids(refreshed)).toContain(first);
     expect(ids(refreshed)).toContain(second);
+  });
+});
+
+describe("Temporal chronicle: projection reconciliation and reference visibility", () => {
+  it("moves date rows when a record date changes and removes them when the record is deleted", async () => {
+    const f = setup();
+    const moving = await f.remember(f.priv, "Moving event", { occurred_at: "2020-05-10" });
+    expect(
+      ids(
+        await f.service.handlers.timeline(
+          { since: "2020-05-10", until: "2020-05-10" },
+          f.priv,
+        ),
+      ),
+    ).toStrictEqual([moving]);
+
+    const { vaultDir } = await f.storePaths();
+    const listed = await f.service.handlers.records({ limit: 100 }, f.admin);
+    const relPath = listed.records.find((r) => r.id === moving)!.path;
+    f.editRecord(vaultDir, relPath, { occurred_at: "2020-06-01" });
+
+    expect(
+      (
+        await f.service.handlers.timeline(
+          { since: "2020-05-10", until: "2020-05-10" },
+          f.priv,
+        )
+      ).total,
+    ).toBe(0);
+    expect(
+      ids(
+        await f.service.handlers.timeline(
+          { since: "2020-06-01", until: "2020-06-01" },
+          f.priv,
+        ),
+      ),
+    ).toStrictEqual([moving]);
+
+    rmSync(path.join(vaultDir, "private", relPath));
+    expect(
+      (
+        await f.service.handlers.timeline(
+          { since: "2020-06-01", until: "2020-06-01" },
+          f.priv,
+        )
+      ).total,
+    ).toBe(0);
+  });
+
+  it("rebuilds every temporal projection after a projection table is dropped", async () => {
+    const f = setup();
+    const person = await f.savePage(f.priv, { type: "person", title: "person_rebuild" });
+    const record = await f.remember(f.priv, "Rebuild event", {
+      occurred_at: "2020-05-10",
+      entities: [person],
+    });
+    expect(
+      ids(await f.service.handlers.timeline({ entity: person }, f.priv)),
+    ).toStrictEqual([record]);
+
+    const { stateDbPath } = await f.storePaths();
+    const firstDb = new DatabaseSync(stateDbPath);
+    firstDb.exec("DROP TABLE temporal_entities_v1");
+    firstDb.close();
+    expect(
+      ids(await f.service.handlers.timeline({ entity: person }, f.priv)),
+    ).toStrictEqual([record]);
+
+    const secondDb = new DatabaseSync(stateDbPath);
+    secondDb.exec("DROP TABLE temporal_dates_v1");
+    secondDb.close();
+    expect(
+      ids(
+        await f.service.handlers.timeline(
+          { since: "2020-05-10", until: "2020-05-10" },
+          f.priv,
+        ),
+      ),
+    ).toStrictEqual([record]);
+  });
+
+  it("omits invisible source pages and superseding IDs while listing only visible sources", async () => {
+    const f = setup();
+    const visibleSource = await f.savePage(f.priv, {
+      type: "meeting",
+      title: "Visible source",
+    });
+    const sourced = await f.remember(f.priv, "Sourced claim", {
+      occurred_at: "2020-05-10",
+    });
+    const ghosted = await f.remember(f.priv, "Ghost-sourced claim", {
+      occurred_at: "2020-05-11",
+    });
+    const superseded = await f.remember(f.priv, "Superseded claim", {
+      occurred_at: "2020-05-12",
+    });
+
+    const { vaultDir } = await f.storePaths();
+    const listed = await f.service.handlers.records({ limit: 100 }, f.admin);
+    const pathOf = (id: string) => listed.records.find((r) => r.id === id)!.path;
+    f.editRecord(vaultDir, pathOf(sourced), { source_page: visibleSource });
+    f.editRecord(vaultDir, pathOf(ghosted), { source_page: "ghost_missing" });
+    f.editRecord(vaultDir, pathOf(superseded), {
+      lifecycle: "superseded",
+      superseded_by: "ghost_missing",
+    });
+
+    const full = await f.service.handlers.timeline(
+      { since: "2020-05-10", includeSources: true, eligibility: "include_inactive" },
+      f.admin,
+    );
+    const byId = new Map(full.items.map((row) => [row.record.id, row]));
+    expect(byId.get(sourced)!.sourcePage).toBe(visibleSource);
+    expect(byId.get(ghosted)!.sourcePage).toBeUndefined();
+    expect(byId.get(superseded)!.record.lifecycle).toBe("superseded");
+    expect(byId.get(superseded)!.record.supersededBy).toBeUndefined();
+    expect(full.sources?.map((source) => source.id)).toStrictEqual([visibleSource]);
+    expect(JSON.stringify(full)).not.toContain("ghost_missing");
+  });
+
+  it("prunes a claim and never leaks its entity ID after the entity is withdrawn", async () => {
+    const f = setup();
+    const person = await f.savePage(f.priv, { type: "person", title: "person_withdrawn" });
+    const claim = await f.remember(f.priv, "Dependent event", {
+      occurred_at: "2020-05-10",
+      entities: [person],
+    });
+    expect(
+      ids(await f.service.handlers.timeline({ entity: person }, f.priv)),
+    ).toStrictEqual([claim]);
+
+    const current = await f.service.handlers.record({ id: person }, f.priv);
+    await f.service.handlers.withdraw(
+      {
+        requestId: randomUUID(),
+        id: person,
+        expectedRevision: current.record!.revision,
+        expectedHash: current.record!.hash,
+        reason: "remove entity",
+      },
+      f.priv,
+    );
+
+    const after = await f.service.handlers.timeline(
+      { since: "2020-05-10", eligibility: "include_inactive" },
+      f.admin,
+    );
+    expect(after.total).toBe(0);
+    expect(JSON.stringify(after)).not.toContain(person);
   });
 });
 
@@ -522,5 +749,24 @@ describe("Temporal chronicle: ACL isolation and unprovisioned reads", () => {
     await expect(
       f.service.handlers.chronicle_since({} as never, f.priv),
     ).rejects.toThrow();
+  });
+
+  it("rejects malformed direct empty-projection input instead of emitting invalid output", () => {
+    expect(() => emptyChronicle({ snapshot: "x".repeat(65) } as never)).toThrow(
+      /Invalid temporal query input/,
+    );
+    expect(() => emptyChronicle({ bogus: true } as never)).toThrow(
+      /Invalid temporal query input/,
+    );
+    expect(() =>
+      emptyChronicle({}, { date: "2026-12-01T00:00:00Z" } as never),
+    ).toThrow(/Invalid temporal query input/);
+    expect(() => emptyChronicle({}, { date: "2026-12-01", timezone: "Not/AZone" })).toThrow();
+    expect(() => emptyLastSeen({ entity: "x".repeat(97) })).toThrow(/Invalid last-seen input/);
+    expect(() => emptyLastSeen({} as never)).toThrow(/Invalid last-seen input/);
+    expect(Check(contract.operations.timeline.output, emptyChronicle({}))).toBe(true);
+    expect(
+      Check(contract.operations.chronicle_last_seen.output, emptyLastSeen({ entity: "x" })),
+    ).toBe(true);
   });
 });
