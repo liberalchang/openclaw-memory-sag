@@ -394,6 +394,9 @@ export declare const contract: {
                         quote: Type.TString;
                         label: Type.TString;
                     }>>>;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    mergedInto: Type.TOptional<Type.TString>;
+                    mergedFrom: Type.TOptional<Type.TArray<Type.TString>>;
                 }>>;
                 total: Type.TInteger;
                 offset: Type.TInteger;
@@ -3252,6 +3255,9 @@ export declare const contract: {
                         quote: Type.TString;
                         label: Type.TString;
                     }>>>;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    mergedInto: Type.TOptional<Type.TString>;
+                    mergedFrom: Type.TOptional<Type.TArray<Type.TString>>;
                 }>>;
                 total: Type.TInteger;
                 offset: Type.TInteger;

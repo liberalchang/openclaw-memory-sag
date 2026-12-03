@@ -245,6 +245,39 @@ function buildPrimitiveMap(ontology: Ontology | null): Map<string, string> {
   return map;
 }
 
+/**
+ * Project lifecycle replacement/merge chain metadata into optional list-summary fields.
+ * Malformed metadata is ignored so existing summaries stay byte-identical when absent.
+ */
+export function recordLifecycleFields(metadata: Record<string, unknown>): {
+  supersededBy?: string;
+  mergedInto?: string;
+  mergedFrom?: string[];
+} {
+  const supersededBy =
+    typeof metadata.superseded_by === "string" && metadata.superseded_by
+      ? metadata.superseded_by
+      : undefined;
+  const mergedInto =
+    typeof metadata.merged_into === "string" && metadata.merged_into
+      ? metadata.merged_into
+      : undefined;
+  const mergedFrom = Array.isArray(metadata.merged_from)
+    ? metadata.merged_from
+        .map((entry) =>
+          entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string"
+            ? (entry as { id: string }).id
+            : undefined,
+        )
+        .filter((id): id is string => Boolean(id))
+    : [];
+  return {
+    ...(supersededBy ? { supersededBy } : {}),
+    ...(mergedInto ? { mergedInto } : {}),
+    ...(mergedFrom.length > 0 ? { mergedFrom } : {}),
+  };
+}
+
 function normalizeOptionalText(raw: string | undefined): string | undefined {
   if (raw === undefined) {
     return undefined;
@@ -764,6 +797,7 @@ export function createMemorySagService(
                 : {}),
               ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
               ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
+              ...recordLifecycleFields(r.metadata as Record<string, unknown>),
               excerpt: truncateUtf16Safe(r.body.trim(), 240),
               hasEvidenceWarning: warnings.length > 0,
               ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
@@ -1738,6 +1772,7 @@ export function createMemorySagService(
               : {}),
             ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
             ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
+            ...recordLifecycleFields(r.metadata as Record<string, unknown>),
             body: r.body,
             hasEvidenceWarning: warnings.length > 0,
             ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),

@@ -98,6 +98,14 @@ export declare const enMessages: {
             };
             readonly filterPlaceholder: "Filter by title, tag, or body…";
             readonly applyFilter: "Filter";
+            readonly lifecycle: {
+                readonly active: "Active";
+                readonly superseded: "Superseded";
+                readonly withdrawn: "Withdrawn";
+                readonly merged: "Merged";
+            };
+            readonly supersededBy: "Superseded by";
+            readonly mergedInto: "Merged into";
             readonly emptyTitle: "No Vault records yet";
             readonly emptyBody: "Ask your agent to capture knowledge pages or claims into the Vault.";
             readonly emptyFilteredTitle: "No matching records";
@@ -292,6 +300,20 @@ export declare const enMessages: {
             readonly noHistory: "No history entries.";
             readonly issuesHeading: "Scan issues";
             readonly backToList: "Back to list";
+            readonly ontologyHeading: "Ontology definition";
+            readonly ontologyKind: "Kind: {kind}";
+            readonly ontologyFields: "Fields";
+            readonly ontologyRequired: "required";
+            readonly ontologyEndpoints: "Endpoint constraints: {values}";
+            readonly timelineHeading: "Timeline";
+            readonly timelineEmpty: "No dated entries for this record.";
+            readonly timelineFailed: "Failed to load timeline.";
+            readonly lifecycleHeading: "Lifecycle";
+            readonly lifecycleWithdrawnNotice: "This record has been withdrawn and is retained for audit only.";
+            readonly lifecycleSupersededBy: "Superseded by";
+            readonly lifecycleMergedInto: "Merged into";
+            readonly lifecycleMergedFrom: "Merged from";
+            readonly lifecycleNoChain: "No replacement or merge chain recorded.";
         };
         readonly ask: {
             readonly titleAsk: "Ask Agent about {title}";

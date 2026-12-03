@@ -298,6 +298,48 @@ function createMockHost(overrides: Record<string, unknown> = {}) {
       ],
       issues: [],
     },
+    ontology: {
+      view: "definitions",
+      fingerprint: "a".repeat(64),
+      definition: {
+        name: "concept",
+        label: "Concept",
+        kind: "page",
+        description: "A durable concept page.",
+        directory: "concepts",
+        fields: [
+          { name: "status", label: "Status", type: "string", required: false },
+        ],
+        aliases: [],
+        source: { path: "ontology.yaml", ontology: "builtin", version: "1" },
+        recordCount: 1,
+      },
+    },
+    timeline: {
+      items: [
+        {
+          record: {
+            id: "rec-nav-2",
+            title: "Navigation Stack",
+            kind: "page",
+            type: "project",
+            lifecycle: "active",
+          },
+          date: "2026-12-03",
+          dateField: "occurred_at",
+          precision: "day",
+          summary: "Navigation stack reviewed.",
+          entities: [],
+          evidenceCount: 1,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      nextOffset: null,
+      snapshot: "snap-1",
+      freshness: { state: "fresh", checkedAt: "2026-12-03T00:00:00.000Z" },
+      coverage: { complete: true, message: "ok" },
+    },
     library_list: {
       files: [
         {
@@ -804,6 +846,19 @@ describe("Control UI SDK adapter, coalescing, reading state, and views", () => {
 
     await vi.waitFor(() => {
       expect(root.textContent).toContain("AGV Safety Spec");
+    });
+
+    // Lifecycle, ontology, and timeline sections are mounted on the inspector.
+    expect(root.querySelector(".sag-lifecycle-section")).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-ontology-section")?.textContent).toContain(
+        "A durable concept page.",
+      );
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-timeline-section")?.textContent).toContain(
+        "Navigation stack reviewed.",
+      );
     });
 
     // Read-only enforcement: no direct edit/save/delete inputs for Vault record

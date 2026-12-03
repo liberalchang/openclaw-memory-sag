@@ -100,6 +100,14 @@ export declare function selectMessages(locale: string): {
             };
             readonly filterPlaceholder: string;
             readonly applyFilter: string;
+            readonly lifecycle: {
+                readonly active: string;
+                readonly superseded: string;
+                readonly withdrawn: string;
+                readonly merged: string;
+            };
+            readonly supersededBy: string;
+            readonly mergedInto: string;
             readonly emptyTitle: string;
             readonly emptyBody: string;
             readonly emptyFilteredTitle: string;
@@ -294,6 +302,20 @@ export declare function selectMessages(locale: string): {
             readonly noHistory: string;
             readonly issuesHeading: string;
             readonly backToList: string;
+            readonly ontologyHeading: string;
+            readonly ontologyKind: string;
+            readonly ontologyFields: string;
+            readonly ontologyRequired: string;
+            readonly ontologyEndpoints: string;
+            readonly timelineHeading: string;
+            readonly timelineEmpty: string;
+            readonly timelineFailed: string;
+            readonly lifecycleHeading: string;
+            readonly lifecycleWithdrawnNotice: string;
+            readonly lifecycleSupersededBy: string;
+            readonly lifecycleMergedInto: string;
+            readonly lifecycleMergedFrom: string;
+            readonly lifecycleNoChain: string;
         };
         readonly ask: {
             readonly titleAsk: string;

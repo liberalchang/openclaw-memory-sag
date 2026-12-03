@@ -21,6 +21,15 @@ export type MemorySagService = {
     dispose: () => Promise<void>;
 };
 /**
+ * Project lifecycle replacement/merge chain metadata into optional list-summary fields.
+ * Malformed metadata is ignored so existing summaries stay byte-identical when absent.
+ */
+export declare function recordLifecycleFields(metadata: Record<string, unknown>): {
+    supersededBy?: string;
+    mergedInto?: string;
+    mergedFrom?: string[];
+};
+/**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
  * all 15 Control UI operator actions, `MemoryCapability`, `LearnContribution`,

@@ -6,6 +6,11 @@ import { t } from "../i18n/index.js";
 import { icon } from "../icons.js";
 import { markdownView } from "../markdown.js";
 import type { SagUiController } from "../view-frame.js";
+import {
+  renderLifecycleSection,
+  renderOntologySection,
+  renderTimelineSection,
+} from "./detail-sections.js";
 
 type DetailResult = FeatureOutput<FullOutputContract, "record_detail">;
 type AnchorRow = DetailResult["evidenceAnchors"][number];
@@ -255,6 +260,30 @@ export async function renderDetailView(
     markdownView(withoutTitleHeading(r.body, r.title), res.wikilinkTargets, openRecord),
   );
   wrap.append(bodySection);
+
+  const titleById = new Map<string, string>();
+  for (const conn of res.connections) {
+    titleById.set(conn.id, conn.title);
+  }
+  for (const [key, target] of Object.entries(res.wikilinkTargets)) {
+    const id = target.targetId ?? key;
+    if (target.title) {
+      titleById.set(id, target.title);
+    }
+  }
+  const resolveTitle = (id: string): string | undefined => titleById.get(id);
+
+  const [ontologySection, timelineSection] = await Promise.all([
+    renderOntologySection(ui, r.type),
+    renderTimelineSection(ui, r.id, gen),
+  ]);
+  if (!live(gen)) {
+    return;
+  }
+  if (ontologySection) {
+    wrap.append(ontologySection);
+  }
+  wrap.append(timelineSection, renderLifecycleSection(ui, r, resolveTitle));
 
   const evidenceSection = el("section", undefined, "sag-detail-section");
   evidenceSection.append(el("h3", t("sag.record.evidenceHeading"), "sag-eyebrow"));

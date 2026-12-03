@@ -179,6 +179,30 @@ function buildPrimitiveMap(ontology) {
     }
     return map;
 }
+/**
+ * Project lifecycle replacement/merge chain metadata into optional list-summary fields.
+ * Malformed metadata is ignored so existing summaries stay byte-identical when absent.
+ */
+export function recordLifecycleFields(metadata) {
+    const supersededBy = typeof metadata.superseded_by === "string" && metadata.superseded_by
+        ? metadata.superseded_by
+        : undefined;
+    const mergedInto = typeof metadata.merged_into === "string" && metadata.merged_into
+        ? metadata.merged_into
+        : undefined;
+    const mergedFrom = Array.isArray(metadata.merged_from)
+        ? metadata.merged_from
+            .map((entry) => entry && typeof entry === "object" && typeof entry.id === "string"
+            ? entry.id
+            : undefined)
+            .filter((id) => Boolean(id))
+        : [];
+    return {
+        ...(supersededBy ? { supersededBy } : {}),
+        ...(mergedInto ? { mergedInto } : {}),
+        ...(mergedFrom.length > 0 ? { mergedFrom } : {}),
+    };
+}
 function normalizeOptionalText(raw) {
     if (raw === undefined) {
         return undefined;
@@ -620,6 +644,7 @@ export function createMemorySagService(api, events, options) {
                                 : {}),
                             ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
                             ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
+                            ...recordLifecycleFields(r.metadata),
                             excerpt: truncateUtf16Safe(r.body.trim(), 240),
                             hasEvidenceWarning: warnings.length > 0,
                             ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
@@ -1436,6 +1461,7 @@ export function createMemorySagService(api, events, options) {
                             : {}),
                         ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
                         ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
+                        ...recordLifecycleFields(r.metadata),
                         body: r.body,
                         hasEvidenceWarning: warnings.length > 0,
                         ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),

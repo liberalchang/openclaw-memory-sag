@@ -305,6 +305,121 @@
   color: var(--sag-info);
 }
 
+.sag-lifecycle-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full, 999px);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sag-lifecycle-active {
+  background: var(--sag-ok-bg);
+  color: var(--sag-ok);
+}
+
+.sag-lifecycle-superseded {
+  background: var(--sag-subtle);
+  color: var(--muted, #6b7280);
+}
+
+.sag-lifecycle-merged {
+  background: var(--sag-info-bg);
+  color: var(--sag-info);
+}
+
+.sag-lifecycle-withdrawn {
+  background: var(--sag-danger-bg);
+  color: var(--sag-danger);
+}
+
+.sag-link-button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--sag-info);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sag-link-button:hover {
+  color: var(--accent, #2563eb);
+}
+
+.sag-link-button:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+
+.sag-via-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.sag-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sag-hairline);
+}
+
+.sag-ontology-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sag-ontology-fields,
+.sag-lifecycle-chain,
+.sag-timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sag-lifecycle-chain li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sag-timeline-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--sag-hairline);
+  border-radius: var(--radius-md, 8px);
+}
+
+.sag-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sag-timeline-date {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.sag-timeline-summary {
+  font-size: 13px;
+}
+
 .sag-notice,
 .sag-degraded-notice,
 .sag-warning-banner,

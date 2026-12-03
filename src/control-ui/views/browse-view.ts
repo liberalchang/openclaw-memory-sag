@@ -155,6 +155,7 @@ export async function renderBrowseView(
     mainArea.append(emptyBox);
   } else {
     const list = el("ul", undefined, "sag-card-list");
+    const titleById = new Map(res.records.map((rec) => [rec.id, rec.title]));
     for (const rec of res.records) {
       const li = el("li", undefined, "sag-card sag-browse-row");
       const rowBtn = button("", () => openRecord(rec.id), "sag-card-button");
@@ -169,9 +170,22 @@ export async function renderBrowseView(
       if (rec.primitive) {
         titleLine.append(chip(rec.primitive, "sag-chip sag-chip-muted"));
       }
-      if (rec.lifecycle !== "active") {
-        titleLine.append(chip(rec.lifecycle, "sag-chip sag-chip-warning"));
+      const lifecycleLabel = t(`sag.browse.lifecycle.${rec.lifecycle}`);
+      const mergedTarget = rec.mergedInto
+        ? (titleById.get(rec.mergedInto) ?? rec.mergedInto)
+        : undefined;
+      const badge = el(
+        "span",
+        rec.lifecycle === "merged" && mergedTarget
+          ? `${lifecycleLabel} → ${mergedTarget}`
+          : lifecycleLabel,
+        `sag-lifecycle-badge sag-lifecycle-${rec.lifecycle}`,
+      );
+      badge.dataset.lifecycle = rec.lifecycle;
+      if (rec.lifecycle === "merged" && mergedTarget) {
+        badge.title = `→ ${mergedTarget}`;
       }
+      titleLine.append(badge);
       if (rec.hasEvidenceWarning) {
         const warnChip = chip(t("sag.recent.evidenceWarning"), "sag-chip sag-chip-warning");
         warnChip.prepend(icon("alertTriangle", 12));
@@ -198,6 +212,28 @@ export async function renderBrowseView(
 
       rowBtn.append(rowBody, icon("chevronRight", 14));
       li.append(rowBtn);
+
+      const via: Array<{ label: string; id: string }> = [];
+      if (rec.supersededBy) {
+        via.push({ label: t("sag.browse.supersededBy"), id: rec.supersededBy });
+      }
+      if (rec.mergedInto) {
+        via.push({ label: t("sag.browse.mergedInto"), id: rec.mergedInto });
+      }
+      if (via.length > 0) {
+        const viaWrap = el("div", undefined, "sag-via-chain");
+        for (const item of via) {
+          const target = button(
+            titleById.get(item.id) ?? item.id,
+            () => openRecord(item.id),
+            "sag-link-button sag-via-target",
+          );
+          target.title = item.id;
+          viaWrap.append(el("span", `${item.label} `, "sag-muted"), target);
+        }
+        li.append(viaWrap);
+      }
+
       list.append(li);
     }
     mainArea.append(list);
