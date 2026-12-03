@@ -1,4 +1,11 @@
-export type SagTab = "recent" | "browse" | "library" | "search" | "explore" | "settings";
+export type SagTab =
+  | "recent"
+  | "browse"
+  | "library"
+  | "search"
+  | "explore"
+  | "scribes"
+  | "settings";
 export type SagSettingsSection = "stores" | "scoring" | "vocab" | "status";
 export type SagRecordKind = "page" | "claim" | "relationship";
 export type SagSearchMode = "fast" | "deep" | "match";
@@ -64,7 +71,7 @@ export function readLocation(
 ): SagLocation {
   const view = pickParam(params, "view");
   const tab: SagTab =
-    (["recent", "browse", "library", "search", "explore", "settings"] as const).find(
+    (["recent", "browse", "library", "search", "explore", "scribes", "settings"] as const).find(
       (v) => v === view,
     ) ??
     "recent";

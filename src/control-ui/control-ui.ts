@@ -27,6 +27,7 @@ import { renderDetailView } from "./views/detail-view.js";
 import { renderExploreView } from "./views/explore-view.js";
 import { renderLibraryView } from "./views/library-view.js";
 import { renderRecentView } from "./views/recent-view.js";
+import { renderScribesView } from "./views/scribes-view.js";
 import { renderSearchView } from "./views/search-view.js";
 import { registerSessionPanel } from "./views/session-panel.js";
 import { renderSettingsView } from "./views/settings-view.js";
@@ -227,7 +228,15 @@ export default defineControlUiPlugin({
 
         const tabButtons = new Map<SagTab, HTMLButtonElement>();
         const tabCounts = new Map<SagTab, HTMLSpanElement>();
-        for (const tabId of ["recent", "browse", "library", "search", "explore", "settings"] as const) {
+        for (const tabId of [
+          "recent",
+          "browse",
+          "library",
+          "search",
+          "explore",
+          "scribes",
+          "settings",
+        ] as const) {
           const btn = button(t(`sag.page.tabs.${tabId}`), () => ui.navigate(tabId), "sag-tab");
           btn.dataset.tab = tabId;
           if (tabId === "browse" || tabId === "library") {
@@ -281,6 +290,7 @@ export default defineControlUiPlugin({
             s.expectedVault &&
               s.tab !== "settings" &&
               s.tab !== "library" &&
+              s.tab !== "scribes" &&
               (!s.actualVaultId || s.actualVaultId !== s.expectedVault),
           );
 
@@ -348,6 +358,7 @@ export default defineControlUiPlugin({
               s.scopeMismatch,
               s.tab,
               s.settingsSection,
+              s.selectedScribe,
               s.selectedId,
               s.selectedFileId,
               s.kind,
@@ -385,6 +396,7 @@ export default defineControlUiPlugin({
             }
             s.tab = tab;
             s.selectedId = "";
+            s.selectedScribe = "";
             s.exploreSelectedId = "";
             if (tab !== "library") {
               s.selectedFileId = "";
@@ -474,6 +486,8 @@ export default defineControlUiPlugin({
                 staging.replaceChildren(mismatch);
               } else if (s.tab === "settings") {
                 await renderSettingsView(ui, gen, staging);
+              } else if (s.tab === "scribes") {
+                await renderScribesView(ui, gen, staging);
               } else if (s.selectedId) {
                 await renderDetailView(ui, s.selectedId, gen, staging);
               } else if (s.tab === "browse") {
@@ -571,7 +585,12 @@ export default defineControlUiPlugin({
             btn.setAttribute("aria-pressed", String(pressed));
           }
           toolbar.replaceChildren();
-          if (!s.selectedId && s.tab !== "settings" && s.tab !== "search") {
+          if (
+            !s.selectedId &&
+            s.tab !== "settings" &&
+            s.tab !== "search" &&
+            s.tab !== "scribes"
+          ) {
             toolbar.append(buildQuickSearchBar(ui));
           }
         }
@@ -588,6 +607,7 @@ export default defineControlUiPlugin({
           s.expectedVault = next.vault;
           s.tab = next.tab;
           s.selectedId = next.record;
+          s.selectedScribe = "";
           s.selectedFileId = next.file;
           s.settingsSection = next.section;
           s.kind = next.kind;

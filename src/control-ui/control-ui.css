@@ -496,6 +496,236 @@
   background: rgba(0, 0, 0, 0.45);
 }
 
+.sag-scribes {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sag-scribes-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sag-scribes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.sag-scribe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--sag-hairline);
+  border-radius: var(--radius-md, 10px);
+  background: var(--sag-surface);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.sag-scribe-card:focus-visible {
+  outline: 2px solid var(--sag-accent, #3b82f6);
+  outline-offset: 2px;
+}
+
+.sag-scribe-card[aria-current="true"] {
+  border-color: var(--sag-accent, #3b82f6);
+  box-shadow: 0 0 0 1px var(--sag-accent, #3b82f6) inset;
+}
+
+.sag-scribe-card-disabled {
+  opacity: 0.62;
+}
+
+.sag-scribe-card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sag-scribe-icon {
+  display: inline-flex;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--sag-subtle);
+  flex: none;
+}
+
+.sag-scribe-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sag-scribe-card-title {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.sag-scribe-tone {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--sag-muted, #6b7280);
+}
+
+.sag-scribe-tone.sag-tone-blue {
+  background: #3b82f6;
+}
+
+.sag-scribe-tone.sag-tone-teal {
+  background: #14b8a6;
+}
+
+.sag-scribe-tone.sag-tone-green {
+  background: #22c55e;
+}
+
+.sag-scribe-tone.sag-tone-amber {
+  background: #f59e0b;
+}
+
+.sag-scribe-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--sag-subtle);
+  color: var(--sag-muted, #6b7280);
+}
+
+.sag-scribe-badge.sag-scribe-status-on {
+  background: rgba(34, 197, 94, 0.14);
+  color: #15803d;
+}
+
+.sag-scribe-badge.sag-scribe-status-available,
+.sag-scribe-badge.sag-scribe-status-done {
+  background: rgba(59, 130, 246, 0.14);
+  color: #1d4ed8;
+}
+
+.sag-scribe-badge.sag-scribe-status-starting {
+  background: rgba(20, 184, 166, 0.14);
+  color: #0f766e;
+}
+
+.sag-scribe-badge.sag-scribe-status-paused {
+  background: rgba(107, 114, 128, 0.16);
+  color: #374151;
+}
+
+.sag-scribe-badge.sag-scribe-status-attention {
+  background: rgba(245, 158, 11, 0.16);
+  color: #a16207;
+}
+
+.sag-scribe-badge.sag-scribe-status-failing,
+.sag-scribe-badge.sag-scribe-status-missing {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+
+.sag-scribe-dependency,
+.sag-scribe-settings-summary,
+.sag-scribe-result,
+.sag-scribe-run-text {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sag-scribe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.sag-scribe-runs {
+  padding: 14px;
+  border: 1px solid var(--sag-hairline);
+  border-radius: var(--radius-md, 10px);
+  background: var(--sag-surface);
+}
+
+.sag-scribe-runs-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.sag-scribe-runs-header h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.sag-scribe-run-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sag-scribe-run {
+  padding: 8px 10px;
+  border: 1px solid var(--sag-hairline);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.sag-scribe-run-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.sag-scribe-run-time {
+  font-size: 12px;
+  color: var(--sag-muted, #6b7280);
+}
+
+.sag-scribe-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+.sag-scribe-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sag-scribe-dialog textarea {
+  width: 100%;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .sag-scribes-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .sag-session-panel {
   padding: 10px;
   gap: 10px;

@@ -43,6 +43,7 @@ export declare const enMessages: {
                 readonly library: "Library";
                 readonly search: "Search";
                 readonly explore: "Explore";
+                readonly scribes: "Scribes";
                 readonly settings: "Settings";
             };
             readonly agentLabel: "Agent view";
@@ -411,6 +412,94 @@ export declare const enMessages: {
             readonly missingLink: "Target page not found";
         };
         readonly scribes: {
+            readonly heading: "Scribes";
+            readonly subheading: "Scribes read your sources in the background and save what matters to Knowledge.";
+            readonly titles: {
+                readonly "claim-consolidation": "Knowledge Consolidation";
+                readonly conversations: "Learn from conversations";
+                readonly granola: "Learn from Granola";
+                readonly mail: "Learn from Mail";
+                readonly memory: "Learn from Memory";
+                readonly slack: "Learn from Slack";
+            };
+            readonly empty: {
+                readonly title: "No scribes available";
+                readonly body: "Reload the page or check that the plugin is enabled.";
+            };
+            readonly card: {
+                readonly lastResult: "Last result";
+                readonly noResult: "No result yet";
+                readonly dependsOn: "Needs {plugin}";
+                readonly dependencyBlocked: "{plugin} is not ready. Install, enable and sign in to it before this scribe can run.";
+                readonly dependencyChannel: "Connect the {plugin} account in Settings → Channels before this scribe can run.";
+                readonly blockedBadge: "Unavailable";
+                readonly updateAvailable: "An updated run message is available in Settings.";
+            };
+            readonly actions: {
+                readonly start: "Start";
+                readonly pause: "Pause";
+                readonly resume: "Resume";
+                readonly runNow: "Run now";
+                readonly repair: "Repair";
+                readonly settings: "Settings";
+                readonly conversation: "View conversation";
+                readonly dependencies: "View dependency";
+            };
+            readonly confirm: {
+                readonly startTitle: "Start {scribe}?";
+                readonly startBody: "Starting this scribe runs an agent turn that reads the selected sources and writes to Knowledge. Continue?";
+                readonly startConfirm: "Start scribe";
+                readonly runTitle: "Run {scribe} now?";
+                readonly runBody: "Run now starts an agent turn immediately, in addition to the saved schedule. Continue?";
+                readonly runConfirm: "Run now";
+            };
+            readonly dialog: {
+                readonly startTitle: "Set up {scribe}";
+                readonly settingsTitle: "Settings · {scribe}";
+                readonly description: "Saved settings control what each run reads. The agent turn runs unattended and writes only through Knowledge tools.";
+                readonly modeLabel: "Run";
+                readonly modes: {
+                    readonly once: "Once, now";
+                    readonly ongoing: "On a schedule";
+                };
+                readonly scheduleLabel: "Schedule";
+                readonly scheduleWeekly: "Weekly, Sundays at 3:45 AM";
+                readonly scheduleNightly: "Nightly at 3:45 AM";
+                readonly scheduleExpr: "Schedule ({expr})";
+                readonly timezoneLabel: "Time zone";
+                readonly optionsHeading: "What it reads";
+                readonly scopeLabel: "Conversations";
+                readonly scopeActive: "Active only";
+                readonly scopeAll: "Active and archived";
+                readonly sinceLabel: "Since";
+                readonly since: {
+                    readonly "7d": "Last 7 days";
+                    readonly "30d": "Last 30 days";
+                    readonly "90d": "Last 90 days";
+                    readonly all: "Any time";
+                    readonly today: "From today on (new items only)";
+                };
+                readonly meetingsLabel: "Granola meetings";
+                readonly meetingsMine: "Your meetings";
+                readonly meetingsAll: "Every meeting you can read";
+                readonly sentLabel: "Also read mail you sent";
+                readonly userTokenLabel: "Use your Slack user token as well";
+                readonly dmsLabel: "Include direct messages and group DMs";
+                readonly sourcesLabel: "Memory files";
+                readonly sources: {
+                    readonly "memory-md": "MEMORY.md";
+                    readonly "daily-notes": "Daily notes (memory/YYYY-MM-DD.md)";
+                    readonly dreams: "Dreaming diary (DREAMS.md)";
+                };
+                readonly runMessageLabel: "Run instructions";
+                readonly runMessageHint: "This message is sent each run. Edit it only when you need different instructions.";
+                readonly resetMessage: "Use generated message";
+                readonly saveStart: "Continue";
+                readonly saveSettings: "Save settings";
+                readonly saved: "Scribe settings saved.";
+                readonly started: "Scribe started.";
+                readonly runStarted: "Run requested.";
+            };
             readonly status: {
                 readonly available: "Available";
                 readonly starting: "Starting";
@@ -456,6 +545,16 @@ export declare const enMessages: {
             };
             readonly reported: "Scribe reported: {summary}";
             readonly runs: {
+                readonly heading: "Recent runs";
+                readonly empty: "No runs yet";
+                readonly noAutomation: "This scribe has no automation yet, so it has no runs.";
+                readonly viewConversation: "View conversation";
+                readonly statuses: {
+                    readonly ok: "Succeeded";
+                    readonly error: "Failed";
+                    readonly skipped: "Skipped";
+                    readonly unknown: "Finished";
+                };
                 readonly failedOne: "{count} of {total} recent run failed";
                 readonly failed: "{count} of {total} recent runs failed";
                 readonly skippedOne: "{count} of {total} recent run skipped";

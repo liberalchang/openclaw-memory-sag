@@ -45,6 +45,7 @@ export declare function selectMessages(locale: string): {
                 readonly library: string;
                 readonly search: string;
                 readonly explore: string;
+                readonly scribes: string;
                 readonly settings: string;
             };
             readonly agentLabel: string;
@@ -413,6 +414,94 @@ export declare function selectMessages(locale: string): {
             readonly missingLink: string;
         };
         readonly scribes: {
+            readonly heading: string;
+            readonly subheading: string;
+            readonly titles: {
+                readonly "claim-consolidation": string;
+                readonly conversations: string;
+                readonly granola: string;
+                readonly mail: string;
+                readonly memory: string;
+                readonly slack: string;
+            };
+            readonly empty: {
+                readonly title: string;
+                readonly body: string;
+            };
+            readonly card: {
+                readonly lastResult: string;
+                readonly noResult: string;
+                readonly dependsOn: string;
+                readonly dependencyBlocked: string;
+                readonly dependencyChannel: string;
+                readonly blockedBadge: string;
+                readonly updateAvailable: string;
+            };
+            readonly actions: {
+                readonly start: string;
+                readonly pause: string;
+                readonly resume: string;
+                readonly runNow: string;
+                readonly repair: string;
+                readonly settings: string;
+                readonly conversation: string;
+                readonly dependencies: string;
+            };
+            readonly confirm: {
+                readonly startTitle: string;
+                readonly startBody: string;
+                readonly startConfirm: string;
+                readonly runTitle: string;
+                readonly runBody: string;
+                readonly runConfirm: string;
+            };
+            readonly dialog: {
+                readonly startTitle: string;
+                readonly settingsTitle: string;
+                readonly description: string;
+                readonly modeLabel: string;
+                readonly modes: {
+                    readonly once: string;
+                    readonly ongoing: string;
+                };
+                readonly scheduleLabel: string;
+                readonly scheduleWeekly: string;
+                readonly scheduleNightly: string;
+                readonly scheduleExpr: string;
+                readonly timezoneLabel: string;
+                readonly optionsHeading: string;
+                readonly scopeLabel: string;
+                readonly scopeActive: string;
+                readonly scopeAll: string;
+                readonly sinceLabel: string;
+                readonly since: {
+                    readonly "7d": string;
+                    readonly "30d": string;
+                    readonly "90d": string;
+                    readonly all: string;
+                    readonly today: string;
+                };
+                readonly meetingsLabel: string;
+                readonly meetingsMine: string;
+                readonly meetingsAll: string;
+                readonly sentLabel: string;
+                readonly userTokenLabel: string;
+                readonly dmsLabel: string;
+                readonly sourcesLabel: string;
+                readonly sources: {
+                    readonly "memory-md": string;
+                    readonly "daily-notes": string;
+                    readonly dreams: string;
+                };
+                readonly runMessageLabel: string;
+                readonly runMessageHint: string;
+                readonly resetMessage: string;
+                readonly saveStart: string;
+                readonly saveSettings: string;
+                readonly saved: string;
+                readonly started: string;
+                readonly runStarted: string;
+            };
             readonly status: {
                 readonly available: string;
                 readonly starting: string;
@@ -458,6 +547,16 @@ export declare function selectMessages(locale: string): {
             };
             readonly reported: string;
             readonly runs: {
+                readonly heading: string;
+                readonly empty: string;
+                readonly noAutomation: string;
+                readonly viewConversation: string;
+                readonly statuses: {
+                    readonly ok: string;
+                    readonly error: string;
+                    readonly skipped: string;
+                    readonly unknown: string;
+                };
                 readonly failedOne: string;
                 readonly failed: string;
                 readonly skippedOne: string;

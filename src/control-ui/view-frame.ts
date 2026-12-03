@@ -1,6 +1,11 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "../browser-contract.js";
 import type { BrowserFeatureClient } from "../host-compat/browser-sdk.js";
+import type {
+  ScribeDetection,
+  ScribeRun,
+  ScribeSnapshot,
+} from "../scribes/state.js";
 import { button, el } from "./dom.js";
 import { t } from "./i18n/index.js";
 import type {
@@ -108,6 +113,11 @@ export type SagViewState = {
   exploreSelectedId: string;
   exploreTimer?: ReturnType<typeof setTimeout>;
   exploreController?: { destroy: () => void };
+  /** The Scribes card whose run history is shown, empty when none is selected. */
+  selectedScribe: string;
+  scribeSnapshots: ScribeSnapshot[];
+  scribeDetection?: ScribeDetection;
+  scribeRuns: ScribeRun[];
 };
 
 export type SagUiController = {
@@ -189,6 +199,9 @@ export function createViewState(
     exploreMinScore: 0.05,
     exploreListMode: false,
     exploreSelectedId: "",
+    selectedScribe: "",
+    scribeSnapshots: [],
+    scribeRuns: [],
   };
 }
 
