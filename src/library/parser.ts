@@ -1,5 +1,5 @@
 import path from "node:path";
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, type ProcessEntitiesOptions } from "fast-xml-parser";
 import { unzipSync, type Unzipped } from "fflate";
 import { DEFAULT_MAX_PARSED_TEXT_BYTES } from "../config/defaults.js";
 
@@ -75,18 +75,25 @@ const RE_CODING_CHARSET = /coding[:=]\s*([a-zA-Z0-9._-]+)/i;
 const RE_CJK_CHAR = /[\u4e00-\u9fff]/;
 
 function createXmlParser(): XMLParser {
+  // fast-xml-parser@5.12.1 reads `processEntities.appliesTo` in OptionsBuilder.js
+  // ("external" limits expansion counting to DOCTYPE/external entities so >1,000
+  // standard XML/HTML/numeric entities decode cleanly), though `fxp.d.ts` omits it.
+  const processEntities = {
+    enabled: true,
+    maxEntityCount: 64,
+    maxTotalExpansions: 1000,
+    maxExpandedLength: 200_000,
+    appliesTo: "external",
+  } as ProcessEntitiesOptions;
+
   return new XMLParser({
     preserveOrder: true,
     ignoreAttributes: false,
     attributeNamePrefix: "@_",
     trimValues: false,
     parseTagValue: false,
-    processEntities: {
-      enabled: true,
-      maxEntityCount: 64,
-      maxTotalExpansions: 1000,
-      maxExpandedLength: 200_000,
-    },
+    htmlEntities: true,
+    processEntities,
   });
 }
 

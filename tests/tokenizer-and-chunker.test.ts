@@ -139,5 +139,16 @@ describe("CJK+Porter tokenizer and structure-aware chunker", () => {
     const pdfChunks = buildStructuredChunks("[Page 1]\n第一页正文\n\n[Page 2]\n第二页正文", { ext: ".pdf" });
     expect(pdfChunks.some((c) => c.span.page === 1 && c.text.includes("第一页正文"))).toBe(true);
     expect(pdfChunks.some((c) => c.span.page === 2 && c.text.includes("第二页正文"))).toBe(true);
+
+    // Non-Markdown files starting with `---` must preserve their leading lines
+    const multiDocYaml = ["---", "service: nav-core", "---", "---", "service: fleet-ctrl"].join("\n");
+    const yamlChunks = buildStructuredChunks(multiDocYaml, { ext: ".yaml" });
+    expect(yamlChunks.some((c) => c.text.includes("nav-core"))).toBe(true);
+    expect(yamlChunks[0]!.span.startLine).toBe(1);
+
+    const dashedTxt = ["---", "header-line-preserved", "---", "body"].join("\n");
+    const txtChunks = buildStructuredChunks(dashedTxt, { ext: ".txt" });
+    expect(txtChunks.some((c) => c.text.includes("header-line-preserved"))).toBe(true);
+    expect(txtChunks[0]!.span.startLine).toBe(1);
   });
 });

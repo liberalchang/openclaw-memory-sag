@@ -27,6 +27,29 @@ function buildTextPdf(text: string): Buffer {
   return Buffer.from(pdf, "utf8");
 }
 
+function buildScannedImageOnlyPdf(): Buffer {
+  const stream = "q 100 0 0 100 50 600 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q";
+  const objs = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n",
+    `4 0 obj\n<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream\nendobj\n`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const obj of objs) {
+    offsets.push(Buffer.byteLength(pdf, "latin1"));
+    pdf += obj;
+  }
+  const xrefPos = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i += 1) {
+    pdf += `${String(offsets[i]!).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(pdf, "latin1");
+}
+
 describe("zero-LLM multi-format document parser", () => {
   it("extracts DOCX, XLSX, PPTX, EPUB text and flags corrupt ZIPs as error without throwing", async () => {
     const docx = Buffer.from(zipSync({
@@ -93,6 +116,39 @@ describe("zero-LLM multi-format document parser", () => {
     expect(epubRes.normalizedText).toContain("第一章");
     expect(epubRes.normalizedText).toContain("调度系统架构说明");
 
+    // Large OOXML with >1,500 standard entities, numeric refs (&#8212;, &#10;), and EPUB &nbsp;
+    const manyAmps = "&amp; ".repeat(1505);
+    const entityDocx = Buffer.from(zipSync({
+      "word/document.xml": strToU8(
+        `<w:document><w:body><w:p><w:r><w:t>${manyAmps}A&#8212;B&#10;C</w:t></w:r></w:p></w:body></w:document>`,
+      ),
+    }));
+    const entityDocxRes = await parseLibraryDocument(entityDocx, "entities.docx");
+    expect(entityDocxRes.parseStatus).toBe("ready");
+    expect(entityDocxRes.normalizedText).toContain("& A—B\nC");
+    expect(entityDocxRes.normalizedText).not.toContain("&amp;");
+    expect(entityDocxRes.normalizedText).not.toContain("&#8212;");
+
+    const entityEpub = Buffer.from(zipSync({
+      "OEBPS/chap1.xhtml": strToU8(
+        `<html><body><p>Alpha&nbsp;Beta&#8212;Gamma</p></body></html>`,
+      ),
+    }));
+    const entityEpubRes = await parseLibraryDocument(entityEpub, "entities.epub");
+    expect(entityEpubRes.parseStatus).toBe("ready");
+    expect(entityEpubRes.normalizedText).toContain("Alpha Beta—Gamma");
+    expect(entityEpubRes.normalizedText).not.toContain("&nbsp;");
+
+    // DOCTYPE entity expansion bomb must still be blocked cleanly as error without throwing
+    const bombDocx = Buffer.from(zipSync({
+      "word/document.xml": strToU8(
+        `<!DOCTYPE doc [<!ENTITY boom "aaaaaaaaaa">]><w:document><w:body><w:p><w:r><w:t>${"&boom;".repeat(1200)}</w:t></w:r></w:p></w:body></w:document>`,
+      ),
+    }));
+    const bombRes = await parseLibraryDocument(bombDocx, "bomb.docx");
+    expect(bombRes.parseStatus).toBe("error");
+    expect(bombRes.issue).toMatch(/expansion|limit/i);
+
     // Review Focus #5: corrupt Office ZIP must not throw
     const bad = await parseLibraryDocument(Buffer.from("not-a-zip"), "broken.xlsx");
     expect(bad.parseStatus).toBe("error");
@@ -106,7 +162,14 @@ describe("zero-LLM multi-format document parser", () => {
     expect(readyPdf.pageCount).toBe(1);
     expect(readyPdf.normalizedText).toContain("AGV Navigation Specification");
 
-    // Minimal valid empty/image-stream PDF skeleton with zero extractable text
+    // Strict verification: valid image-only PDF with zero text must be classified as needs_ocr
+    const scannedImagePdf = buildScannedImageOnlyPdf();
+    const scannedRes = await parseLibraryDocument(scannedImagePdf, "scan-image-only.pdf");
+    expect(scannedRes.parseStatus).toBe("needs_ocr");
+    expect(scannedRes.pageCount).toBe(1);
+    expect(scannedRes.normalizedText.trim()).toBe("");
+
+    // Malformed minimal PDF skeleton must never throw
     const minimalPdf = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>endobj\nxref\n0 4\n0000000000 65535 f \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n0\n%%EOF");
     const res = await parseLibraryDocument(minimalPdf, "scanned.pdf");
     expect(["needs_ocr", "error"]).toContain(res.parseStatus);

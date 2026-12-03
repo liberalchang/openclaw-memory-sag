@@ -174,10 +174,7 @@ function splitSourceLines(text, ext) {
     return lines;
 }
 function findFrontmatterEndLine(lines, ext) {
-    if (lines.length < 2) {
-        return 0;
-    }
-    if (!isMarkdownLikeExt(ext) && lines[0].raw.trim() !== "---") {
+    if (lines.length < 2 || !isMarkdownLikeExt(ext)) {
         return 0;
     }
     if (lines[0].raw.trim() !== "---") {

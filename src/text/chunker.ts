@@ -239,10 +239,7 @@ function splitSourceLines(text: string, ext: string): SourceLine[] {
 }
 
 function findFrontmatterEndLine(lines: readonly SourceLine[], ext: string): number {
-  if (lines.length < 2) {
-    return 0;
-  }
-  if (!isMarkdownLikeExt(ext) && lines[0]!.raw.trim() !== "---") {
+  if (lines.length < 2 || !isMarkdownLikeExt(ext)) {
     return 0;
   }
   if (lines[0]!.raw.trim() !== "---") {

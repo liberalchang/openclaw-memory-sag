@@ -54,18 +54,24 @@ const RE_META_CHARSET = /<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i;
 const RE_CODING_CHARSET = /coding[:=]\s*([a-zA-Z0-9._-]+)/i;
 const RE_CJK_CHAR = /[\u4e00-\u9fff]/;
 function createXmlParser() {
+    // fast-xml-parser@5.12.1 reads `processEntities.appliesTo` in OptionsBuilder.js
+    // ("external" limits expansion counting to DOCTYPE/external entities so >1,000
+    // standard XML/HTML/numeric entities decode cleanly), though `fxp.d.ts` omits it.
+    const processEntities = {
+        enabled: true,
+        maxEntityCount: 64,
+        maxTotalExpansions: 1000,
+        maxExpandedLength: 200_000,
+        appliesTo: "external",
+    };
     return new XMLParser({
         preserveOrder: true,
         ignoreAttributes: false,
         attributeNamePrefix: "@_",
         trimValues: false,
         parseTagValue: false,
-        processEntities: {
-            enabled: true,
-            maxEntityCount: 64,
-            maxTotalExpansions: 1000,
-            maxExpandedLength: 200_000,
-        },
+        htmlEntities: true,
+        processEntities,
     });
 }
 function getNodeTag(node) {
