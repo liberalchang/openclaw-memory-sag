@@ -51,6 +51,12 @@ export class StorageClient {
     createRelationship(access, input) {
         return this.callWithAccess("createRelationship", access, { input });
     }
+    publishBatch(access, input) {
+        return this.callWithAccess("publishBatch", access, { input });
+    }
+    sourceCheck(access, input) {
+        return this.callWithAccess("sourceCheck", access, { input });
+    }
     annotate(access, input) {
         return this.callWithAccess("annotate", access, { input });
     }

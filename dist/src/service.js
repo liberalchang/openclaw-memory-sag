@@ -924,6 +924,24 @@ export function createMemorySagService(api, events, options) {
                 id: res.id,
             });
         },
+        async publish_batch(input, context) {
+            const access = await resolveContextAccess(context, { write: true });
+            const initialized = await checkStoreExists(access.storeKey);
+            if (!initialized) {
+                throw new Error("Store is not initialized; batch publication requires an existing Vault.");
+            }
+            const res = await runOnStore(access, (client, pinned) => client.publishBatch(pinned, input));
+            return maybeProject(context, "publish_batch", res);
+        },
+        async source_check(input, context) {
+            const access = await resolveContextAccess(context, { write: false });
+            const initialized = await checkStoreExists(access.storeKey);
+            if (!initialized) {
+                throw new Error("Store is not initialized; source check requires an existing Vault.");
+            }
+            const res = await runOnStore(access, (client, pinned) => client.sourceCheck(pinned, input));
+            return maybeProject(context, "source_check", res);
+        },
         async annotate(input, context) {
             const access = await resolveContextAccess(context, { write: true });
             const res = await runOnStore(access, (client, pinned) => client.annotate(pinned, input));

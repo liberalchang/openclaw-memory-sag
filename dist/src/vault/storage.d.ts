@@ -1,11 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { type VaultAccess } from "../access.js";
+import { type PublishBatchInput, type PublishBatchOutput, type SourceCheckInput, type SourceCheckOutput } from "./batch.js";
 import { type GitStatusSnapshot } from "./git-history.js";
 import { computeLifecycleImpact } from "./lifecycle.js";
 import { type EvidencePreview, type ReconcileEvidenceInput } from "./evidence-reconcile.js";
 import { type AssertionOrigin, type ClaimKind, type LoadedRecord, type RecordKind, type VaultEvidence } from "./model.js";
 import { type MergeInput, type RecallInput, type SupersedeInput, type UnmergeInput, type VerifyInput, type VerifyOutput } from "./lifecycle-ops.js";
 export type { MergeInput, RecallInput, RecallSet, RecordFence, SupersedeInput, UnmergeInput, VerifyInput, VerifyOutput, VerifyRecordExpectation, } from "./lifecycle-ops.js";
+export type { PublishBatchInput, PublishBatchOutput, PublishBatchReport, PublishBatchReportItem, SourceCheckInput, SourceCheckOutput, SourceIdentity, } from "./batch.js";
 import { type AnnotationChanges } from "./structured-ops.js";
 import { type OntologyViewInput, type OntologyViewOutput } from "../ontology/view.js";
 import { type ScanIssue } from "./scanner.js";
@@ -39,7 +41,7 @@ export type VaultReceipt = {
     hash: string;
     at: string;
     message: string;
-    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall" | "createRelationship" | "annotate" | "extractSection" | "reconcileEvidence";
+    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall" | "createRelationship" | "annotate" | "extractSection" | "reconcileEvidence" | "publishBatch";
     items?: Array<{
         key: string;
         id: string;
@@ -409,6 +411,10 @@ export declare class VaultStorage {
     private assertWritable;
     private scopeDir;
     private bindingKey;
+    private readSourceReceiptRow;
+    private writeSourceReceiptRow;
+    /** Reject a batch accept when the source receipt moved after validation. */
+    private assertSourceFence;
     private findMutationRow;
     private enqueueGitChanges;
     private recordHistoryAndObservation;
@@ -422,6 +428,14 @@ export declare class VaultStorage {
     savePage(access: VaultStorageAccess, input: SavePageInput): Promise<VaultReceipt>;
     /** Atomically capture 1-20 atomic Claims (`remember`), resolving subjects and deduplicating repeats. */
     remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput>;
+    /**
+     * Publish 1-25 page/claim/relationship creates atomically. Every item is validated and
+     * built against one scan before a single `acceptAndSettle`; any failure writes nothing.
+     */
+    publishBatch(access: VaultStorageAccess, input: PublishBatchInput): Promise<PublishBatchOutput>;
+    private batchReport;
+    /** Read the latest batch receipt for a source identity, or report `missing`. */
+    sourceCheck(access: VaultStorageAccess, input: SourceCheckInput): Promise<SourceCheckOutput>;
     /** Perform a targeted body edit on an existing active Page via optimistic lock and 5-stage publish. */
     editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
     /**

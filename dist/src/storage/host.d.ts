@@ -3,7 +3,7 @@ import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/ancho
 import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
-import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type MergeInput, type MergeOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
+import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
@@ -125,6 +125,10 @@ export declare class StorageHost {
     remember(access: VaultStorageAccess, input: RememberInput): Promise<import("../vault/storage.js").RememberOutput>;
     /** Create an evidenced Relationship and refresh derived indexes after a published change. */
     createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
+    /** Publish a batch atomically and refresh derived indexes after a published change. */
+    publishBatch(access: VaultStorageAccess, input: PublishBatchInput): Promise<PublishBatchOutput>;
+    /** Read the last batch receipt for a source identity without changing state. */
+    sourceCheck(access: VaultStorageAccess, input: SourceCheckInput): Promise<SourceCheckOutput>;
     /** Annotate metadata and refresh derived indexes after a published change. */
     annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput>;
     /** Move one section and refresh derived indexes after a published change. */

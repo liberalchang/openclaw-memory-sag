@@ -38,6 +38,8 @@ import {
   type ExtractSectionOutput,
   type MergeInput,
   type MergeOutput,
+  type PublishBatchInput,
+  type PublishBatchOutput,
   type RecallInput,
   type RecallOutput,
   type ReconcileEvidenceInput,
@@ -47,6 +49,8 @@ import {
   type RelinkOutput,
   type RememberInput,
   type SavePageInput,
+  type SourceCheckInput,
+  type SourceCheckOutput,
   type SupersedeInput,
   type SupersedeOutput,
   type UnmergeInput,
@@ -443,6 +447,42 @@ export class StorageHost {
       this.emitChanged(scope, "createRelationship", { id: out.id });
     }
     return out;
+  }
+
+  /** Publish a batch atomically and refresh derived indexes after a published change. */
+  async publishBatch(
+    access: VaultStorageAccess,
+    input: PublishBatchInput,
+  ): Promise<PublishBatchOutput> {
+    const out = await this.vault.publishBatch(access, input);
+    if (out.receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(
+        access,
+        "publishBatch",
+        `Published batch ${out.receipt.requestId}: ${out.report.items.length} item(s)`,
+        {
+          requestId: out.receipt.requestId,
+          keys: out.report.items.map((item) => item.key),
+          ids: out.report.items.map((item) => item.id),
+          source: out.report.source?.state,
+        },
+      );
+      await this.syncIndex(access);
+      this.emitChanged(scope, "publishBatch", {
+        requestId: out.receipt.requestId,
+        ids: out.report.items.map((item) => item.id),
+      });
+    }
+    return out;
+  }
+
+  /** Read the last batch receipt for a source identity without changing state. */
+  async sourceCheck(
+    access: VaultStorageAccess,
+    input: SourceCheckInput,
+  ): Promise<SourceCheckOutput> {
+    return this.vault.sourceCheck(access, input);
   }
 
   /** Annotate metadata and refresh derived indexes after a published change. */

@@ -38,6 +38,10 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.remember(access, args.input);
         case "createRelationship":
             return activeHost.createRelationship(access, args.input);
+        case "publishBatch":
+            return activeHost.publishBatch(access, args.input);
+        case "sourceCheck":
+            return activeHost.sourceCheck(access, args.input);
         case "annotate":
             return activeHost.annotate(access, args.input);
         case "extractSection":

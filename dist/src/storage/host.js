@@ -257,6 +257,29 @@ export class StorageHost {
         }
         return out;
     }
+    /** Publish a batch atomically and refresh derived indexes after a published change. */
+    async publishBatch(access, input) {
+        const out = await this.vault.publishBatch(access, input);
+        if (out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "publishBatch", `Published batch ${out.receipt.requestId}: ${out.report.items.length} item(s)`, {
+                requestId: out.receipt.requestId,
+                keys: out.report.items.map((item) => item.key),
+                ids: out.report.items.map((item) => item.id),
+                source: out.report.source?.state,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "publishBatch", {
+                requestId: out.receipt.requestId,
+                ids: out.report.items.map((item) => item.id),
+            });
+        }
+        return out;
+    }
+    /** Read the last batch receipt for a source identity without changing state. */
+    async sourceCheck(access, input) {
+        return this.vault.sourceCheck(access, input);
+    }
     /** Annotate metadata and refresh derived indexes after a published change. */
     async annotate(access, input) {
         const out = await this.vault.annotate(access, input);

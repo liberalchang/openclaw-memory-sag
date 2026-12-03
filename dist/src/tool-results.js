@@ -330,6 +330,23 @@ export function projectLeanToolResult(operation, fullResult) {
                 ontologyFingerprint: res.receipt.ontologyFingerprint,
             });
         }
+        case "publish_batch": {
+            const res = fullResult;
+            return stripUndefined({
+                ok: res.ok,
+                requestId: res.receipt.requestId,
+                state: res.receipt.state,
+                id: res.receipt.id,
+                path: res.receipt.path,
+                revision: res.receipt.revision,
+                hash: res.receipt.hash,
+                message: res.receipt.message,
+                report: res.report,
+                ontologyFingerprint: res.receipt.ontologyFingerprint,
+            });
+        }
+        case "source_check":
+            return fullResult;
         default:
             return fullResult;
     }

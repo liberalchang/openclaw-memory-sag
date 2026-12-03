@@ -8,6 +8,7 @@ import { DEFAULT_HUB_PERCENTILE } from "../config/defaults.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { ensureStateSchema } from "../storage/state-schema.js";
+import { assignBatchIds, planBatchRecords, resolveBatchRefs, validateBatchInput, } from "./batch.js";
 import { GitHistory, buildGitCheckpointToken } from "./git-history.js";
 import { applyLifecycleGuards, buildLifecycleRevision, buildPageLinkGraph, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, mergeRedirects, observeWithdrawalsAndGuards, pageSections, readWithdrawnIds, referenceIds, releaseSupersessionGuards, resolveBodyLinkIds, } from "./lifecycle.js";
 import { buildEvidenceRevision, descriptorCount, } from "./evidence-reconcile.js";
@@ -277,6 +278,34 @@ export class VaultStorage {
     }
     bindingKey(scope) {
         return `${this.vaultId}:${partitionKey(scope)}`;
+    }
+    readSourceReceiptRow(binding, provider, key) {
+        return this.db
+            .prepare("SELECT provider, key, sha256, request_id, receipt_json, at FROM source_receipts_v1 WHERE binding = ? AND provider = ? AND key = ?")
+            .get(binding, provider, key);
+    }
+    writeSourceReceiptRow(binding, source, requestId, receipt) {
+        this.db
+            .prepare(`INSERT INTO source_receipts_v1 (binding, provider, key, sha256, request_id, receipt_json, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(binding, provider, key) DO UPDATE SET
+           sha256 = excluded.sha256,
+           request_id = excluded.request_id,
+           receipt_json = excluded.receipt_json,
+           at = excluded.at`)
+            .run(binding, source.provider, source.key, source.sha256, requestId, JSON.stringify(receipt), new Date().toISOString());
+    }
+    /** Reject a batch accept when the source receipt moved after validation. */
+    assertSourceFence(fence) {
+        const row = this.readSourceReceiptRow(fence.binding, fence.provider, fence.key);
+        if (fence.expectedPreviousRequestId !== undefined) {
+            if (!row || row.request_id !== fence.expectedPreviousRequestId) {
+                throw new Error("Source changed during validation; no batch accepted.");
+            }
+        }
+        else if (row) {
+            throw new Error("Source changed during validation; no batch accepted.");
+        }
     }
     findMutationRow(scope, requestId) {
         return this.db
@@ -557,6 +586,7 @@ export class VaultStorage {
             ...(params.recordIds ? { recordIds: params.recordIds } : {}),
             ...(params.rememberItems ? { rememberItems: params.rememberItems } : {}),
             ...(params.releaseGuards?.length ? { releaseGuards: params.releaseGuards } : {}),
+            ...(params.sourceReceipt ? { sourceReceipt: params.sourceReceipt } : {}),
         };
         this.hook("before-accept");
         params.access.assertCurrent();
@@ -570,6 +600,9 @@ export class VaultStorage {
             }
             this.assertReadable();
             this.verifyIdentityFence();
+            if (params.sourceFence) {
+                this.assertSourceFence(params.sourceFence);
+            }
             this.db
                 .prepare("INSERT INTO mutations (scope, request, intent, state, plan, receipt) VALUES (?, ?, ?, 'accepted', ?, ?)")
                 .run(scope, params.requestId, params.intent, JSON.stringify(plan), JSON.stringify(receipt));
@@ -635,6 +668,9 @@ export class VaultStorage {
                 }
                 for (const rec of plan.records) {
                     this.recordHistoryAndObservation(scope, rec, "agent", plan.agentId);
+                }
+                if (plan.sourceReceipt) {
+                    this.writeSourceReceiptRow(plan.sourceReceipt.binding, plan.sourceReceipt.source, plan.sourceReceipt.requestId, receipt);
                 }
                 const gitChanges = plan.ops
                     .filter((op) => op.path !== "vault.json")
@@ -1089,6 +1125,190 @@ export class VaultStorage {
             recordIds,
             rememberItems: decisions,
             receipt,
+        };
+    }
+    /**
+     * Publish 1-25 page/claim/relationship creates atomically. Every item is validated and
+     * built against one scan before a single `acceptAndSettle`; any failure writes nothing.
+     */
+    async publishBatch(access, input) {
+        this.assertWritable(access);
+        validateBatchInput(input);
+        if (input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const binding = this.bindingKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "publishBatch", input }));
+        const prior = this.findMutationRow(scope, input.requestId);
+        if (prior) {
+            if (prior.intent !== intent) {
+                throw new Error(`Request ID "${input.requestId}" already belongs to a different payload; reuse only the identical payload.`);
+            }
+            const receipt = await this.resumeMutation(access, input.requestId);
+            return {
+                ok: receipt.state === "published",
+                receipt,
+                report: this.batchReport(input, receipt),
+            };
+        }
+        let sourceState;
+        if (input.source) {
+            const row = this.readSourceReceiptRow(binding, input.source.provider, input.source.key);
+            if (row && row.sha256 === input.source.sha256) {
+                const receipt = JSON.parse(row.receipt_json);
+                return {
+                    ok: true,
+                    receipt,
+                    report: this.batchReport(input, receipt, {
+                        state: "unchanged",
+                        requestId: row.request_id,
+                    }),
+                };
+            }
+            if (row) {
+                if (input.expectedPreviousRequestId !== row.request_id) {
+                    throw new Error(`Source changed; reconcile the previous receipt and supply its requestId as expectedPreviousRequestId. No batch accepted.`);
+                }
+                sourceState = "changed";
+            }
+            else {
+                if (input.expectedPreviousRequestId) {
+                    throw new Error("expectedPreviousRequestId requires an existing source receipt; no batch accepted.");
+                }
+                sourceState = "missing";
+            }
+        }
+        else if (input.expectedPreviousRequestId) {
+            throw new Error("expectedPreviousRequestId requires source identity.");
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before publishing a batch.");
+        }
+        const ids = assignBatchIds(input.items);
+        const resolved = input.items.map((item) => ({
+            key: item.key,
+            kind: item.kind,
+            input: resolveBatchRefs(item.kind, item.input, ids),
+        }));
+        const occupied = new Set();
+        const resolvePath = (directory, title, id) => {
+            const rel = buildSlugPath(directory, title, id, (candidate) => occupied.has(candidate) ||
+                fs.existsSync(path.join(this.scopeDir(access.scope), candidate)));
+            occupied.add(rel);
+            return rel;
+        };
+        const eligible = computeEligibleVaultRecords(scan.records, readWithdrawnIds(this.db, binding), false);
+        const now = new Date().toISOString();
+        const plan = planBatchRecords(resolved, ids, {
+            scope: access.scope,
+            now,
+            agentId: access.agentId,
+            requestId: input.requestId,
+            ontology: scan.ontology,
+            existing: eligible,
+            hubPercentile: this.hubPercentile,
+            defaultAttribution: `Conversation memory (${access.agentId})`,
+            resolvePath,
+        });
+        const ops = [];
+        for (const [relPath, raw] of Object.entries(plan.artifacts)) {
+            ops.push({ path: `${scope}/${relPath}`, before: null, after: raw, role: "artifact" });
+        }
+        for (const record of plan.records) {
+            ops.push({ path: `${scope}/${record.path}`, before: null, after: record.raw, role: "record" });
+        }
+        const preview = await this.scanPartition(access, {
+            overlayRecords: plan.records,
+            overlayArtifacts: plan.artifacts,
+            skipObserve: true,
+        });
+        const validated = plan.records.map((record) => {
+            const checked = preview.records.find((candidate) => candidate.path === record.path);
+            if (!checked || !checked.valid) {
+                const errs = preview.issues
+                    .filter((issue) => issue.path === record.path)
+                    .map((issue) => `${issue.code}: ${issue.message}`)
+                    .join("; ");
+                throw new Error(`Batch validation failed for "${record.path}": ${errs || "invalid record"}`);
+            }
+            return checked;
+        });
+        const report = {
+            items: validated.map((record, index) => ({
+                key: input.items[index].key,
+                kind: input.items[index].kind,
+                id: record.id,
+                revision: record.revision,
+                hash: record.hash,
+            })),
+            ...(input.source ? { source: { state: sourceState, requestId: input.requestId } } : {}),
+        };
+        const receipt = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "publishBatch",
+            primaryRecord: validated[0],
+            allRecords: validated,
+            ops,
+            ontologyFingerprint: scan.ontologyFingerprint,
+            report,
+            ...(input.source
+                ? {
+                    sourceFence: {
+                        binding,
+                        provider: input.source.provider,
+                        key: input.source.key,
+                        ...(input.expectedPreviousRequestId
+                            ? { expectedPreviousRequestId: input.expectedPreviousRequestId }
+                            : {}),
+                    },
+                    sourceReceipt: { binding, source: input.source, requestId: input.requestId },
+                }
+                : {}),
+        });
+        return { ok: receipt.state === "published", receipt, report };
+    }
+    batchReport(input, receipt, source) {
+        const items = (receipt.items ?? []).map((row, index) => {
+            const item = input.items[index];
+            return {
+                key: item?.key ?? row.key,
+                kind: item?.kind ?? "page",
+                id: row.id,
+                revision: row.revision,
+                hash: row.hash,
+            };
+        });
+        return { items, ...(source ? { source } : {}) };
+    }
+    /** Read the latest batch receipt for a source identity, or report `missing`. */
+    async sourceCheck(access, input) {
+        access.assertCurrent();
+        if (!input.provider.trim() ||
+            input.provider.length > 80 ||
+            !input.key.trim() ||
+            input.key.length > 300 ||
+            !/^[a-f0-9]{64}$/.test(input.sha256)) {
+            throw new Error("Invalid source identity.");
+        }
+        this.verifyIdentityFence();
+        this.assertReadable();
+        const row = this.readSourceReceiptRow(this.bindingKey(access.scope), input.provider, input.key);
+        access.assertCurrent();
+        if (!row) {
+            return {
+                state: "missing",
+                receipt: null,
+                message: "No batch source receipt in this scope. Legacy individual writes are not registered; resolve existing records before creating anything.",
+            };
+        }
+        return {
+            state: row.sha256 === input.sha256 ? "unchanged" : "changed",
+            receipt: JSON.parse(row.receipt_json),
+            message: "Receipt is publication history, not proof outputs remain current. Verify its IDs; never recreate withdrawn or superseded outputs. Changed source bytes require explicit reconciliation.",
         };
     }
     /** Perform a targeted body edit on an existing active Page via optimistic lock and 5-stage publish. */

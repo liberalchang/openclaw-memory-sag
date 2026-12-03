@@ -390,8 +390,25 @@ export function ensureChronicleSchema(db: DatabaseSync): void {
   `);
 }
 
+/** Idempotently create the rebuildable batch source-receipt projection table. */
+export function ensureSourceReceiptsSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS source_receipts_v1 (
+      binding TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      key TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      at TEXT NOT NULL,
+      PRIMARY KEY(binding, provider, key)
+    ) STRICT;
+  `);
+}
+
 /** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export function ensureStateSchema(db: DatabaseSync): void {
   ensureDatabaseSchema(db, STATE_SCHEMA);
   ensureChronicleSchema(db);
+  ensureSourceReceiptsSchema(db);
 }

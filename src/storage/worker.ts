@@ -14,12 +14,14 @@ import type {
   EvidenceReadInput,
   ExtractSectionInput,
   MergeInput,
+  PublishBatchInput,
   RecallInput,
   ReconcileEvidenceInput,
   RecordsQueryInput,
   RelinkInput,
   RememberInput,
   SavePageInput,
+  SourceCheckInput,
   SupersedeInput,
   UnmergeInput,
   VerifyInput,
@@ -95,6 +97,10 @@ async function dispatchRpc(
       return activeHost.remember(access!, args.input as RememberInput);
     case "createRelationship":
       return activeHost.createRelationship(access!, args.input as CreateRelationshipInput);
+    case "publishBatch":
+      return activeHost.publishBatch(access!, args.input as PublishBatchInput);
+    case "sourceCheck":
+      return activeHost.sourceCheck(access!, args.input as SourceCheckInput);
     case "annotate":
       return activeHost.annotate(access!, args.input as AnnotateInput);
     case "extractSection":

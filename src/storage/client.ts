@@ -17,6 +17,8 @@ import type {
   ExtractSectionOutput,
   MergeInput,
   MergeOutput,
+  PublishBatchInput,
+  PublishBatchOutput,
   RecallInput,
   RecallOutput,
   ReconcileEvidenceInput,
@@ -27,6 +29,8 @@ import type {
   RememberInput,
   RememberOutput,
   SavePageInput,
+  SourceCheckInput,
+  SourceCheckOutput,
   SupersedeInput,
   SupersedeOutput,
   UnmergeInput,
@@ -151,6 +155,20 @@ export class StorageClient implements StoreClientLike {
     input: CreateRelationshipInput,
   ): Promise<CreateRelationshipOutput> {
     return this.callWithAccess("createRelationship", access, { input });
+  }
+
+  publishBatch(
+    access: VaultStorageAccess,
+    input: PublishBatchInput,
+  ): Promise<PublishBatchOutput> {
+    return this.callWithAccess("publishBatch", access, { input });
+  }
+
+  sourceCheck(
+    access: VaultStorageAccess,
+    input: SourceCheckInput,
+  ): Promise<SourceCheckOutput> {
+    return this.callWithAccess("sourceCheck", access, { input });
   }
 
   annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput> {

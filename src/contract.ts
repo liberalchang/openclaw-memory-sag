@@ -171,6 +171,7 @@ const VaultReceiptSchema = Type.Object({
       Type.Literal("annotate"),
       Type.Literal("extractSection"),
       Type.Literal("reconcileEvidence"),
+      Type.Literal("publishBatch"),
     ]),
   ),
   items: Type.Optional(
@@ -229,8 +230,51 @@ const VaultReceiptSchema = Type.Object({
   ),
 });
 
-const SupportedBasisSchema = Type.Object(
+const BatchReportSchema = Type.Object(
   {
+    items: Type.Array(
+      Type.Object(
+        {
+          key: Type.String(),
+          kind: Type.Union([
+            Type.Literal("page"),
+            Type.Literal("claim"),
+            Type.Literal("relationship"),
+          ]),
+          id: Type.String(),
+          revision: Type.Integer(),
+          hash: Type.String(),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    source: Type.Optional(
+      Type.Object(
+        {
+          state: Type.Union([
+            Type.Literal("missing"),
+            Type.Literal("unchanged"),
+            Type.Literal("changed"),
+          ]),
+          requestId: Type.String(),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const SourceIdentitySchema = Type.Object(
+  {
+    provider: Type.String({ minLength: 1, maxLength: 80 }),
+    key: Type.String({ minLength: 1, maxLength: 300 }),
+    sha256: Sha256Schema,
+  },
+  { additionalProperties: false },
+);
+
+const SupportedBasisSchema = Type.Object({
     basis: Type.String({ minLength: 1, maxLength: 1000 }),
     evidence: Type.Array(VaultEvidenceInputSchema, { minItems: 1, maxItems: 20 }),
   },
@@ -1725,6 +1769,80 @@ export const contract = defineContract({
         ok: Type.Boolean(),
         receipt: VaultReceiptSchema,
         id: Type.String(),
+      }),
+    },
+
+    publish_batch: {
+      kind: "action",
+      description:
+        "Create 1-25 Pages, Claims, and Relationships in one atomic publication with @key references and source coordination.",
+      tool: {
+        name: "sag_publish_batch",
+        description:
+          "Atomically create up to 25 pages, claims, and relationships; any item failure writes nothing.",
+        sideEffecting: true,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          requestId: Type.String({ minLength: 8, maxLength: 128 }),
+          expectedVaultId: Type.String({ maxLength: 128 }),
+          expectedOntologyFingerprint: Sha256Schema,
+          source: Type.Optional(SourceIdentitySchema),
+          expectedPreviousRequestId: Type.Optional(
+            Type.String({ minLength: 8, maxLength: 128 }),
+          ),
+          items: Type.Array(
+            Type.Object(
+              {
+                key: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,39}$" }),
+                kind: Type.Union([
+                  Type.Literal("page"),
+                  Type.Literal("claim"),
+                  Type.Literal("relationship"),
+                ]),
+                input: Type.Object(
+                  {},
+                  {
+                    additionalProperties: true,
+                    description:
+                      "The sag_save_page, sag_create_claim or sag_create_relationship input for this kind, without requestId, expectedVaultId, expectedOntologyFingerprint or source. Typed ID fields and body wikilinks also accept @key.",
+                  },
+                ),
+              },
+              { additionalProperties: false },
+            ),
+            { minItems: 1, maxItems: 25 },
+          ),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({
+        ok: Type.Boolean(),
+        receipt: VaultReceiptSchema,
+        report: BatchReportSchema,
+      }),
+    },
+
+    source_check: {
+      kind: "query",
+      description:
+        "Check the latest batch receipt for a source identity: missing, unchanged, or changed.",
+      tool: {
+        name: "sag_source_check",
+        description: "Return missing/unchanged/changed for a source identity and its last receipt.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: SourceIdentitySchema,
+      output: Type.Object({
+        state: Type.Union([
+          Type.Literal("missing"),
+          Type.Literal("unchanged"),
+          Type.Literal("changed"),
+        ]),
+        receipt: Type.Union([VaultReceiptSchema, Type.Null()]),
+        message: Type.String(),
       }),
     },
 

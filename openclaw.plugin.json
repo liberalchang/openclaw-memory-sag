@@ -48,6 +48,8 @@
       "sag_lifecycle",
       "sag_create_claim",
       "sag_create_relationship",
+      "sag_publish_batch",
+      "sag_source_check",
       "sag_annotate",
       "sag_ontology",
       "sag_relink",
@@ -217,6 +219,18 @@
         "coding"
       ],
       "sideEffecting": true
+    },
+    "sag_publish_batch": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_source_check": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
     },
     "sag_annotate": {
       "profiles": [
@@ -593,9 +607,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/b85de1d042377e26716cdd8478566bf32bec5508a7a5c492831d2687611edfd5/index.js",
+    "entry": "dist/control-ui/aa6692e9c5d6a7737994e86906906f1251c1307c62929ca1a5876799feb5080e/index.js",
     "styles": [
-      "dist/control-ui/b85de1d042377e26716cdd8478566bf32bec5508a7a5c492831d2687611edfd5/index.css"
+      "dist/control-ui/aa6692e9c5d6a7737994e86906906f1251c1307c62929ca1a5876799feb5080e/index.css"
     ]
   }
 }

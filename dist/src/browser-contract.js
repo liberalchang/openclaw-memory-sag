@@ -18,6 +18,8 @@ export const browserContract = {
         remember: { kind: "action" },
         create_claim: { kind: "action" },
         create_relationship: { kind: "action" },
+        publish_batch: { kind: "action" },
+        source_check: { kind: "query" },
         annotate: { kind: "action" },
         extract_section: { kind: "action" },
         reconcile_evidence: { kind: "action" },
