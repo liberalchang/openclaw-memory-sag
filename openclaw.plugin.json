@@ -45,7 +45,12 @@
       "sag_chronicle_day",
       "sag_chronicle_since",
       "sag_chronicle_last_seen",
-      "sag_lifecycle"
+      "sag_lifecycle",
+      "sag_create_claim",
+      "sag_create_relationship",
+      "sag_annotate",
+      "sag_ontology",
+      "sag_relink"
     ]
   },
   "toolMetadata": {
@@ -194,6 +199,36 @@
       "sideEffecting": false
     },
     "sag_lifecycle": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_create_claim": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_create_relationship": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_annotate": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_ontology": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_relink": {
       "profiles": [
         "coding"
       ],
@@ -544,9 +579,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/021d584bb2f075c30a5eb5b54b110f514c83d4c4857dfdded28bd510b13825a3/index.js",
+    "entry": "dist/control-ui/29ea1614c569ddec3238161873e4bef6e687846a54780eb32c10a8fbc753f827/index.js",
     "styles": [
-      "dist/control-ui/021d584bb2f075c30a5eb5b54b110f514c83d4c4857dfdded28bd510b13825a3/index.css"
+      "dist/control-ui/29ea1614c569ddec3238161873e4bef6e687846a54780eb32c10a8fbc753f827/index.css"
     ]
   }
 }

@@ -36,6 +36,14 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.savePage(access, args.input);
         case "remember":
             return activeHost.remember(access, args.input);
+        case "createRelationship":
+            return activeHost.createRelationship(access, args.input);
+        case "annotate":
+            return activeHost.annotate(access, args.input);
+        case "relink":
+            return activeHost.relink(access, args.input);
+        case "ontologyView":
+            return activeHost.ontologyView(access, args.input);
         case "editBody":
             return activeHost.editBody(access, args.input);
         case "correct":

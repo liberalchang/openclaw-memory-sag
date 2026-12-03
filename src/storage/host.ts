@@ -26,8 +26,12 @@ import {
   VaultStorage,
   type AttachFileInput,
   type AttachInput,
+  type AnnotateInput,
+  type AnnotateOutput,
   type ConnectionsQueryInput,
   type CorrectInput,
+  type CreateRelationshipInput,
+  type CreateRelationshipOutput,
   type EditBodyInput,
   type EvidenceReadInput,
   type MergeInput,
@@ -35,6 +39,8 @@ import {
   type RecallInput,
   type RecallOutput,
   type RecordsQueryInput,
+  type RelinkInput,
+  type RelinkOutput,
   type RememberInput,
   type SavePageInput,
   type SupersedeInput,
@@ -46,6 +52,7 @@ import {
   type WithdrawInput,
 } from "../vault/storage.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
+import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import {
   buildFtsMatchExpr,
   executeHistoryFtsQuery,
@@ -412,6 +419,64 @@ export class StorageHost {
       this.emitChanged(scope, "remember", { recordIds: out.recordIds });
     }
     return out;
+  }
+
+  /** Create an evidenced Relationship and refresh derived indexes after a published change. */
+  async createRelationship(
+    access: VaultStorageAccess,
+    input: CreateRelationshipInput,
+  ): Promise<CreateRelationshipOutput> {
+    const out = await this.vault.createRelationship(access, input);
+    if (out.receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "createRelationship", `Created relationship ${out.id}`, {
+        id: out.id,
+        from: input.relationship.from,
+        to: input.relationship.to,
+        label: input.relationship.label,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "createRelationship", { id: out.id });
+    }
+    return out;
+  }
+
+  /** Annotate metadata and refresh derived indexes after a published change. */
+  async annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput> {
+    const out = await this.vault.annotate(access, input);
+    if (out.receipt.state === "published") {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "annotate", `Annotated ${out.id}`, {
+        id: out.id,
+        reason: input.reason,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "annotate", { id: out.id });
+    }
+    return out;
+  }
+
+  /** Plan or apply zero-model claim relinking and refresh indexes after published links. */
+  async relink(access: VaultStorageAccess, input: RelinkInput): Promise<RelinkOutput> {
+    const out = await this.vault.relink(access, input);
+    if (!out.dryRun && out.linked > 0) {
+      const scope = partitionKey(access.scope);
+      this.recordActivityRow(access, "relink", `Relinked ${out.linked} claim(s)`, {
+        linked: out.linked,
+        failed: out.failed,
+      });
+      await this.syncIndex(access);
+      this.emitChanged(scope, "relink", { linked: out.linked, failed: out.failed });
+    }
+    return out;
+  }
+
+  /** Read-only ontology projection; never mutates or syncs indexes. */
+  async ontologyView(
+    access: VaultStorageAccess,
+    input: OntologyViewInput = {},
+  ): Promise<OntologyViewOutput> {
+    return this.vault.ontologyView(access, input);
   }
 
   /** Edit page body and update FTS5, `evidence_anchors`, and `session_activity`. */

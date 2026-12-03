@@ -12,7 +12,9 @@ import { GitHistory, buildGitCheckpointToken } from "./git-history.js";
 import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, mergeRedirects, observeWithdrawalsAndGuards, readWithdrawnIds, referenceIds, releaseSupersessionGuards, resolveBodyLinkIds, } from "./lifecycle.js";
 import { RECORD_FORMAT, canonicalJson, digest, hashMatches, parseMarkdownRecord, serializeMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
 import { applyRecall, assertLifecycleRequestId, assertRecordFence, planMerge, planSupersede, planUnmerge, verifyRecords as verifyRecordsPure, } from "./lifecycle-ops.js";
-import { expandTypes } from "./ontology.js";
+import { collectPartitionOntologySources, expandTypes, resolveOntologySources, } from "./ontology.js";
+import { buildAnnotationRevision, isIdentityAlias, planRelink, relinkRequestId, } from "./structured-ops.js";
+import { projectOntologyView, } from "../ontology/view.js";
 import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
 const VAULT_MANIFEST_FORMAT = "memory-sag-vault-v1";
@@ -1351,6 +1353,374 @@ export class VaultStorage {
             impact,
             ontologyFingerprint: scan.ontologyFingerprint,
         });
+    }
+    /**
+     * Publish one directed, evidenced Relationship between two active Pages in this scope.
+     * The ontology label and endpoint constraints are validated before acceptance.
+     */
+    async createRelationship(access, input) {
+        this.assertWritable(access);
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const rel = input.relationship;
+        if (!rel.attribution.trim()) {
+            throw new Error("createRelationship requires a non-empty attribution.");
+        }
+        if (!rel.evidence?.length) {
+            throw new Error("createRelationship requires non-empty evidence.");
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "createRelationship", input }));
+        const replay = await this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return { ok: replay.state === "published", receipt: replay, id: replay.id };
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before creating a relationship.");
+        }
+        const from = scan.records.find((r) => r.id === rel.from);
+        const to = scan.records.find((r) => r.id === rel.to);
+        if (!from || from.kind !== "page" || from.lifecycle !== "active" || !from.valid) {
+            throw new Error(`Relationship from endpoint "${rel.from}" is not an active page in scope.`);
+        }
+        if (!to || to.kind !== "page" || to.lifecycle !== "active" || !to.valid) {
+            throw new Error(`Relationship to endpoint "${rel.to}" is not an active page in scope.`);
+        }
+        if (from.id === to.id) {
+            throw new Error("Relationship endpoints must be different pages; self-loops are not allowed.");
+        }
+        const definition = scan.ontology.definitions.find((d) => d.kind === "relationship" && d.name === rel.label);
+        if (!definition) {
+            throw new Error(`Relationship label "${rel.label}" is not declared by the effective ontology.`);
+        }
+        if (definition.from_types && !definition.from_types.includes(from.type)) {
+            throw new Error(`Relationship endpoint-type violation: "${rel.label}" does not accept "${from.type}" as from.`);
+        }
+        if (definition.to_types && !definition.to_types.includes(to.type)) {
+            throw new Error(`Relationship endpoint-type violation: "${rel.label}" does not accept "${to.type}" as to.`);
+        }
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        const title = rel.type.trim() || `${from.title} ${rel.label} ${to.title}`;
+        const relPath = buildSlugPath(definition.directory, title, id, (candidate) => fs.existsSync(path.join(this.scopeDir(access.scope), candidate)));
+        const envelope = {
+            format: RECORD_FORMAT,
+            id,
+            revision: 1,
+            kind: "relationship",
+            title,
+            scope: access.scope,
+            recorded_at: now,
+            updated_at: now,
+            lifecycle: "active",
+            from: from.id,
+            to: to.id,
+            label: rel.label,
+            attribution: rel.attribution.trim(),
+            evidence: rel.evidence,
+            ...(rel.fields ? { fields: rel.fields } : {}),
+            ...(rel.validFrom ? { valid_from: rel.validFrom } : {}),
+            ...(rel.validUntil ? { valid_until: rel.validUntil } : {}),
+            ...(rel.expiresAt ? { expires_at: rel.expiresAt } : {}),
+            body: "",
+        };
+        const raw = serializeMarkdownRecord(envelope);
+        const record = parseMarkdownRecord(raw, relPath);
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [record],
+            skipObserve: true,
+        });
+        const checked = preview.records.find((r) => r.path === relPath);
+        if (!checked || !checked.valid) {
+            const errs = preview.issues
+                .filter((i) => i.path === relPath)
+                .map((i) => `${i.code}: ${i.message}`)
+                .join("; ");
+            throw new Error(`Relationship validation failed: ${errs || relPath}`);
+        }
+        const receipt = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "createRelationship",
+            primaryRecord: record,
+            allRecords: [record],
+            ops: [{ path: `${scope}/${relPath}`, before: null, after: raw, role: "record" }],
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+        return { ok: receipt.state === "published", receipt, id };
+    }
+    /**
+     * Revise annotations, entity links, evidence, or aliases under a revision/hash fence.
+     * Body, title, and lifecycle are preserved.
+     */
+    async annotate(access, input) {
+        this.assertWritable(access);
+        if (!input.reason.trim()) {
+            throw new Error("annotate requires a non-empty reason.");
+        }
+        if (input.expectedVaultId && input.expectedVaultId !== this.vaultId) {
+            throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+        }
+        const scope = partitionKey(access.scope);
+        const intent = digest(canonicalJson({ operation: "annotate", input }));
+        const replay = await this.replayIfExisting(access, input.requestId, intent);
+        if (replay) {
+            return { ok: replay.state === "published", receipt: replay, id: replay.id };
+        }
+        const scan = await this.scanPartition(access);
+        if (input.expectedOntologyFingerprint &&
+            input.expectedOntologyFingerprint !== scan.ontologyFingerprint) {
+            throw new Error("Ontology changed; inspect effective ontology before annotating.");
+        }
+        const target = scan.records.find((r) => r.id === input.id);
+        if (!target || target.lifecycle !== "active" || !target.valid) {
+            throw new Error(`Annotation target "${input.id}" is unavailable, inactive, or invalid.`);
+        }
+        const activePages = scan.records.filter((r) => r.kind === "page" && r.lifecycle === "active" && r.valid);
+        const annotations = input.annotations ?? {};
+        if (input.entities !== undefined) {
+            if (target.kind !== "claim") {
+                throw new Error("entities may only annotate a claim.");
+            }
+            for (const entityId of input.entities) {
+                if (!activePages.some((page) => page.id === entityId)) {
+                    throw new Error(`Referenced entity "${entityId}" is not an active page in scope.`);
+                }
+            }
+        }
+        if (input.aliases !== undefined && target.kind !== "page") {
+            throw new Error("aliases may only annotate a page.");
+        }
+        if (annotations.source_page && !activePages.some((page) => page.id === annotations.source_page)) {
+            throw new Error(`source_page "${annotations.source_page}" is not an active page in scope.`);
+        }
+        if (annotations.source_event &&
+            (target.kind !== "claim" ||
+                target.metadata.claim_kind !== "event" ||
+                !(annotations.source_page ?? target.metadata.source_page))) {
+            throw new Error("source_event requires an event claim and its source page.");
+        }
+        if (annotations.identity && target.kind !== "page") {
+            throw new Error("Identity annotations require a page.");
+        }
+        if (annotations.continuity?.length && target.kind !== "claim") {
+            throw new Error("Assertion continuity requires a claim.");
+        }
+        if (input.aliases?.add?.length && target.kind === "page") {
+            for (const alias of input.aliases.add) {
+                if (!isIdentityAlias(alias)) {
+                    continue;
+                }
+                const key = normalizeQueryText(alias);
+                const owner = activePages.find((page) => page.id !== target.id &&
+                    page.type === target.type &&
+                    (page.metadata.aliases ?? []).some((existing) => normalizeQueryText(existing) === key));
+                if (owner) {
+                    throw new Error(`Identity alias "${alias}" already belongs to active page "${owner.id}"; merge those pages instead.`);
+                }
+            }
+        }
+        const now = new Date().toISOString();
+        const changes = {
+            ...(input.annotations ? { annotations: input.annotations } : {}),
+            ...(input.entities !== undefined ? { entities: input.entities } : {}),
+            ...(input.addEvidence?.length ? { addEvidence: input.addEvidence } : {}),
+            ...(input.aliases ? { aliases: input.aliases } : {}),
+        };
+        const built = buildAnnotationRevision(target, changes, now);
+        if (target.revision !== input.expectedRevision ||
+            !hashMatches(target.hash, input.expectedHash)) {
+            return {
+                ok: false,
+                receipt: this.recordConflictMutation({
+                    scope,
+                    requestId: input.requestId,
+                    intent,
+                    operation: "annotate",
+                    targetId: target.id,
+                    relPath: target.path,
+                    expectedRevision: input.expectedRevision,
+                    expectedHash: input.expectedHash,
+                    proposedRaw: built.raw,
+                    displacedRaw: target.raw,
+                    reason: "Stale expectedRevision/expectedHash on annotation target.",
+                }),
+                id: target.id,
+            };
+        }
+        const preview = await this.scanPartition(access, {
+            overlayRecords: [built.record],
+            skipObserve: true,
+        });
+        const checked = preview.records.find((r) => r.id === target.id);
+        if (!checked || !checked.valid) {
+            const errs = preview.issues
+                .filter((i) => i.path === target.path)
+                .map((i) => `${i.code}: ${i.message}`)
+                .join("; ");
+            throw new Error(`Annotation validation failed: ${errs || target.path}`);
+        }
+        const receipt = await this.acceptAndSettle({
+            access,
+            requestId: input.requestId,
+            intent,
+            operation: "annotate",
+            primaryRecord: built.record,
+            allRecords: [built.record],
+            ops: [
+                {
+                    path: `${scope}/${target.path}`,
+                    before: target.raw,
+                    after: built.raw,
+                    role: "record",
+                },
+            ],
+            ontologyFingerprint: scan.ontologyFingerprint,
+        });
+        return { ok: receipt.state === "published", receipt, id: target.id };
+    }
+    /**
+     * Zero-model relink of unlinked Claims to the one page they name. `dryRun` only plans;
+     * otherwise each link is published as an entities-only annotation.
+     */
+    async relink(access, input = {}) {
+        const dryRun = input.dryRun !== false;
+        if (input.include === "all" && !dryRun) {
+            throw new Error('include:"all" requires dryRun:true.');
+        }
+        if (dryRun) {
+            access.assertCurrent();
+        }
+        else {
+            this.assertWritable(access);
+        }
+        const limit = Math.min(500, Math.max(1, Math.trunc(input.limit ?? 100)));
+        const include = input.include ?? "remembered";
+        const scan = await this.scanPartition(access);
+        const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+        const eligible = computeEligibleVaultRecords(scan.records, withdrawn, false);
+        const activePages = eligible.filter((r) => r.kind === "page" && r.lifecycle === "active");
+        const entityTypes = new Set(scan.ontology.definitions
+            .filter((definition) => definition.kind === "page" && definition.primitive === "entity")
+            .map((definition) => definition.name));
+        const entityPages = activePages.filter((page) => entityTypes.has(page.type));
+        const rememberedExcerpt = /^artifacts\/[^/]+\/excerpt\.txt$/;
+        const candidates = eligible
+            .filter((r) => r.kind === "claim" &&
+            r.lifecycle === "active" &&
+            !r.metadata.entities?.length &&
+            (include === "all"
+                ? !r.metadata.source_page
+                : (r.metadata.evidence ?? []).some((evidence) => rememberedExcerpt.test(evidence.path))))
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        const remaining = input.cursor
+            ? candidates.filter((record) => record.id > input.cursor)
+            : candidates;
+        const batch = remaining.slice(0, limit);
+        const nextCursor = remaining.length > limit ? batch.at(-1).id : null;
+        const plans = batch.map((record) => planRelink(record, activePages, entityPages));
+        let linked = 0;
+        let failed = 0;
+        const scope = partitionKey(access.scope);
+        if (dryRun) {
+            linked = plans.filter((plan) => plan.outcome === "linked").length;
+        }
+        else {
+            for (const plan of plans) {
+                if (plan.outcome !== "linked" || !plan.subject) {
+                    continue;
+                }
+                const requestId = relinkRequestId(plan.record, plan.subject.id);
+                const built = buildAnnotationRevision(plan.record, { entities: [plan.subject.id] }, new Date().toISOString());
+                const intent = digest(canonicalJson({
+                    operation: "relink",
+                    id: plan.record.id,
+                    revision: plan.record.revision,
+                    subjectId: plan.subject.id,
+                }));
+                try {
+                    const receipt = await this.acceptAndSettle({
+                        access,
+                        requestId,
+                        intent,
+                        operation: "annotate",
+                        primaryRecord: built.record,
+                        allRecords: [built.record],
+                        ops: [
+                            {
+                                path: `${scope}/${plan.record.path}`,
+                                before: plan.record.raw,
+                                after: built.raw,
+                                role: "record",
+                            },
+                        ],
+                        ontologyFingerprint: scan.ontologyFingerprint,
+                    });
+                    if (receipt.state === "published") {
+                        linked += 1;
+                    }
+                    else {
+                        failed += 1;
+                    }
+                }
+                catch {
+                    failed += 1;
+                }
+            }
+        }
+        const ambiguous = plans.filter((plan) => plan.outcome === "ambiguous").length;
+        const noSubject = plans.filter((plan) => plan.outcome === "no_subject").length;
+        const examples = plans.slice(0, 40).map((plan) => ({
+            id: plan.record.id,
+            title: plan.record.title,
+            outcome: plan.outcome,
+            ...(plan.tier ? { tier: plan.tier } : {}),
+            ...(plan.subject ? { subject: { id: plan.subject.id, title: plan.subject.title } } : {}),
+            ...(plan.reason ? { reason: plan.reason } : {}),
+        }));
+        const message = dryRun
+            ? `Examined ${plans.length} unlinked claim(s); ${linked} would link, ${ambiguous} ambiguous, ${noSubject} without a subject.`
+            : `Examined ${plans.length} unlinked claim(s); linked ${linked}, ${ambiguous} ambiguous, ${noSubject} without a subject, ${failed} failed.`;
+        return {
+            dryRun,
+            scanned: plans.length,
+            linked,
+            ambiguous,
+            noSubject,
+            failed,
+            examples,
+            nextCursor,
+            message,
+        };
+    }
+    /** Read-only ontology projection (catalog / definitions / sources / diagnostics). */
+    async ontologyView(access, input = {}) {
+        access.assertCurrent();
+        const partitionDir = this.scopeDir(access.scope);
+        const issues = [];
+        let ontology;
+        let sources;
+        let records = [];
+        if (fs.existsSync(partitionDir)) {
+            const scan = await this.scanner.scan(partitionDir, { expectedScope: access.scope });
+            ontology = scan.ontology;
+            sources = scan.sources ?? [];
+            issues.push(...scan.issues);
+            records = scan.records;
+        }
+        else {
+            sources = collectPartitionOntologySources(partitionDir, issues);
+            const resolved = resolveOntologySources(sources, issues);
+            if (!resolved) {
+                throw new Error(`Effective ontology unavailable: ${issues.map((i) => i.message).join("; ") || "unknown error"}`);
+            }
+            ontology = resolved;
+        }
+        return projectOntologyView({ ontology, sources, issues, records }, input);
     }
     /** Irreversibly withdraw a record, writing a durable tombstone to block disk resurrection. */
     async withdraw(access, input) {

@@ -5,6 +5,8 @@ import { computeLifecycleImpact } from "./lifecycle.js";
 import { type AssertionOrigin, type ClaimKind, type LoadedRecord, type RecordKind, type VaultEvidence } from "./model.js";
 import { type MergeInput, type RecallInput, type SupersedeInput, type UnmergeInput, type VerifyInput, type VerifyOutput } from "./lifecycle-ops.js";
 export type { MergeInput, RecallInput, RecallSet, RecordFence, SupersedeInput, UnmergeInput, VerifyInput, VerifyOutput, VerifyRecordExpectation, } from "./lifecycle-ops.js";
+import { type AnnotationChanges } from "./structured-ops.js";
+import { type OntologyViewInput, type OntologyViewOutput } from "../ontology/view.js";
 import { type ScanIssue } from "./scanner.js";
 /** Flexible caller access token compatible with `VaultAccess` (defaulting `readOnly` to `false`). */
 export type VaultStorageAccess = Omit<VaultAccess, "readOnly"> & {
@@ -36,7 +38,7 @@ export type VaultReceipt = {
     hash: string;
     at: string;
     message: string;
-    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall";
+    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall" | "createRelationship" | "annotate";
     items?: Array<{
         key: string;
         id: string;
@@ -203,6 +205,77 @@ export type CorrectInput = {
         owner?: string;
     };
 };
+export type CreateRelationshipInput = {
+    requestId: string;
+    expectedVaultId?: string;
+    expectedOntologyFingerprint: string;
+    relationship: {
+        type: string;
+        label: string;
+        from: string;
+        to: string;
+        fields?: Record<string, unknown>;
+        validFrom?: string;
+        validUntil?: string;
+        expiresAt?: string;
+        attribution: string;
+        evidence: VaultEvidence[];
+    };
+};
+export type CreateRelationshipOutput = {
+    ok: boolean;
+    receipt: VaultReceipt;
+    id: string;
+};
+export type AnnotateInput = {
+    requestId: string;
+    id: string;
+    expectedRevision: number;
+    expectedHash: string;
+    expectedVaultId?: string;
+    expectedOntologyFingerprint?: string;
+    annotations?: AnnotationChanges["annotations"];
+    entities?: string[];
+    addEvidence?: VaultEvidence[];
+    aliases?: {
+        add?: string[];
+        remove?: string[];
+    };
+    reason: string;
+};
+export type AnnotateOutput = {
+    ok: boolean;
+    receipt: VaultReceipt;
+    id: string;
+};
+export type RelinkInput = {
+    dryRun?: boolean;
+    limit?: number;
+    include?: "remembered" | "all";
+    cursor?: string;
+};
+export type RelinkExample = {
+    id: string;
+    title: string;
+    outcome: "linked" | "ambiguous" | "no_subject";
+    tier?: "page" | "hint" | "mention";
+    subject?: {
+        id: string;
+        title: string;
+    };
+    reason?: string;
+};
+export type RelinkOutput = {
+    dryRun: boolean;
+    scanned: number;
+    linked: number;
+    ambiguous: number;
+    noSubject: number;
+    failed: number;
+    examples: RelinkExample[];
+    nextCursor: string | null;
+    message: string;
+};
 export type WithdrawInput = {
     requestId: string;
     id: string;
@@ -304,6 +377,23 @@ export declare class VaultStorage {
     editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
     /** Atomically publish a replacement Claim or Relationship and mark the superseded original inactive. */
     correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;
+    /**
+     * Publish one directed, evidenced Relationship between two active Pages in this scope.
+     * The ontology label and endpoint constraints are validated before acceptance.
+     */
+    createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
+    /**
+     * Revise annotations, entity links, evidence, or aliases under a revision/hash fence.
+     * Body, title, and lifecycle are preserved.
+     */
+    annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput>;
+    /**
+     * Zero-model relink of unlinked Claims to the one page they name. `dryRun` only plans;
+     * otherwise each link is published as an entities-only annotation.
+     */
+    relink(access: VaultStorageAccess, input?: RelinkInput): Promise<RelinkOutput>;
+    /** Read-only ontology projection (catalog / definitions / sources / diagnostics). */
+    ontologyView(access: VaultStorageAccess, input?: OntologyViewInput): Promise<OntologyViewOutput>;
     /** Irreversibly withdraw a record, writing a durable tombstone to block disk resurrection. */
     withdraw(access: VaultStorageAccess, input: WithdrawInput): Promise<VaultReceipt>;
     /**

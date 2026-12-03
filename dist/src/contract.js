@@ -8,6 +8,7 @@ const RECORD_ID_PATTERN = "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,95}$";
 const SHA256_PATTERN = "^[a-f0-9]{64}$";
 const SOURCE_DATE_PATTERN = "^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2}))?$";
 const TIMESTAMP_PATTERN = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$";
+const MAX_ONTOLOGY_CHARS = 12_000;
 const RecordIdSchema = Type.String({ pattern: RECORD_ID_PATTERN });
 const Sha256Schema = Type.String({ pattern: SHA256_PATTERN });
 const StoreKeySchema = Type.String({ pattern: STORE_KEY_PATTERN });
@@ -143,6 +144,8 @@ const VaultReceiptSchema = Type.Object({
         Type.Literal("merge"),
         Type.Literal("unmerge"),
         Type.Literal("recall"),
+        Type.Literal("createRelationship"),
+        Type.Literal("annotate"),
     ])),
     items: Type.Optional(Type.Array(Type.Object({
         key: Type.String(),
@@ -184,6 +187,51 @@ const VaultReceiptSchema = Type.Object({
             chars: Type.Integer(),
         })),
     })),
+});
+const SupportedBasisSchema = Type.Object({
+    basis: Type.String({ minLength: 1, maxLength: 1000 }),
+    evidence: Type.Array(VaultEvidenceInputSchema, { minItems: 1, maxItems: 20 }),
+}, { additionalProperties: false });
+const RecordAnnotationsInputSchema = Type.Object({
+    record_class: Type.Optional(Type.Union([Type.Literal("production"), Type.Literal("fixture")])),
+    source_page: Type.Optional(RecordIdSchema),
+    source_event: Type.Optional(Type.Boolean()),
+    identity: Type.Optional(Type.Object({
+        status: Type.Union([Type.Literal("partial"), Type.Literal("resolved")]),
+        context: Type.String({ maxLength: 1000 }),
+        candidates: Type.Optional(Type.Array(Type.Object({ id: RecordIdSchema, ...SupportedBasisSchema.properties }, { additionalProperties: false }), { maxItems: 10 })),
+    }, { additionalProperties: false })),
+    attribution_confidence: Type.Optional(Type.Object({
+        level: Type.Union([
+            Type.Literal("high"),
+            Type.Literal("medium"),
+            Type.Literal("low"),
+        ]),
+        ...SupportedBasisSchema.properties,
+    }, { additionalProperties: false })),
+    continuity: Type.Optional(Type.Array(Type.Object({
+        id: RecordIdSchema,
+        relation: Type.Union([
+            Type.Literal("reaffirms"),
+            Type.Literal("updates"),
+            Type.Literal("contradicts"),
+        ]),
+        ...SupportedBasisSchema.properties,
+    }, { additionalProperties: false }), { maxItems: 50 })),
+}, { additionalProperties: false });
+const RememberDecisionSchema = Type.Object({
+    key: Type.String(),
+    id: Type.String(),
+    subject: Type.Union([
+        Type.Literal("attached"),
+        Type.Literal("inferred"),
+        Type.Literal("explicit"),
+        Type.Literal("none"),
+        Type.Literal("ambiguous"),
+        Type.Literal("missing"),
+    ]),
+    subjectId: Type.Optional(Type.String()),
+    duplicateOf: Type.Optional(Type.String()),
 });
 const LibraryFileSummarySchema = Type.Object({
     fileId: Type.String(),
@@ -1230,6 +1278,250 @@ export const contract = defineContract({
                 reason: Type.String({ minLength: 1, maxLength: 2000 }),
             }, { additionalProperties: false }),
             output: VaultReceiptSchema,
+        },
+        create_claim: {
+            kind: "action",
+            description: "Publish one explicit, evidence-backed Claim (fact, preference, decision, commitment, event, belief).",
+            tool: {
+                name: "sag_create_claim",
+                description: "Publish one evidence-backed Claim with the current ontology fingerprint.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                requestId: Type.String({ minLength: 8, maxLength: 128 }),
+                expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+                expectedOntologyFingerprint: Sha256Schema,
+                attribution: Type.Optional(Type.String({ maxLength: 1000 })),
+                claim: Type.Object({
+                    kind: ClaimKindSchema,
+                    text: Type.String({ minLength: 1, maxLength: 4000 }),
+                    entities: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
+                    origin: Type.Optional(AssertionOriginSchema),
+                    subject: Type.Optional(Type.String({ maxLength: 200 })),
+                    about: Type.Optional(Type.String({ maxLength: 200 })),
+                    inferSubject: Type.Optional(Type.Boolean()),
+                    occurredAt: Type.Optional(Type.String({ pattern: SOURCE_DATE_PATTERN })),
+                    dueAt: Type.Optional(Type.String({ maxLength: 40 })),
+                    validFrom: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+                    validUntil: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+                    expiresAt: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+                    owner: Type.Optional(RecordIdSchema),
+                    attribution: Type.Optional(Type.String({ maxLength: 1000 })),
+                    evidence: Type.Optional(Type.Array(VaultEvidenceInputSchema, { maxItems: 100 })),
+                    dependencies: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
+                }, { additionalProperties: false }),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                receipt: VaultReceiptSchema,
+                id: Type.String(),
+                recordIds: Type.Array(Type.String()),
+                decisions: Type.Array(RememberDecisionSchema),
+            }),
+        },
+        create_relationship: {
+            kind: "action",
+            description: "Publish one directed, evidenced Relationship between two active Pages using a declared ontology label.",
+            tool: {
+                name: "sag_create_relationship",
+                description: "Create one evidenced Relationship between active Pages.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                requestId: Type.String({ minLength: 8, maxLength: 128 }),
+                expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+                expectedOntologyFingerprint: Sha256Schema,
+                relationship: Type.Object({
+                    type: Type.String({ minLength: 1, maxLength: 200 }),
+                    label: Type.String({ minLength: 1, maxLength: 64 }),
+                    from: RecordIdSchema,
+                    to: RecordIdSchema,
+                    fields: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+                    validFrom: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+                    validUntil: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+                    expiresAt: Type.Optional(Type.String({ pattern: TIMESTAMP_PATTERN })),
+                    attribution: Type.String({ minLength: 1, maxLength: 1000 }),
+                    evidence: Type.Array(VaultEvidenceInputSchema, {
+                        minItems: 1,
+                        maxItems: 100,
+                    }),
+                }, { additionalProperties: false }),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                receipt: VaultReceiptSchema,
+                id: Type.String(),
+            }),
+        },
+        annotate: {
+            kind: "action",
+            description: "Revision/hash-fenced metadata annotation: annotations, claim entities, retained evidence, and page aliases without changing body or lifecycle.",
+            tool: {
+                name: "sag_annotate",
+                description: "Annotate metadata, entities, evidence, or aliases under a revision/hash fence.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                requestId: Type.String({ minLength: 8, maxLength: 128 }),
+                id: RecordIdSchema,
+                expectedRevision: Type.Integer({ minimum: 1 }),
+                expectedHash: Sha256Schema,
+                expectedVaultId: Type.Optional(Type.String({ maxLength: 128 })),
+                expectedOntologyFingerprint: Type.Optional(Sha256Schema),
+                annotations: Type.Optional(RecordAnnotationsInputSchema),
+                entities: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100, uniqueItems: true })),
+                addEvidence: Type.Optional(Type.Array(VaultEvidenceInputSchema, { minItems: 1, maxItems: 100 })),
+                aliases: Type.Optional(Type.Object({
+                    add: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), {
+                        minItems: 1,
+                        maxItems: 100,
+                    })),
+                    remove: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), {
+                        minItems: 1,
+                        maxItems: 100,
+                    })),
+                }, { additionalProperties: false })),
+                reason: Type.String({ minLength: 1, maxLength: 2000 }),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                receipt: VaultReceiptSchema,
+                id: Type.String(),
+            }),
+        },
+        ontology: {
+            kind: "query",
+            description: "Read-only effective ontology projection: catalog, one definition, sources, or diagnostics with fingerprint.",
+            tool: {
+                name: "sag_ontology",
+                description: "Inspect the effective ontology catalog, definitions, sources, or diagnostics.",
+                sideEffecting: false,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                view: Type.Optional(Type.Union([
+                    Type.Literal("catalog"),
+                    Type.Literal("definitions"),
+                    Type.Literal("sources"),
+                    Type.Literal("diagnostics"),
+                ])),
+                name: Type.Optional(Type.String({ maxLength: 64 })),
+                includeRecords: Type.Optional(Type.Boolean()),
+                sourcePath: Type.Optional(Type.String({ maxLength: 500 })),
+                maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_ONTOLOGY_CHARS })),
+                offset: Type.Optional(Type.Integer({ minimum: 0 })),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+            }, { additionalProperties: false }),
+            output: Type.Union([
+                Type.Object({
+                    view: Type.Literal("catalog"),
+                    fingerprint: Type.String(),
+                    types: Type.Array(Type.Object({
+                        name: Type.String(),
+                        kind: Type.Union([Type.Literal("page"), Type.Literal("relationship")]),
+                        description: Type.Optional(Type.String()),
+                    }), { maxItems: 100 }),
+                    offset: Type.Integer(),
+                    nextOffset: Type.Union([Type.Integer(), Type.Null()]),
+                }),
+                Type.Object({
+                    view: Type.Literal("definitions"),
+                    fingerprint: Type.String(),
+                    definition: Type.Object({
+                        name: Type.String(),
+                        label: Type.String(),
+                        kind: Type.Union([Type.Literal("page"), Type.Literal("relationship")]),
+                        description: Type.String(),
+                        directory: Type.String(),
+                        fields: Type.Array(Type.Object({
+                            name: Type.String(),
+                            label: Type.String(),
+                            type: Type.String(),
+                            required: Type.Boolean(),
+                            values: Type.Optional(Type.Array(Type.String())),
+                        })),
+                        aliases: Type.Array(Type.String()),
+                        fromTypes: Type.Optional(Type.Array(Type.String())),
+                        toTypes: Type.Optional(Type.Array(Type.String())),
+                        source: Type.Object({
+                            path: Type.String(),
+                            ontology: Type.String(),
+                            version: Type.String(),
+                        }),
+                        recordCount: Type.Integer(),
+                        records: Type.Optional(Type.Array(Type.Object({ id: Type.String(), title: Type.String() }), { maxItems: 10 })),
+                        recordsTruncated: Type.Optional(Type.Boolean()),
+                    }),
+                }),
+                Type.Object({
+                    view: Type.Literal("sources"),
+                    fingerprint: Type.String(),
+                    sources: Type.Array(Type.Object({ path: Type.String(), valid: Type.Boolean() }), { maxItems: 100 }),
+                    source: Type.Optional(Type.Object({
+                        path: Type.String(),
+                        raw: Type.String(),
+                        totalChars: Type.Integer(),
+                    })),
+                    offset: Type.Integer(),
+                    nextOffset: Type.Union([Type.Integer(), Type.Null()]),
+                }),
+                Type.Object({
+                    view: Type.Literal("diagnostics"),
+                    fingerprint: Type.String(),
+                    issues: Type.Array(Type.Object({
+                        path: Type.String(),
+                        code: Type.String(),
+                        message: Type.String(),
+                    }), { maxItems: 100 }),
+                    offset: Type.Integer(),
+                    nextOffset: Type.Union([Type.Integer(), Type.Null()]),
+                }),
+            ]),
+        },
+        relink: {
+            kind: "action",
+            description: "Scan unlinked Claims and link each to the one entity page it names, or report ambiguity and missing subjects.",
+            tool: {
+                name: "sag_relink",
+                description: "Plan or apply zero-model entity links for unlinked Claims.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                dryRun: Type.Optional(Type.Boolean()),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
+                include: Type.Optional(Type.Union([Type.Literal("remembered"), Type.Literal("all")])),
+                cursor: Type.Optional(Type.String({ maxLength: 96 })),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                dryRun: Type.Boolean(),
+                scanned: Type.Integer(),
+                linked: Type.Integer(),
+                ambiguous: Type.Integer(),
+                noSubject: Type.Integer(),
+                failed: Type.Integer(),
+                examples: Type.Array(Type.Object({
+                    id: Type.String(),
+                    title: Type.String(),
+                    outcome: Type.Union([
+                        Type.Literal("linked"),
+                        Type.Literal("ambiguous"),
+                        Type.Literal("no_subject"),
+                    ]),
+                    tier: Type.Optional(Type.Union([
+                        Type.Literal("page"),
+                        Type.Literal("hint"),
+                        Type.Literal("mention"),
+                    ])),
+                    subject: Type.Optional(Type.Object({ id: Type.String(), title: Type.String() })),
+                    reason: Type.Optional(Type.String()),
+                }), { maxItems: 40 }),
+                nextCursor: Type.Union([Type.String(), Type.Null()]),
+                message: Type.String(),
+            }),
         },
         history: {
             kind: "query",

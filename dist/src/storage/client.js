@@ -48,6 +48,18 @@ export class StorageClient {
     remember(access, input) {
         return this.callWithAccess("remember", access, { input });
     }
+    createRelationship(access, input) {
+        return this.callWithAccess("createRelationship", access, { input });
+    }
+    annotate(access, input) {
+        return this.callWithAccess("annotate", access, { input });
+    }
+    relink(access, input) {
+        return this.callWithAccess("relink", access, { input });
+    }
+    ontologyView(access, input) {
+        return this.callWithAccess("ontologyView", access, { input });
+    }
     editBody(access, input) {
         return this.callWithAccess("editBody", access, { input });
     }

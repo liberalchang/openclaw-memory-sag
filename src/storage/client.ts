@@ -2,11 +2,15 @@ import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js"
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
 import type {
+  AnnotateInput,
+  AnnotateOutput,
   AttachFileInput,
   AttachInput,
   AttachOutput,
   ConnectionsQueryInput,
   CorrectInput,
+  CreateRelationshipInput,
+  CreateRelationshipOutput,
   EditBodyInput,
   EvidenceReadInput,
   MergeInput,
@@ -14,6 +18,8 @@ import type {
   RecallInput,
   RecallOutput,
   RecordsQueryInput,
+  RelinkInput,
+  RelinkOutput,
   RememberInput,
   RememberOutput,
   SavePageInput,
@@ -26,6 +32,7 @@ import type {
   VerifyOutput,
   WithdrawInput,
 } from "../vault/storage.js";
+import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import type {
   SessionActivityRow,
   StorageHost,
@@ -133,6 +140,28 @@ export class StorageClient implements StoreClientLike {
 
   remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput> {
     return this.callWithAccess("remember", access, { input });
+  }
+
+  createRelationship(
+    access: VaultStorageAccess,
+    input: CreateRelationshipInput,
+  ): Promise<CreateRelationshipOutput> {
+    return this.callWithAccess("createRelationship", access, { input });
+  }
+
+  annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput> {
+    return this.callWithAccess("annotate", access, { input });
+  }
+
+  relink(access: VaultStorageAccess, input: RelinkInput): Promise<RelinkOutput> {
+    return this.callWithAccess("relink", access, { input });
+  }
+
+  ontologyView(
+    access: VaultStorageAccess,
+    input?: OntologyViewInput,
+  ): Promise<OntologyViewOutput> {
+    return this.callWithAccess("ontologyView", access, { input });
   }
 
   editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt> {

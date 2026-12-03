@@ -222,6 +222,41 @@ export function projectLeanToolResult<K extends ContractOperationName>(
       });
     }
 
+    case "create_claim": {
+      const res = fullResult as ContractOutput<"create_claim">;
+      return stripUndefined({
+        ok: res.ok,
+        requestId: res.receipt.requestId,
+        state: res.receipt.state,
+        id: res.id,
+        path: res.receipt.path,
+        revision: res.receipt.revision,
+        hash: res.receipt.hash,
+        message: res.receipt.message,
+        recordIds: res.recordIds,
+        decisions: res.decisions,
+        ontologyFingerprint: res.receipt.ontologyFingerprint,
+      });
+    }
+
+    case "create_relationship":
+    case "annotate": {
+      const res = fullResult as
+        | ContractOutput<"create_relationship">
+        | ContractOutput<"annotate">;
+      return stripUndefined({
+        ok: res.ok,
+        requestId: res.receipt.requestId,
+        state: res.receipt.state,
+        id: res.id,
+        path: res.receipt.path,
+        revision: res.receipt.revision,
+        hash: res.receipt.hash,
+        message: res.receipt.message,
+        ontologyFingerprint: res.receipt.ontologyFingerprint,
+      });
+    }
+
     case "save_page":
     case "edit_body":
     case "correct":

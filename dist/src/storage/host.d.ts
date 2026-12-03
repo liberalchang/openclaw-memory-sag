@@ -3,7 +3,8 @@ import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/ancho
 import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
-import { VaultStorage, type AttachFileInput, type AttachInput, type ConnectionsQueryInput, type CorrectInput, type EditBodyInput, type EvidenceReadInput, type MergeInput, type MergeOutput, type RecallInput, type RecallOutput, type RecordsQueryInput, type RememberInput, type SavePageInput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
+import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type MergeInput, type MergeOutput, type RecallInput, type RecallOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
+import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
     storeKey: string;
@@ -122,6 +123,14 @@ export declare class StorageHost {
     savePage(access: VaultStorageAccess, input: SavePageInput): Promise<import("../vault/storage.js").VaultReceipt>;
     /** Remember claims and update FTS5, `evidence_anchors`, and `session_activity`. */
     remember(access: VaultStorageAccess, input: RememberInput): Promise<import("../vault/storage.js").RememberOutput>;
+    /** Create an evidenced Relationship and refresh derived indexes after a published change. */
+    createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
+    /** Annotate metadata and refresh derived indexes after a published change. */
+    annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput>;
+    /** Plan or apply zero-model claim relinking and refresh indexes after published links. */
+    relink(access: VaultStorageAccess, input: RelinkInput): Promise<RelinkOutput>;
+    /** Read-only ontology projection; never mutates or syncs indexes. */
+    ontologyView(access: VaultStorageAccess, input?: OntologyViewInput): Promise<OntologyViewOutput>;
     /** Edit page body and update FTS5, `evidence_anchors`, and `session_activity`. */
     editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<import("../vault/storage.js").VaultReceipt>;
     /** Correct a claim/relationship and update FTS5, `history_fts`, `evidence_anchors`, and activity. */

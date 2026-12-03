@@ -4,15 +4,18 @@ import { installWorkerSdkImportHook } from "../host-compat/worker.js";
 import type { HostMessage, WorkerMessage } from "../stores/protocol.js";
 import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
 import type {
+  AnnotateInput,
   AttachFileInput,
   AttachInput,
   ConnectionsQueryInput,
   CorrectInput,
+  CreateRelationshipInput,
   EditBodyInput,
   EvidenceReadInput,
   MergeInput,
   RecallInput,
   RecordsQueryInput,
+  RelinkInput,
   RememberInput,
   SavePageInput,
   SupersedeInput,
@@ -20,6 +23,7 @@ import type {
   VerifyInput,
   WithdrawInput,
 } from "../vault/storage.js";
+import type { OntologyViewInput } from "../ontology/view.js";
 import type { StorageHost, VaultFtsSearchInput } from "./host.js";
 import type { DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import type { SerializableVaultAccess } from "./rpc.js";
@@ -87,6 +91,14 @@ async function dispatchRpc(
       return activeHost.savePage(access!, args.input as SavePageInput);
     case "remember":
       return activeHost.remember(access!, args.input as RememberInput);
+    case "createRelationship":
+      return activeHost.createRelationship(access!, args.input as CreateRelationshipInput);
+    case "annotate":
+      return activeHost.annotate(access!, args.input as AnnotateInput);
+    case "relink":
+      return activeHost.relink(access!, args.input as RelinkInput);
+    case "ontologyView":
+      return activeHost.ontologyView(access!, args.input as OntologyViewInput);
     case "editBody":
       return activeHost.editBody(access!, args.input as EditBodyInput);
     case "correct":

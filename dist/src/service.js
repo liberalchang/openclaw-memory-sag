@@ -23,6 +23,8 @@ import { Stores } from "./stores/stores.js";
 import { projectLeanToolResult } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
 import { loadEffectiveOntology } from "./vault/ontology.js";
+import { bundledOntologyView } from "./ontology/view.js";
+import { toRememberInput } from "./vault/structured-ops.js";
 const SERVICE_ID = "memory-sag:live-state";
 const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
 const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
@@ -901,6 +903,67 @@ export function createMemorySagService(api, events, options) {
             const access = await resolveContextAccess(context, { write: true });
             const res = await runOnStore(access, (client, pinned) => client.withdraw(pinned, input));
             return maybeProject(context, "withdraw", res);
+        },
+        async create_claim(input, context) {
+            const access = await resolveContextAccess(context, { write: true });
+            const res = await runOnStore(access, (client, pinned) => client.remember(pinned, toRememberInput(input)));
+            return maybeProject(context, "create_claim", {
+                ok: res.state === "published",
+                receipt: res.receipt,
+                id: res.id,
+                recordIds: res.recordIds,
+                decisions: res.rememberItems,
+            });
+        },
+        async create_relationship(input, context) {
+            const access = await resolveContextAccess(context, { write: true });
+            const res = await runOnStore(access, (client, pinned) => client.createRelationship(pinned, input));
+            return maybeProject(context, "create_relationship", {
+                ok: res.ok,
+                receipt: res.receipt,
+                id: res.id,
+            });
+        },
+        async annotate(input, context) {
+            const access = await resolveContextAccess(context, { write: true });
+            const res = await runOnStore(access, (client, pinned) => client.annotate(pinned, input));
+            return maybeProject(context, "annotate", {
+                ok: res.ok,
+                receipt: res.receipt,
+                id: res.id,
+            });
+        },
+        async ontology(input, context) {
+            const access = await resolveContextAccess(context, { write: false });
+            const initialized = await checkStoreExists(access.storeKey);
+            if (!initialized) {
+                return maybeProject(context, "ontology", bundledOntologyView(input));
+            }
+            const full = await runOnStore(access, (client, pinned) => client.ontologyView(pinned, input));
+            return maybeProject(context, "ontology", full);
+        },
+        async relink(input, context) {
+            const dryRun = input.dryRun !== false;
+            if (input.include === "all" && !dryRun) {
+                throw new Error('include:"all" requires dryRun:true.');
+            }
+            const access = await resolveContextAccess(context, { write: !dryRun });
+            const initialized = await checkStoreExists(access.storeKey);
+            if (!initialized) {
+                return maybeProject(context, "relink", {
+                    dryRun,
+                    scanned: 0,
+                    linked: 0,
+                    ambiguous: 0,
+                    noSubject: 0,
+                    failed: 0,
+                    examples: [],
+                    nextCursor: null,
+                    message: "Store is not initialized; no claims to relink.",
+                });
+            }
+            const full = await runOnStore(access, (client, pinned) => client.relink(pinned, input));
+            return maybeProject(context, "relink", full);
         },
         async history(input, context) {
             const access = await resolveContextAccess(context, { write: false });
