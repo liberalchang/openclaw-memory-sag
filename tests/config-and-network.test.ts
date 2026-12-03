@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parsePluginConfig, redactConfigSecrets } from "../src/config/schema.js";
-import { validateOutboundUrl } from "../src/client/network-policy.js";
+import { isPrivateOrBlockedIp, validateOutboundUrl } from "../src/client/network-policy.js";
 import { pinnedFetch } from "../src/client/pinned-fetch.js";
 
 const openServers: Array<ReturnType<typeof createServer>> = [];
@@ -53,6 +53,15 @@ describe("config schema & SSRF network policy", () => {
     expect(JSON.stringify(redacted)).not.toContain("ocr-secret-9999");
     expect(redacted.scoring.hasApiKey).toBe(true);
     expect(redacted.library.ocr.hasApiKey).toBe(true);
+
+    const blankBase = parsePluginConfig({
+      scoring: { baseUrl: "   " },
+      library: { ocr: { baseUrl: "" } },
+    });
+    expect(blankBase.scoring.baseUrl).toBeUndefined();
+    expect("baseUrl" in blankBase.scoring).toBe(false);
+    expect(blankBase.library.ocr.baseUrl).toBeUndefined();
+    expect("baseUrl" in blankBase.library.ocr).toBe(false);
   });
 
   it("rejects invalid config ranges, unknown keys, and credentialed URLs", () => {
@@ -95,6 +104,22 @@ describe("config schema & SSRF network policy", () => {
     await expect(
       validateOutboundUrl("http://[::ffff:127.0.0.1]:8000/v1/rerank", false),
     ).rejects.toThrow(/private|loopback|blocked/i);
+
+    expect(isPrivateOrBlockedIp("0:0:0:0:0:ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrBlockedIp("0:0:0:0:0:ffff:7f00:1")).toBe(true);
+    for (const transitionUrl of [
+      "http://[::127.0.0.1]:8080/",
+      "http://[64:ff9b::127.0.0.1]/",
+      "http://[2002:7f00:0001::]/",
+      "http://[::ffff:0:127.0.0.1]/",
+    ]) {
+      await expect(validateOutboundUrl(transitionUrl, false)).rejects.toThrow(
+        /private|loopback|blocked/i,
+      );
+    }
+    expect(isPrivateOrBlockedIp("::ffff:93.184.216.34")).toBe(false);
+    expect(isPrivateOrBlockedIp("0:0:0:0:0:ffff:93.184.216.34")).toBe(false);
+
     await expect(
       validateOutboundUrl("file:///etc/passwd", true),
     ).rejects.toThrow(/protocol|http/i);

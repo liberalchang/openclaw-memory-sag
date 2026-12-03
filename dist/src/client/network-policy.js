@@ -18,11 +18,14 @@ const PRIVATE_BLOCK_LIST = (() => {
     list.addSubnet("192.168.0.0", 16, "ipv4");
     list.addSubnet("224.0.0.0", 4, "ipv4");
     list.addSubnet("240.0.0.0", 4, "ipv4");
-    // IPv6 unspecified, loopback, unique-local, link-local, multicast
-    list.addSubnet("::", 128, "ipv6");
+    // IPv6 unspecified, loopback, IPv4-compatible, discard, NAT64 local-use, ULA, link-local, site-local, multicast
+    list.addSubnet("::", 96, "ipv6");
     list.addSubnet("::1", 128, "ipv6");
+    list.addSubnet("100::", 64, "ipv6");
+    list.addSubnet("64:ff9b:1::", 48, "ipv6");
     list.addSubnet("fc00::", 7, "ipv6");
     list.addSubnet("fe80::", 10, "ipv6");
+    list.addSubnet("fec0::", 10, "ipv6");
     list.addSubnet("ff00::", 8, "ipv6");
     return list;
 })();
@@ -31,24 +34,83 @@ function normalizeBareHost(host) {
     const zoneIdx = stripped.indexOf("%");
     return zoneIdx >= 0 ? stripped.slice(0, zoneIdx) : stripped;
 }
-/** Extract IPv4 address from IPv4-mapped IPv6 forms (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1). */
-function extractMappedIpv4(bareIpv6) {
-    if (!bareIpv6.startsWith("::ffff:")) {
-        return undefined;
-    }
-    const rest = bareIpv6.slice("::ffff:".length);
-    if (isIP(rest) === 4) {
-        return rest;
-    }
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
-    if (!hexMatch) {
-        return undefined;
-    }
-    const hi = Number.parseInt(hexMatch[1], 16);
-    const lo = Number.parseInt(hexMatch[2], 16);
+function groupsToIpv4(hi, lo) {
     return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
 }
-/** Check whether an IP literal (IPv4, IPv6, or mapped IPv6) falls into blocked private/loopback ranges. */
+function parseIpv6Hextets(part) {
+    if (part === "") {
+        return [];
+    }
+    const tokens = part.split(":");
+    const groups = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+        const token = tokens[i];
+        if (!token) {
+            return undefined;
+        }
+        if (token.includes(".")) {
+            if (i !== tokens.length - 1 || isIP(token) !== 4) {
+                return undefined;
+            }
+            const octets = token.split(".").map((n) => Number.parseInt(n, 10));
+            groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+            continue;
+        }
+        if (!/^[0-9a-f]{1,4}$/i.test(token)) {
+            return undefined;
+        }
+        groups.push(Number.parseInt(token, 16));
+    }
+    return groups;
+}
+/** Expand an IPv6 literal (including non-canonical or trailing-IPv4 forms) into 8 x 16-bit groups. */
+function parseIpv6Groups(bareIpv6) {
+    const halves = bareIpv6.split("::");
+    if (halves.length > 2) {
+        return undefined;
+    }
+    if (halves.length === 1) {
+        const groups = parseIpv6Hextets(halves[0]);
+        return groups && groups.length === 8 ? groups : undefined;
+    }
+    const left = parseIpv6Hextets(halves[0]);
+    const right = parseIpv6Hextets(halves[1]);
+    if (!left || !right) {
+        return undefined;
+    }
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) {
+        return undefined;
+    }
+    return [...left, ...new Array(missing).fill(0), ...right];
+}
+/** Extract embedded IPv4 from mapped (`::ffff:0:0/96`), translated (`::ffff:0:0:0/96`), NAT64, 6to4, or Teredo IPv6. */
+function extractEmbeddedIpv4(groups) {
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+    const prefixZero4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
+    // IPv4-mapped (::ffff:0:0/96) or IPv4-compatible (::/96)
+    if (prefixZero4 && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
+        return groupsToIpv4(g6, g7);
+    }
+    // IPv4-translated SIIT (::ffff:0:0:0/96)
+    if (prefixZero4 && g4 === 0xffff && g5 === 0) {
+        return groupsToIpv4(g6, g7);
+    }
+    // NAT64 well-known prefix (64:ff9b::/96)
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+        return groupsToIpv4(g6, g7);
+    }
+    // 6to4 (2002::/16)
+    if (g0 === 0x2002) {
+        return groupsToIpv4(g1, g2);
+    }
+    // Teredo (2001:0::/32) — client IPv4 is bitwise-inverted in g6..g7
+    if (g0 === 0x2001 && g1 === 0) {
+        return groupsToIpv4(g6 ^ 0xffff, g7 ^ 0xffff);
+    }
+    return undefined;
+}
+/** Check whether an IP literal (IPv4, IPv6, or mapped/transition IPv6) falls into blocked private/loopback ranges. */
 export function isPrivateOrBlockedIp(rawIp) {
     const bare = normalizeBareHost(rawIp);
     const family = isIP(bare);
@@ -59,9 +121,13 @@ export function isPrivateOrBlockedIp(rawIp) {
         if (PRIVATE_BLOCK_LIST.check(bare, "ipv6")) {
             return true;
         }
-        const mappedV4 = extractMappedIpv4(bare);
-        if (mappedV4) {
-            return PRIVATE_BLOCK_LIST.check(mappedV4, "ipv4");
+        const groups = parseIpv6Groups(bare);
+        if (!groups) {
+            return true;
+        }
+        const embeddedV4 = extractEmbeddedIpv4(groups);
+        if (embeddedV4) {
+            return PRIVATE_BLOCK_LIST.check(embeddedV4, "ipv4");
         }
         return false;
     }

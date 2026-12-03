@@ -251,7 +251,7 @@ function validateOptionalBaseUrl(rawUrl: string | undefined, fieldPath: string):
   }
   const trimmed = rawUrl.trim();
   if (trimmed === "") {
-    return "";
+    return undefined;
   }
   let parsed: URL;
   try {

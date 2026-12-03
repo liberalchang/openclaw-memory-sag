@@ -6,7 +6,7 @@ export type ValidatedOutboundTarget = {
     url: URL;
     addresses: string[];
 };
-/** Check whether an IP literal (IPv4, IPv6, or mapped IPv6) falls into blocked private/loopback ranges. */
+/** Check whether an IP literal (IPv4, IPv6, or mapped/transition IPv6) falls into blocked private/loopback ranges. */
 export declare function isPrivateOrBlockedIp(rawIp: string): boolean;
 /** Check whether a literal hostname is private, loopback, or single-label local. */
 export declare function isPrivateOrBlockedHostname(hostname: string): boolean;
