@@ -1,0 +1,2043 @@
+import { Type, type Static } from "typebox";
+import type { FeatureInput, FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
+export declare const AnchorWarningBadgeSchema: Type.TObject<{
+    anchorId: Type.TString;
+    recordId: Type.TString;
+    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+    sourceId: Type.TString;
+    path: Type.TString;
+    state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+    quote: Type.TString;
+    label: Type.TString;
+}>;
+export declare const EvidenceAnchorSchema: Type.TObject<{
+    anchorId: Type.TString;
+    recordId: Type.TOptional<Type.TString>;
+    partition: Type.TOptional<Type.TString>;
+    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+    sourceId: Type.TString;
+    path: Type.TString;
+    sha256: Type.TString;
+    startByte: Type.TInteger;
+    endByte: Type.TInteger;
+    startLine: Type.TInteger;
+    endLine: Type.TInteger;
+    quote: Type.TString;
+    state: Type.TOptional<Type.TUnion<[Type.TLiteral<"intact">, Type.TLiteral<"moved">, Type.TLiteral<"changed">, Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>>;
+    similarity: Type.TOptional<Type.TUnion<[Type.TNumber, Type.TNull]>>;
+    relocatedStartByte: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+    relocatedEndByte: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+    relocatedStartLine: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+    relocatedEndLine: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+    checkedAt: Type.TOptional<Type.TUnion<[Type.TString, Type.TNull]>>;
+}>;
+export declare const VaultEvidenceInputSchema: Type.TObject<{
+    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+    fileId: Type.TOptional<Type.TString>;
+    file_id: Type.TOptional<Type.TString>;
+    source: Type.TOptional<Type.TString>;
+    path: Type.TString;
+    sha256: Type.TString;
+    start_line: Type.TOptional<Type.TInteger>;
+    end_line: Type.TOptional<Type.TInteger>;
+    startLine: Type.TOptional<Type.TInteger>;
+    endLine: Type.TOptional<Type.TInteger>;
+    start_byte: Type.TOptional<Type.TInteger>;
+    end_byte: Type.TOptional<Type.TInteger>;
+    startByte: Type.TOptional<Type.TInteger>;
+    endByte: Type.TOptional<Type.TInteger>;
+    filename: Type.TOptional<Type.TString>;
+    mediaType: Type.TOptional<Type.TString>;
+    size: Type.TOptional<Type.TInteger>;
+    attribution: Type.TOptional<Type.TString>;
+    quote: Type.TOptional<Type.TString>;
+}>;
+declare const SearchHitSchema: Type.TObject<{
+    chunkId: Type.TString;
+    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+    sourceId: Type.TString;
+    title: Type.TString;
+    heading: Type.TString;
+    path: Type.TString;
+    startLine: Type.TInteger;
+    endLine: Type.TInteger;
+    startByte: Type.TOptional<Type.TInteger>;
+    endByte: Type.TOptional<Type.TInteger>;
+    sourceHash: Type.TOptional<Type.TString>;
+    sha256: Type.TOptional<Type.TString>;
+    filename: Type.TOptional<Type.TString>;
+    page: Type.TOptional<Type.TInteger>;
+    sheet: Type.TOptional<Type.TString>;
+    text: Type.TString;
+    score: Type.TNumber;
+    bm25: Type.TOptional<Type.TNumber>;
+    supersededBy: Type.TOptional<Type.TString>;
+    via: Type.TOptional<Type.TString>;
+    hopFound: Type.TOptional<Type.TInteger>;
+    protected: Type.TOptional<Type.TBoolean>;
+    viaTerms: Type.TOptional<Type.TArray<Type.TString>>;
+    contextBefore: Type.TOptional<Type.TArray<Type.TString>>;
+    contextAfter: Type.TOptional<Type.TArray<Type.TString>>;
+    hasEvidenceWarning: Type.TOptional<Type.TBoolean>;
+    anchorWarnings: Type.TOptional<Type.TArray<Type.TObject<{
+        anchorId: Type.TString;
+        recordId: Type.TString;
+        sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+        sourceId: Type.TString;
+        path: Type.TString;
+        state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+        quote: Type.TString;
+        label: Type.TString;
+    }>>>;
+}>;
+/**
+ * Full TypeBox feature contract for `memory-sag` covering all 20 Phase 1 `sag_*`
+ * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.
+ * Browser-safe (zero `node:*` imports).
+ */
+export declare const contract: {
+    pluginId: string;
+    events: {
+        changed: Type.TObject<{
+            type: Type.TString;
+            storeKey: Type.TOptional<Type.TString>;
+            scope: Type.TOptional<Type.TString>;
+            reason: Type.TOptional<Type.TString>;
+            at: Type.TOptional<Type.TString>;
+            payload: Type.TOptional<Type.TUnknown>;
+        }>;
+    };
+    operations: {
+        search: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                query: Type.TString;
+                scope: Type.TOptional<Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                mode: Type.TOptional<Type.TUnion<[Type.TLiteral<"fast">, Type.TLiteral<"deep">, Type.TLiteral<"match">]>>;
+                ftsMode: Type.TOptional<Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"any">]>>;
+                kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>>;
+                type: Type.TOptional<Type.TString>;
+                tag: Type.TOptional<Type.TString>;
+                lifecycle: Type.TOptional<Type.TString>;
+                assertionOrigin: Type.TOptional<Type.TUnion<[Type.TLiteral<"source">, Type.TLiteral<"user_belief">, Type.TLiteral<"agent_inference">]>>;
+                occurredAt: Type.TOptional<Type.TString>;
+                occurredAfter: Type.TOptional<Type.TString>;
+                occurredBefore: Type.TOptional<Type.TString>;
+                dueAt: Type.TOptional<Type.TString>;
+                dueAfter: Type.TOptional<Type.TString>;
+                dueBefore: Type.TOptional<Type.TString>;
+                updatedAfter: Type.TOptional<Type.TString>;
+                updatedBefore: Type.TOptional<Type.TString>;
+                updatedAfterMs: Type.TOptional<Type.TNumber>;
+                updatedBeforeMs: Type.TOptional<Type.TNumber>;
+                includeHistory: Type.TOptional<Type.TBoolean>;
+                limit: Type.TOptional<Type.TInteger>;
+                offset: Type.TOptional<Type.TInteger>;
+                candidateK: Type.TOptional<Type.TInteger>;
+                seedK: Type.TOptional<Type.TInteger>;
+                expansionTermLimit: Type.TOptional<Type.TInteger>;
+                maxHops: Type.TOptional<Type.TInteger>;
+                topK: Type.TOptional<Type.TInteger>;
+                diversify: Type.TOptional<Type.TBoolean>;
+                regex: Type.TOptional<Type.TBoolean>;
+                ignoreCase: Type.TOptional<Type.TBoolean>;
+                wholeWord: Type.TOptional<Type.TBoolean>;
+                beforeLines: Type.TOptional<Type.TInteger>;
+                afterLines: Type.TOptional<Type.TInteger>;
+                contextLines: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                hits: Type.TArray<Type.TObject<{
+                    chunkId: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    sourceId: Type.TString;
+                    title: Type.TString;
+                    heading: Type.TString;
+                    path: Type.TString;
+                    startLine: Type.TInteger;
+                    endLine: Type.TInteger;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    sourceHash: Type.TOptional<Type.TString>;
+                    sha256: Type.TOptional<Type.TString>;
+                    filename: Type.TOptional<Type.TString>;
+                    page: Type.TOptional<Type.TInteger>;
+                    sheet: Type.TOptional<Type.TString>;
+                    text: Type.TString;
+                    score: Type.TNumber;
+                    bm25: Type.TOptional<Type.TNumber>;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    via: Type.TOptional<Type.TString>;
+                    hopFound: Type.TOptional<Type.TInteger>;
+                    protected: Type.TOptional<Type.TBoolean>;
+                    viaTerms: Type.TOptional<Type.TArray<Type.TString>>;
+                    contextBefore: Type.TOptional<Type.TArray<Type.TString>>;
+                    contextAfter: Type.TOptional<Type.TArray<Type.TString>>;
+                    hasEvidenceWarning: Type.TOptional<Type.TBoolean>;
+                    anchorWarnings: Type.TOptional<Type.TArray<Type.TObject<{
+                        anchorId: Type.TString;
+                        recordId: Type.TString;
+                        sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                        sourceId: Type.TString;
+                        path: Type.TString;
+                        state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+                        quote: Type.TString;
+                        label: Type.TString;
+                    }>>>;
+                }>>;
+                mode: Type.TUnion<[Type.TLiteral<"fast">, Type.TLiteral<"deep">, Type.TLiteral<"match">]>;
+                scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                backend: Type.TUnion<[Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                degraded: Type.TBoolean;
+                degradedReason: Type.TOptional<Type.TString>;
+                vaultId: Type.TOptional<Type.TString>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                trace: Type.TOptional<Type.TUnknown>;
+            }>;
+        };
+        lookup: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                query: Type.TString;
+                scope: Type.TOptional<Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                limit: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                items: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    kind: Type.TOptional<Type.TString>;
+                    type: Type.TOptional<Type.TString>;
+                    title: Type.TString;
+                    aliases: Type.TOptional<Type.TArray<Type.TString>>;
+                    path: Type.TString;
+                    parseStatus: Type.TOptional<Type.TString>;
+                    sha256: Type.TOptional<Type.TString>;
+                }>>;
+                total: Type.TInteger;
+            }>;
+        };
+        record: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                id: Type.TString;
+                historical: Type.TOptional<Type.TBoolean>;
+            }>;
+            output: Type.TObject<{
+                found: Type.TBoolean;
+                record: Type.TUnion<[Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    kind: Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    type: Type.TString;
+                    path: Type.TString;
+                    lifecycle: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    metadata: Type.TRecord<"^.*$", Type.TUnknown>;
+                    body: Type.TString;
+                    raw: Type.TOptional<Type.TString>;
+                    evidenceAnchors: Type.TOptional<Type.TArray<Type.TObject<{
+                        anchorId: Type.TString;
+                        recordId: Type.TOptional<Type.TString>;
+                        partition: Type.TOptional<Type.TString>;
+                        sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                        sourceId: Type.TString;
+                        path: Type.TString;
+                        sha256: Type.TString;
+                        startByte: Type.TInteger;
+                        endByte: Type.TInteger;
+                        startLine: Type.TInteger;
+                        endLine: Type.TInteger;
+                        quote: Type.TString;
+                        state: Type.TOptional<Type.TUnion<[Type.TLiteral<"intact">, Type.TLiteral<"moved">, Type.TLiteral<"changed">, Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>>;
+                        similarity: Type.TOptional<Type.TUnion<[Type.TNumber, Type.TNull]>>;
+                        relocatedStartByte: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                        relocatedEndByte: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                        relocatedStartLine: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                        relocatedEndLine: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                        checkedAt: Type.TOptional<Type.TUnion<[Type.TString, Type.TNull]>>;
+                    }>>>;
+                    evidenceWarnings: Type.TOptional<Type.TArray<Type.TObject<{
+                        anchorId: Type.TString;
+                        recordId: Type.TString;
+                        sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                        sourceId: Type.TString;
+                        path: Type.TString;
+                        state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+                        quote: Type.TString;
+                        label: Type.TString;
+                    }>>>;
+                    hasEvidenceWarning: Type.TOptional<Type.TBoolean>;
+                }>, Type.TNull]>;
+                issues: Type.TArray<Type.TObject<{
+                    path: Type.TString;
+                    code: Type.TString;
+                    message: Type.TString;
+                }>>;
+            }>;
+        };
+        records: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>>;
+                type: Type.TOptional<Type.TString>;
+                tag: Type.TOptional<Type.TString>;
+                query: Type.TOptional<Type.TString>;
+                assertionOrigin: Type.TOptional<Type.TUnion<[Type.TLiteral<"source">, Type.TLiteral<"user_belief">, Type.TLiteral<"agent_inference">]>>;
+                lifecycle: Type.TOptional<Type.TUnion<[Type.TLiteral<"active">, Type.TLiteral<"all">]>>;
+                historical: Type.TOptional<Type.TBoolean>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                records: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    kind: Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    type: Type.TString;
+                    path: Type.TString;
+                    lifecycle: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    updatedAt: Type.TString;
+                    recordedAt: Type.TString;
+                    aliases: Type.TArray<Type.TString>;
+                    tags: Type.TArray<Type.TString>;
+                    claimKind: Type.TOptional<Type.TString>;
+                    assertionOrigin: Type.TOptional<Type.TString>;
+                    occurredAt: Type.TOptional<Type.TString>;
+                    dueAt: Type.TOptional<Type.TString>;
+                    excerpt: Type.TOptional<Type.TString>;
+                    hasEvidenceWarning: Type.TOptional<Type.TBoolean>;
+                    anchorWarnings: Type.TOptional<Type.TArray<Type.TObject<{
+                        anchorId: Type.TString;
+                        recordId: Type.TString;
+                        sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                        sourceId: Type.TString;
+                        path: Type.TString;
+                        state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+                        quote: Type.TString;
+                        label: Type.TString;
+                    }>>>;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                facets: Type.TObject<{
+                    kinds: Type.TRecord<"^.*$", Type.TInteger>;
+                    origins: Type.TRecord<"^.*$", Type.TInteger>;
+                }>;
+                issues: Type.TArray<Type.TObject<{
+                    path: Type.TString;
+                    code: Type.TString;
+                    message: Type.TString;
+                }>>;
+            }>;
+        };
+        connections: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                id: Type.TString;
+                direction: Type.TOptional<Type.TUnion<[Type.TLiteral<"outgoing">, Type.TLiteral<"incoming">, Type.TLiteral<"dependents">, Type.TLiteral<"claims">, Type.TLiteral<"links">, Type.TLiteral<"backlinks">]>>;
+                historical: Type.TOptional<Type.TBoolean>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                connections: Type.TArray<Type.TObject<{
+                    direction: Type.TString;
+                    id: Type.TString;
+                    kind: Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    type: Type.TString;
+                    title: Type.TString;
+                    label: Type.TOptional<Type.TString>;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+            }>;
+        };
+        status: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{}>;
+            output: Type.TObject<{
+                initialized: Type.TBoolean;
+                storeKey: Type.TString;
+                vaultId: Type.TUnion<[Type.TString, Type.TNull]>;
+                scope: Type.TString;
+                writesEnabled: Type.TBoolean;
+                readOnly: Type.TBoolean;
+                canReadLibrary: Type.TBoolean;
+                pendingMutations: Type.TInteger;
+                conflictMutations: Type.TInteger;
+                ontologyFingerprint: Type.TUnion<[Type.TString, Type.TNull]>;
+                git: Type.TObject<{
+                    state: Type.TString;
+                    pending: Type.TInteger;
+                    message: Type.TString;
+                }>;
+                recordCounts: Type.TObject<{
+                    total: Type.TInteger;
+                    active: Type.TInteger;
+                }>;
+                issues: Type.TArray<Type.TObject<{
+                    path: Type.TString;
+                    code: Type.TString;
+                    message: Type.TString;
+                }>>;
+                library: Type.TObject<{
+                    available: Type.TBoolean;
+                    fileCount: Type.TInteger;
+                    readyCount: Type.TInteger;
+                    needsOcrCount: Type.TInteger;
+                    errorCount: Type.TInteger;
+                    mountedRootCount: Type.TInteger;
+                }>;
+                scoring: Type.TObject<{
+                    provider: Type.TString;
+                    backend: Type.TUnion<[Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                    degraded: Type.TBoolean;
+                }>;
+            }>;
+        };
+        library_list: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                origin: Type.TOptional<Type.TUnion<[Type.TLiteral<"upload">, Type.TLiteral<"mounted">]>>;
+                parseStatus: Type.TOptional<Type.TUnion<[Type.TLiteral<"ready">, Type.TLiteral<"needs_ocr">, Type.TLiteral<"error">, Type.TLiteral<"pending">]>>;
+                rootId: Type.TOptional<Type.TString>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                files: Type.TArray<Type.TObject<{
+                    fileId: Type.TString;
+                    origin: Type.TUnion<[Type.TLiteral<"upload">, Type.TLiteral<"mounted">]>;
+                    rootId: Type.TString;
+                    path: Type.TString;
+                    relPath: Type.TString;
+                    absPath: Type.TOptional<Type.TString>;
+                    filename: Type.TString;
+                    mediaType: Type.TString;
+                    format: Type.TString;
+                    sizeBytes: Type.TInteger;
+                    mtimeMs: Type.TNumber;
+                    sha256: Type.TString;
+                    stores: Type.TArray<Type.TString>;
+                    agents: Type.TArray<Type.TString>;
+                    parseStatus: Type.TUnion<[Type.TLiteral<"ready">, Type.TLiteral<"needs_ocr">, Type.TLiteral<"error">, Type.TLiteral<"pending">]>;
+                    pageCount: Type.TOptional<Type.TInteger>;
+                    issue: Type.TOptional<Type.TString>;
+                    dirty: Type.TBoolean;
+                    firstChunkId: Type.TUnion<[Type.TString, Type.TNull]>;
+                    uploadedBy: Type.TOptional<Type.TString>;
+                    uploadedAt: Type.TOptional<Type.TString>;
+                    indexedAt: Type.TOptional<Type.TString>;
+                }>>;
+                mountedRoots: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    label: Type.TOptional<Type.TString>;
+                    enabled: Type.TBoolean;
+                    reachable: Type.TBoolean;
+                    error: Type.TOptional<Type.TString>;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+            }>;
+        };
+        library_read: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                fileId: Type.TString;
+                startLine: Type.TOptional<Type.TInteger>;
+                endLine: Type.TOptional<Type.TInteger>;
+                page: Type.TOptional<Type.TInteger>;
+                maxChars: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                fileId: Type.TString;
+                filename: Type.TString;
+                path: Type.TString;
+                sha256: Type.TString;
+                stale: Type.TBoolean;
+                startLine: Type.TInteger;
+                endLine: Type.TInteger;
+                totalLines: Type.TInteger;
+                text: Type.TString;
+            }>;
+        };
+        library_attach: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                filename: Type.TString;
+                mediaType: Type.TOptional<Type.TString>;
+                offset: Type.TInteger;
+                data: Type.TString;
+                final: Type.TBoolean;
+                stores: Type.TOptional<Type.TArray<Type.TString>>;
+                agents: Type.TOptional<Type.TArray<Type.TString>>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"uploading">, Type.TLiteral<"completed">]>;
+                receivedBytes: Type.TInteger;
+                file: Type.TOptional<Type.TObject<{
+                    fileId: Type.TString;
+                    origin: Type.TUnion<[Type.TLiteral<"upload">, Type.TLiteral<"mounted">]>;
+                    rootId: Type.TString;
+                    path: Type.TString;
+                    relPath: Type.TString;
+                    absPath: Type.TOptional<Type.TString>;
+                    filename: Type.TString;
+                    mediaType: Type.TString;
+                    format: Type.TString;
+                    sizeBytes: Type.TInteger;
+                    mtimeMs: Type.TNumber;
+                    sha256: Type.TString;
+                    stores: Type.TArray<Type.TString>;
+                    agents: Type.TArray<Type.TString>;
+                    parseStatus: Type.TUnion<[Type.TLiteral<"ready">, Type.TLiteral<"needs_ocr">, Type.TLiteral<"error">, Type.TLiteral<"pending">]>;
+                    pageCount: Type.TOptional<Type.TInteger>;
+                    issue: Type.TOptional<Type.TString>;
+                    dirty: Type.TBoolean;
+                    firstChunkId: Type.TUnion<[Type.TString, Type.TNull]>;
+                    uploadedBy: Type.TOptional<Type.TString>;
+                    uploadedAt: Type.TOptional<Type.TString>;
+                    indexedAt: Type.TOptional<Type.TString>;
+                }>>;
+            }>;
+        };
+        library_attach_file: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TOptional<Type.TString>;
+                filePath: Type.TString;
+                sha256: Type.TOptional<Type.TString>;
+                filename: Type.TOptional<Type.TString>;
+                mediaType: Type.TOptional<Type.TString>;
+                stores: Type.TOptional<Type.TArray<Type.TString>>;
+                agents: Type.TOptional<Type.TArray<Type.TString>>;
+            }>;
+            output: Type.TObject<{
+                fileId: Type.TString;
+                origin: Type.TUnion<[Type.TLiteral<"upload">, Type.TLiteral<"mounted">]>;
+                rootId: Type.TString;
+                path: Type.TString;
+                relPath: Type.TString;
+                absPath: Type.TOptional<Type.TString>;
+                filename: Type.TString;
+                mediaType: Type.TString;
+                format: Type.TString;
+                sizeBytes: Type.TInteger;
+                mtimeMs: Type.TNumber;
+                sha256: Type.TString;
+                stores: Type.TArray<Type.TString>;
+                agents: Type.TArray<Type.TString>;
+                parseStatus: Type.TUnion<[Type.TLiteral<"ready">, Type.TLiteral<"needs_ocr">, Type.TLiteral<"error">, Type.TLiteral<"pending">]>;
+                pageCount: Type.TOptional<Type.TInteger>;
+                issue: Type.TOptional<Type.TString>;
+                dirty: Type.TBoolean;
+                firstChunkId: Type.TUnion<[Type.TString, Type.TNull]>;
+                uploadedBy: Type.TOptional<Type.TString>;
+                uploadedAt: Type.TOptional<Type.TString>;
+                indexedAt: Type.TOptional<Type.TString>;
+            }>;
+        };
+        remember: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                expectedVaultId: Type.TOptional<Type.TString>;
+                expectedOntologyFingerprint: Type.TOptional<Type.TString>;
+                excerpt: Type.TOptional<Type.TString>;
+                attribution: Type.TOptional<Type.TString>;
+                items: Type.TArray<Type.TObject<{
+                    kind: Type.TUnion<[Type.TLiteral<"fact">, Type.TLiteral<"preference">, Type.TLiteral<"decision">, Type.TLiteral<"commitment">, Type.TLiteral<"event">, Type.TLiteral<"belief">]>;
+                    text: Type.TString;
+                    entities: Type.TOptional<Type.TArray<Type.TString>>;
+                    subject: Type.TOptional<Type.TString>;
+                    about: Type.TOptional<Type.TString>;
+                    infer_subject: Type.TOptional<Type.TBoolean>;
+                    origin: Type.TOptional<Type.TUnion<[Type.TLiteral<"source">, Type.TLiteral<"user_belief">, Type.TLiteral<"agent_inference">]>>;
+                    occurred_at: Type.TOptional<Type.TString>;
+                    due_at: Type.TOptional<Type.TString>;
+                    valid_from: Type.TOptional<Type.TString>;
+                    valid_until: Type.TOptional<Type.TString>;
+                    expires_at: Type.TOptional<Type.TString>;
+                    owner: Type.TOptional<Type.TString>;
+                    attribution: Type.TOptional<Type.TString>;
+                    evidence: Type.TOptional<Type.TArray<Type.TObject<{
+                        sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                        source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                        fileId: Type.TOptional<Type.TString>;
+                        file_id: Type.TOptional<Type.TString>;
+                        source: Type.TOptional<Type.TString>;
+                        path: Type.TString;
+                        sha256: Type.TString;
+                        start_line: Type.TOptional<Type.TInteger>;
+                        end_line: Type.TOptional<Type.TInteger>;
+                        startLine: Type.TOptional<Type.TInteger>;
+                        endLine: Type.TOptional<Type.TInteger>;
+                        start_byte: Type.TOptional<Type.TInteger>;
+                        end_byte: Type.TOptional<Type.TInteger>;
+                        startByte: Type.TOptional<Type.TInteger>;
+                        endByte: Type.TOptional<Type.TInteger>;
+                        filename: Type.TOptional<Type.TString>;
+                        mediaType: Type.TOptional<Type.TString>;
+                        size: Type.TOptional<Type.TInteger>;
+                        attribution: Type.TOptional<Type.TString>;
+                        quote: Type.TOptional<Type.TString>;
+                    }>>>;
+                    dependencies: Type.TOptional<Type.TArray<Type.TString>>;
+                }>>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                id: Type.TString;
+                path: Type.TString;
+                revision: Type.TInteger;
+                hash: Type.TString;
+                at: Type.TString;
+                message: Type.TString;
+                recordIds: Type.TArray<Type.TString>;
+                rememberItems: Type.TArray<Type.TObject<{
+                    key: Type.TString;
+                    id: Type.TString;
+                    subject: Type.TUnion<[Type.TLiteral<"attached">, Type.TLiteral<"inferred">, Type.TLiteral<"explicit">, Type.TLiteral<"none">, Type.TLiteral<"ambiguous">, Type.TLiteral<"missing">]>;
+                    subjectId: Type.TOptional<Type.TString>;
+                    duplicateOf: Type.TOptional<Type.TString>;
+                }>>;
+                ontologyFingerprint: Type.TOptional<Type.TString>;
+                git: Type.TOptional<Type.TObject<{
+                    state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                    commit: Type.TOptional<Type.TString>;
+                    message: Type.TString;
+                }>>;
+                receipt: Type.TObject<{
+                    requestId: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    at: Type.TString;
+                    message: Type.TString;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                    items: Type.TOptional<Type.TArray<Type.TObject<{
+                        key: Type.TString;
+                        id: Type.TString;
+                        path: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                    }>>>;
+                    targetId: Type.TOptional<Type.TString>;
+                    replacementId: Type.TOptional<Type.TString>;
+                    reason: Type.TOptional<Type.TString>;
+                    impact: Type.TOptional<Type.TObject<{
+                        items: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            title: Type.TString;
+                            kind: Type.TString;
+                            direct: Type.TBoolean;
+                        }>>;
+                        total: Type.TInteger;
+                        message: Type.TString;
+                    }>>;
+                    ontologyFingerprint: Type.TOptional<Type.TString>;
+                    indexed: Type.TLiteral<false>;
+                    git: Type.TOptional<Type.TObject<{
+                        state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                        commit: Type.TOptional<Type.TString>;
+                        message: Type.TString;
+                    }>>;
+                    gitToken: Type.TOptional<Type.TString>;
+                    budget: Type.TOptional<Type.TObject<{
+                        limit: Type.TInteger;
+                        actual: Type.TInteger;
+                        largestSections: Type.TArray<Type.TObject<{
+                            heading: Type.TString;
+                            chars: Type.TInteger;
+                        }>>;
+                    }>>;
+                }>;
+            }>;
+        };
+        save_page: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                expectedVaultId: Type.TOptional<Type.TString>;
+                expectedOntologyFingerprint: Type.TOptional<Type.TString>;
+                id: Type.TOptional<Type.TString>;
+                expectedRevision: Type.TOptional<Type.TInteger>;
+                expectedHash: Type.TOptional<Type.TString>;
+                type: Type.TOptional<Type.TString>;
+                title: Type.TString;
+                body: Type.TString;
+                aliases: Type.TOptional<Type.TArray<Type.TString>>;
+                tags: Type.TOptional<Type.TArray<Type.TString>>;
+                fields: Type.TOptional<Type.TRecord<"^.*$", Type.TUnknown>>;
+                dependencies: Type.TOptional<Type.TArray<Type.TString>>;
+                evidence: Type.TOptional<Type.TArray<Type.TObject<{
+                    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    fileId: Type.TOptional<Type.TString>;
+                    file_id: Type.TOptional<Type.TString>;
+                    source: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    start_line: Type.TOptional<Type.TInteger>;
+                    end_line: Type.TOptional<Type.TInteger>;
+                    startLine: Type.TOptional<Type.TInteger>;
+                    endLine: Type.TOptional<Type.TInteger>;
+                    start_byte: Type.TOptional<Type.TInteger>;
+                    end_byte: Type.TOptional<Type.TInteger>;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    filename: Type.TOptional<Type.TString>;
+                    mediaType: Type.TOptional<Type.TString>;
+                    size: Type.TOptional<Type.TInteger>;
+                    attribution: Type.TOptional<Type.TString>;
+                    quote: Type.TOptional<Type.TString>;
+                }>>>;
+                attachments: Type.TOptional<Type.TArray<Type.TObject<{
+                    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    fileId: Type.TOptional<Type.TString>;
+                    file_id: Type.TOptional<Type.TString>;
+                    source: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    start_line: Type.TOptional<Type.TInteger>;
+                    end_line: Type.TOptional<Type.TInteger>;
+                    startLine: Type.TOptional<Type.TInteger>;
+                    endLine: Type.TOptional<Type.TInteger>;
+                    start_byte: Type.TOptional<Type.TInteger>;
+                    end_byte: Type.TOptional<Type.TInteger>;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    filename: Type.TOptional<Type.TString>;
+                    mediaType: Type.TOptional<Type.TString>;
+                    size: Type.TOptional<Type.TInteger>;
+                    attribution: Type.TOptional<Type.TString>;
+                    quote: Type.TOptional<Type.TString>;
+                }>>>;
+                attribution: Type.TOptional<Type.TString>;
+                source: Type.TOptional<Type.TObject<{
+                    text: Type.TString;
+                    attribution: Type.TString;
+                }>>;
+                record_class: Type.TOptional<Type.TUnion<[Type.TLiteral<"production">, Type.TLiteral<"fixture">]>>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                id: Type.TString;
+                path: Type.TString;
+                revision: Type.TInteger;
+                hash: Type.TString;
+                at: Type.TString;
+                message: Type.TString;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                items: Type.TOptional<Type.TArray<Type.TObject<{
+                    key: Type.TString;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>>>;
+                targetId: Type.TOptional<Type.TString>;
+                replacementId: Type.TOptional<Type.TString>;
+                reason: Type.TOptional<Type.TString>;
+                impact: Type.TOptional<Type.TObject<{
+                    items: Type.TArray<Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        kind: Type.TString;
+                        direct: Type.TBoolean;
+                    }>>;
+                    total: Type.TInteger;
+                    message: Type.TString;
+                }>>;
+                ontologyFingerprint: Type.TOptional<Type.TString>;
+                indexed: Type.TLiteral<false>;
+                git: Type.TOptional<Type.TObject<{
+                    state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                    commit: Type.TOptional<Type.TString>;
+                    message: Type.TString;
+                }>>;
+                gitToken: Type.TOptional<Type.TString>;
+                budget: Type.TOptional<Type.TObject<{
+                    limit: Type.TInteger;
+                    actual: Type.TInteger;
+                    largestSections: Type.TArray<Type.TObject<{
+                        heading: Type.TString;
+                        chars: Type.TInteger;
+                    }>>;
+                }>>;
+            }>;
+        };
+        edit_body: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                id: Type.TString;
+                expectedRevision: Type.TInteger;
+                expectedHash: Type.TString;
+                expectedVaultId: Type.TOptional<Type.TString>;
+                expectedOntologyFingerprint: Type.TOptional<Type.TString>;
+                reason: Type.TString;
+                body: Type.TOptional<Type.TString>;
+                oldText: Type.TOptional<Type.TString>;
+                newText: Type.TOptional<Type.TString>;
+                replacements: Type.TOptional<Type.TArray<Type.TObject<{
+                    oldText: Type.TString;
+                    newText: Type.TString;
+                }>>>;
+                append: Type.TOptional<Type.TString>;
+                prepend: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                id: Type.TString;
+                path: Type.TString;
+                revision: Type.TInteger;
+                hash: Type.TString;
+                at: Type.TString;
+                message: Type.TString;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                items: Type.TOptional<Type.TArray<Type.TObject<{
+                    key: Type.TString;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>>>;
+                targetId: Type.TOptional<Type.TString>;
+                replacementId: Type.TOptional<Type.TString>;
+                reason: Type.TOptional<Type.TString>;
+                impact: Type.TOptional<Type.TObject<{
+                    items: Type.TArray<Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        kind: Type.TString;
+                        direct: Type.TBoolean;
+                    }>>;
+                    total: Type.TInteger;
+                    message: Type.TString;
+                }>>;
+                ontologyFingerprint: Type.TOptional<Type.TString>;
+                indexed: Type.TLiteral<false>;
+                git: Type.TOptional<Type.TObject<{
+                    state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                    commit: Type.TOptional<Type.TString>;
+                    message: Type.TString;
+                }>>;
+                gitToken: Type.TOptional<Type.TString>;
+                budget: Type.TOptional<Type.TObject<{
+                    limit: Type.TInteger;
+                    actual: Type.TInteger;
+                    largestSections: Type.TArray<Type.TObject<{
+                        heading: Type.TString;
+                        chars: Type.TInteger;
+                    }>>;
+                }>>;
+            }>;
+        };
+        attach: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                filename: Type.TString;
+                mediaType: Type.TOptional<Type.TString>;
+                attribution: Type.TString;
+                offset: Type.TInteger;
+                data: Type.TString;
+                final: Type.TBoolean;
+                expectedVaultId: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"uploading">, Type.TLiteral<"completed">]>;
+                receivedBytes: Type.TInteger;
+                evidence: Type.TOptional<Type.TObject<{
+                    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    fileId: Type.TOptional<Type.TString>;
+                    file_id: Type.TOptional<Type.TString>;
+                    source: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    start_line: Type.TOptional<Type.TInteger>;
+                    end_line: Type.TOptional<Type.TInteger>;
+                    startLine: Type.TOptional<Type.TInteger>;
+                    endLine: Type.TOptional<Type.TInteger>;
+                    start_byte: Type.TOptional<Type.TInteger>;
+                    end_byte: Type.TOptional<Type.TInteger>;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    filename: Type.TOptional<Type.TString>;
+                    mediaType: Type.TOptional<Type.TString>;
+                    size: Type.TOptional<Type.TInteger>;
+                    attribution: Type.TOptional<Type.TString>;
+                    quote: Type.TOptional<Type.TString>;
+                }>>;
+            }>;
+        };
+        attach_file: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                filePath: Type.TString;
+                sha256: Type.TOptional<Type.TString>;
+                filename: Type.TOptional<Type.TString>;
+                mediaType: Type.TOptional<Type.TString>;
+                attribution: Type.TString;
+                expectedVaultId: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"uploading">, Type.TLiteral<"completed">]>;
+                receivedBytes: Type.TInteger;
+                evidence: Type.TOptional<Type.TObject<{
+                    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    fileId: Type.TOptional<Type.TString>;
+                    file_id: Type.TOptional<Type.TString>;
+                    source: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    start_line: Type.TOptional<Type.TInteger>;
+                    end_line: Type.TOptional<Type.TInteger>;
+                    startLine: Type.TOptional<Type.TInteger>;
+                    endLine: Type.TOptional<Type.TInteger>;
+                    start_byte: Type.TOptional<Type.TInteger>;
+                    end_byte: Type.TOptional<Type.TInteger>;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    filename: Type.TOptional<Type.TString>;
+                    mediaType: Type.TOptional<Type.TString>;
+                    size: Type.TOptional<Type.TInteger>;
+                    attribution: Type.TOptional<Type.TString>;
+                    quote: Type.TOptional<Type.TString>;
+                }>>;
+            }>;
+        };
+        evidence_read: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                id: Type.TString;
+                path: Type.TString;
+                sha256: Type.TString;
+                startLine: Type.TOptional<Type.TInteger>;
+                endLine: Type.TOptional<Type.TInteger>;
+                offset: Type.TOptional<Type.TInteger>;
+                maxChars: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                record: Type.TObject<{
+                    id: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>;
+                source: Type.TObject<{
+                    filename: Type.TString;
+                    sha256: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                }>;
+                range: Type.TObject<{
+                    startLine: Type.TInteger;
+                    endLine: Type.TInteger;
+                }>;
+                text: Type.TString;
+                offset: Type.TInteger;
+                verification: Type.TObject<{
+                    hashMatches: Type.TBoolean;
+                    rangeValid: Type.TBoolean;
+                    anchorState: Type.TOptional<Type.TString>;
+                    warning: Type.TOptional<Type.TString>;
+                }>;
+            }>;
+        };
+        correct: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                id: Type.TString;
+                expectedRevision: Type.TInteger;
+                expectedHash: Type.TString;
+                expectedVaultId: Type.TOptional<Type.TString>;
+                expectedOntologyFingerprint: Type.TOptional<Type.TString>;
+                reason: Type.TString;
+                replacement: Type.TObject<{
+                    kind: Type.TUnion<[Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    title: Type.TString;
+                    body: Type.TString;
+                    claim_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"fact">, Type.TLiteral<"preference">, Type.TLiteral<"decision">, Type.TLiteral<"commitment">, Type.TLiteral<"event">, Type.TLiteral<"belief">]>>;
+                    assertion_origin: Type.TOptional<Type.TUnion<[Type.TLiteral<"source">, Type.TLiteral<"user_belief">, Type.TLiteral<"agent_inference">]>>;
+                    attribution: Type.TOptional<Type.TString>;
+                    evidence: Type.TOptional<Type.TArray<Type.TObject<{
+                        sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                        source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                        fileId: Type.TOptional<Type.TString>;
+                        file_id: Type.TOptional<Type.TString>;
+                        source: Type.TOptional<Type.TString>;
+                        path: Type.TString;
+                        sha256: Type.TString;
+                        start_line: Type.TOptional<Type.TInteger>;
+                        end_line: Type.TOptional<Type.TInteger>;
+                        startLine: Type.TOptional<Type.TInteger>;
+                        endLine: Type.TOptional<Type.TInteger>;
+                        start_byte: Type.TOptional<Type.TInteger>;
+                        end_byte: Type.TOptional<Type.TInteger>;
+                        startByte: Type.TOptional<Type.TInteger>;
+                        endByte: Type.TOptional<Type.TInteger>;
+                        filename: Type.TOptional<Type.TString>;
+                        mediaType: Type.TOptional<Type.TString>;
+                        size: Type.TOptional<Type.TInteger>;
+                        attribution: Type.TOptional<Type.TString>;
+                        quote: Type.TOptional<Type.TString>;
+                    }>>>;
+                    entities: Type.TOptional<Type.TArray<Type.TString>>;
+                    dependencies: Type.TOptional<Type.TArray<Type.TString>>;
+                    from: Type.TOptional<Type.TString>;
+                    to: Type.TOptional<Type.TString>;
+                    label: Type.TOptional<Type.TString>;
+                    fields: Type.TOptional<Type.TRecord<"^.*$", Type.TUnknown>>;
+                    occurred_at: Type.TOptional<Type.TString>;
+                    due_at: Type.TOptional<Type.TString>;
+                    valid_from: Type.TOptional<Type.TString>;
+                    valid_until: Type.TOptional<Type.TString>;
+                    expires_at: Type.TOptional<Type.TString>;
+                    owner: Type.TOptional<Type.TString>;
+                }>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                id: Type.TString;
+                path: Type.TString;
+                revision: Type.TInteger;
+                hash: Type.TString;
+                at: Type.TString;
+                message: Type.TString;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                items: Type.TOptional<Type.TArray<Type.TObject<{
+                    key: Type.TString;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>>>;
+                targetId: Type.TOptional<Type.TString>;
+                replacementId: Type.TOptional<Type.TString>;
+                reason: Type.TOptional<Type.TString>;
+                impact: Type.TOptional<Type.TObject<{
+                    items: Type.TArray<Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        kind: Type.TString;
+                        direct: Type.TBoolean;
+                    }>>;
+                    total: Type.TInteger;
+                    message: Type.TString;
+                }>>;
+                ontologyFingerprint: Type.TOptional<Type.TString>;
+                indexed: Type.TLiteral<false>;
+                git: Type.TOptional<Type.TObject<{
+                    state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                    commit: Type.TOptional<Type.TString>;
+                    message: Type.TString;
+                }>>;
+                gitToken: Type.TOptional<Type.TString>;
+                budget: Type.TOptional<Type.TObject<{
+                    limit: Type.TInteger;
+                    actual: Type.TInteger;
+                    largestSections: Type.TArray<Type.TObject<{
+                        heading: Type.TString;
+                        chars: Type.TInteger;
+                    }>>;
+                }>>;
+            }>;
+        };
+        withdraw: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                id: Type.TString;
+                expectedRevision: Type.TOptional<Type.TInteger>;
+                expectedHash: Type.TOptional<Type.TString>;
+                expectedVaultId: Type.TOptional<Type.TString>;
+                reason: Type.TString;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                id: Type.TString;
+                path: Type.TString;
+                revision: Type.TInteger;
+                hash: Type.TString;
+                at: Type.TString;
+                message: Type.TString;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                items: Type.TOptional<Type.TArray<Type.TObject<{
+                    key: Type.TString;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>>>;
+                targetId: Type.TOptional<Type.TString>;
+                replacementId: Type.TOptional<Type.TString>;
+                reason: Type.TOptional<Type.TString>;
+                impact: Type.TOptional<Type.TObject<{
+                    items: Type.TArray<Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        kind: Type.TString;
+                        direct: Type.TBoolean;
+                    }>>;
+                    total: Type.TInteger;
+                    message: Type.TString;
+                }>>;
+                ontologyFingerprint: Type.TOptional<Type.TString>;
+                indexed: Type.TLiteral<false>;
+                git: Type.TOptional<Type.TObject<{
+                    state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                    commit: Type.TOptional<Type.TString>;
+                    message: Type.TString;
+                }>>;
+                gitToken: Type.TOptional<Type.TString>;
+                budget: Type.TOptional<Type.TObject<{
+                    limit: Type.TInteger;
+                    actual: Type.TInteger;
+                    largestSections: Type.TArray<Type.TObject<{
+                        heading: Type.TString;
+                        chars: Type.TInteger;
+                    }>>;
+                }>>;
+            }>;
+        };
+        history: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                id: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                git: Type.TObject<{
+                    state: Type.TString;
+                    pending: Type.TInteger;
+                    message: Type.TString;
+                }>;
+                entries: Type.TArray<Type.TObject<{
+                    sequence: Type.TInteger;
+                    id: Type.TString;
+                    provenance: Type.TString;
+                    at: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>>;
+                mutations: Type.TArray<Type.TObject<{
+                    requestId: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    at: Type.TString;
+                    message: Type.TString;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                    items: Type.TOptional<Type.TArray<Type.TObject<{
+                        key: Type.TString;
+                        id: Type.TString;
+                        path: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                    }>>>;
+                    targetId: Type.TOptional<Type.TString>;
+                    replacementId: Type.TOptional<Type.TString>;
+                    reason: Type.TOptional<Type.TString>;
+                    impact: Type.TOptional<Type.TObject<{
+                        items: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            title: Type.TString;
+                            kind: Type.TString;
+                            direct: Type.TBoolean;
+                        }>>;
+                        total: Type.TInteger;
+                        message: Type.TString;
+                    }>>;
+                    ontologyFingerprint: Type.TOptional<Type.TString>;
+                    indexed: Type.TLiteral<false>;
+                    git: Type.TOptional<Type.TObject<{
+                        state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                        commit: Type.TOptional<Type.TString>;
+                        message: Type.TString;
+                    }>>;
+                    gitToken: Type.TOptional<Type.TString>;
+                    budget: Type.TOptional<Type.TObject<{
+                        limit: Type.TInteger;
+                        actual: Type.TInteger;
+                        largestSections: Type.TArray<Type.TObject<{
+                            heading: Type.TString;
+                            chars: Type.TInteger;
+                        }>>;
+                    }>>;
+                }>>;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+            }>;
+        };
+        mutation: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+            }>;
+            output: Type.TObject<{
+                receipt: Type.TUnion<[Type.TObject<{
+                    requestId: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    at: Type.TString;
+                    message: Type.TString;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">]>>;
+                    items: Type.TOptional<Type.TArray<Type.TObject<{
+                        key: Type.TString;
+                        id: Type.TString;
+                        path: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                    }>>>;
+                    targetId: Type.TOptional<Type.TString>;
+                    replacementId: Type.TOptional<Type.TString>;
+                    reason: Type.TOptional<Type.TString>;
+                    impact: Type.TOptional<Type.TObject<{
+                        items: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            title: Type.TString;
+                            kind: Type.TString;
+                            direct: Type.TBoolean;
+                        }>>;
+                        total: Type.TInteger;
+                        message: Type.TString;
+                    }>>;
+                    ontologyFingerprint: Type.TOptional<Type.TString>;
+                    indexed: Type.TLiteral<false>;
+                    git: Type.TOptional<Type.TObject<{
+                        state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                        commit: Type.TOptional<Type.TString>;
+                        message: Type.TString;
+                    }>>;
+                    gitToken: Type.TOptional<Type.TString>;
+                    budget: Type.TOptional<Type.TObject<{
+                        limit: Type.TInteger;
+                        actual: Type.TInteger;
+                        largestSections: Type.TArray<Type.TObject<{
+                            heading: Type.TString;
+                            chars: Type.TInteger;
+                        }>>;
+                    }>>;
+                }>, Type.TNull]>;
+                files: Type.TArray<Type.TObject<{
+                    path: Type.TString;
+                    before: Type.TUnion<[Type.TString, Type.TNull]>;
+                    proposed: Type.TString;
+                    displaced: Type.TUnion<[Type.TString, Type.TNull]>;
+                }>>;
+            }>;
+        };
+        recent: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+                cursor: Type.TOptional<Type.TString>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                includeLibrary: Type.TOptional<Type.TBoolean>;
+            }>;
+            output: Type.TObject<{
+                initialized: Type.TBoolean;
+                vaultId: Type.TUnion<[Type.TString, Type.TNull]>;
+                items: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    kind: Type.TOptional<Type.TString>;
+                    type: Type.TOptional<Type.TString>;
+                    title: Type.TString;
+                    action: Type.TOptional<Type.TString>;
+                    summary: Type.TOptional<Type.TString>;
+                    at: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TOptional<Type.TInteger>;
+                    sha256: Type.TOptional<Type.TString>;
+                    parseStatus: Type.TOptional<Type.TString>;
+                    hasEvidenceWarning: Type.TOptional<Type.TBoolean>;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                nextCursor: Type.TUnion<[Type.TString, Type.TNull]>;
+            }>;
+        };
+        records_detail: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+                kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>>;
+                type: Type.TOptional<Type.TString>;
+                primitive: Type.TOptional<Type.TString>;
+                tag: Type.TOptional<Type.TString>;
+                query: Type.TOptional<Type.TString>;
+                assertionOrigin: Type.TOptional<Type.TUnion<[Type.TLiteral<"source">, Type.TLiteral<"user_belief">, Type.TLiteral<"agent_inference">]>>;
+                lifecycle: Type.TOptional<Type.TUnion<[Type.TLiteral<"active">, Type.TLiteral<"all">]>>;
+                historical: Type.TOptional<Type.TBoolean>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                initialized: Type.TBoolean;
+                vaultId: Type.TUnion<[Type.TString, Type.TNull]>;
+                records: Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    kind: Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    type: Type.TString;
+                    primitive: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    lifecycle: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    updatedAt: Type.TString;
+                    recordedAt: Type.TString;
+                    aliases: Type.TArray<Type.TString>;
+                    tags: Type.TArray<Type.TString>;
+                    claimKind: Type.TOptional<Type.TString>;
+                    assertionOrigin: Type.TOptional<Type.TString>;
+                    occurredAt: Type.TOptional<Type.TString>;
+                    dueAt: Type.TOptional<Type.TString>;
+                    body: Type.TString;
+                    hasEvidenceWarning: Type.TOptional<Type.TBoolean>;
+                    anchorWarnings: Type.TOptional<Type.TArray<Type.TObject<{
+                        anchorId: Type.TString;
+                        recordId: Type.TString;
+                        sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                        sourceId: Type.TString;
+                        path: Type.TString;
+                        state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+                        quote: Type.TString;
+                        label: Type.TString;
+                    }>>>;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                facets: Type.TObject<{
+                    kinds: Type.TRecord<"^.*$", Type.TInteger>;
+                    origins: Type.TRecord<"^.*$", Type.TInteger>;
+                    primitives: Type.TRecord<"^.*$", Type.TInteger>;
+                }>;
+                issues: Type.TArray<Type.TObject<{
+                    path: Type.TString;
+                    code: Type.TString;
+                    message: Type.TString;
+                }>>;
+            }>;
+        };
+        record_detail: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+                id: Type.TString;
+                historical: Type.TOptional<Type.TBoolean>;
+            }>;
+            output: Type.TObject<{
+                initialized: Type.TBoolean;
+                vaultId: Type.TUnion<[Type.TString, Type.TNull]>;
+                found: Type.TBoolean;
+                record: Type.TUnion<[Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    kind: Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    type: Type.TString;
+                    path: Type.TString;
+                    lifecycle: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    metadata: Type.TRecord<"^.*$", Type.TUnknown>;
+                    body: Type.TString;
+                }>, Type.TNull]>;
+                connections: Type.TArray<Type.TObject<{
+                    direction: Type.TString;
+                    id: Type.TString;
+                    kind: Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"relationship">]>;
+                    type: Type.TString;
+                    title: Type.TString;
+                    label: Type.TOptional<Type.TString>;
+                }>>;
+                evidenceAnchors: Type.TArray<Type.TObject<{
+                    anchorId: Type.TString;
+                    recordId: Type.TOptional<Type.TString>;
+                    partition: Type.TOptional<Type.TString>;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    sourceId: Type.TString;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    startByte: Type.TInteger;
+                    endByte: Type.TInteger;
+                    startLine: Type.TInteger;
+                    endLine: Type.TInteger;
+                    quote: Type.TString;
+                    state: Type.TOptional<Type.TUnion<[Type.TLiteral<"intact">, Type.TLiteral<"moved">, Type.TLiteral<"changed">, Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>>;
+                    similarity: Type.TOptional<Type.TUnion<[Type.TNumber, Type.TNull]>>;
+                    relocatedStartByte: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                    relocatedEndByte: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                    relocatedStartLine: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                    relocatedEndLine: Type.TOptional<Type.TUnion<[Type.TInteger, Type.TNull]>>;
+                    checkedAt: Type.TOptional<Type.TUnion<[Type.TString, Type.TNull]>>;
+                }>>;
+                evidenceWarnings: Type.TArray<Type.TObject<{
+                    anchorId: Type.TString;
+                    recordId: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    sourceId: Type.TString;
+                    path: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"missing">, Type.TLiteral<"unverified">]>;
+                    quote: Type.TString;
+                    label: Type.TString;
+                }>>;
+                wikilinkTargets: Type.TRecord<"^.*$", Type.TObject<{
+                    status: Type.TUnion<[Type.TLiteral<"resolved">, Type.TLiteral<"missing">]>;
+                    targetId: Type.TOptional<Type.TString>;
+                    title: Type.TOptional<Type.TString>;
+                }>>;
+                history: Type.TArray<Type.TObject<{
+                    sequence: Type.TInteger;
+                    provenance: Type.TString;
+                    at: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                }>>;
+                issues: Type.TArray<Type.TObject<{
+                    path: Type.TString;
+                    code: Type.TString;
+                    message: Type.TString;
+                }>>;
+            }>;
+        };
+        session_activity: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+                sessionKey: Type.TOptional<Type.TString>;
+                limit: Type.TOptional<Type.TInteger>;
+                offset: Type.TOptional<Type.TInteger>;
+            }>;
+            output: Type.TObject<{
+                initialized: Type.TBoolean;
+                vaultId: Type.TUnion<[Type.TString, Type.TNull]>;
+                activities: Type.TArray<Type.TObject<{
+                    id: Type.TInteger;
+                    partition: Type.TString;
+                    agentId: Type.TString;
+                    sessionId: Type.TOptional<Type.TString>;
+                    sessionKey: Type.TOptional<Type.TString>;
+                    source: Type.TString;
+                    action: Type.TString;
+                    summary: Type.TString;
+                    detail: Type.TOptional<Type.TUnknown>;
+                    createdAt: Type.TString;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+            }>;
+        };
+        stores_snapshot: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{}>;
+            output: Type.TObject<{
+                initialized: Type.TBoolean;
+                registryId: Type.TUnion<[Type.TString, Type.TNull]>;
+                generation: Type.TInteger;
+                defaultAgent: Type.TString;
+                stores: Type.TArray<Type.TObject<{
+                    storeKey: Type.TString;
+                    vaultId: Type.TString;
+                    label: Type.TOptional<Type.TString>;
+                    status: Type.TUnion<[Type.TLiteral<"active">, Type.TLiteral<"retiring">, Type.TLiteral<"retired">]>;
+                    agents: Type.TArray<Type.TString>;
+                    createdAt: Type.TString;
+                    updatedAt: Type.TString;
+                }>>;
+                grants: Type.TArray<Type.TObject<{
+                    sessionKey: Type.TString;
+                    access: Type.TUnion<[Type.TLiteral<"read">, Type.TLiteral<"read-write">]>;
+                    grantedBy: Type.TString;
+                    note: Type.TOptional<Type.TString>;
+                    createdAt: Type.TString;
+                    updatedAt: Type.TString;
+                }>>;
+                activeCutover: Type.TUnion<[Type.TUnknown, Type.TNull]>;
+                agentBindings: Type.TRecord<"^.*$", Type.TString>;
+                configuredStores: Type.TRecord<"^.*$", Type.TObject<{
+                    label: Type.TOptional<Type.TString>;
+                    agents: Type.TArray<Type.TString>;
+                }>>;
+            }>;
+        };
+        stores_change: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                stores: Type.TRecord<"^.*$", Type.TObject<{
+                    label: Type.TOptional<Type.TString>;
+                    agents: Type.TArray<Type.TString>;
+                }>>;
+                reason: Type.TOptional<Type.TString>;
+                retireUnused: Type.TOptional<Type.TBoolean>;
+            }>;
+            output: Type.TObject<{
+                cutoverId: Type.TString;
+                generation: Type.TInteger;
+                retiredStoreKeys: Type.TArray<Type.TString>;
+                stores: Type.TArray<Type.TObject<{
+                    storeKey: Type.TString;
+                    vaultId: Type.TString;
+                    label: Type.TOptional<Type.TString>;
+                    status: Type.TUnion<[Type.TLiteral<"active">, Type.TLiteral<"retiring">, Type.TLiteral<"retired">]>;
+                    agents: Type.TArray<Type.TString>;
+                    createdAt: Type.TString;
+                    updatedAt: Type.TString;
+                }>>;
+            }>;
+        };
+        stores_grant: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                action: Type.TUnion<[Type.TLiteral<"set">, Type.TLiteral<"remove">]>;
+                sessionKey: Type.TString;
+                access: Type.TOptional<Type.TUnion<[Type.TLiteral<"read">, Type.TLiteral<"read-write">]>>;
+                note: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                removed: Type.TOptional<Type.TBoolean>;
+                grant: Type.TOptional<Type.TObject<{
+                    sessionKey: Type.TString;
+                    access: Type.TUnion<[Type.TLiteral<"read">, Type.TLiteral<"read-write">]>;
+                    grantedBy: Type.TString;
+                    note: Type.TOptional<Type.TString>;
+                    createdAt: Type.TString;
+                    updatedAt: Type.TString;
+                }>>;
+                grants: Type.TArray<Type.TObject<{
+                    sessionKey: Type.TString;
+                    access: Type.TUnion<[Type.TLiteral<"read">, Type.TLiteral<"read-write">]>;
+                    grantedBy: Type.TString;
+                    note: Type.TOptional<Type.TString>;
+                    createdAt: Type.TString;
+                    updatedAt: Type.TString;
+                }>>;
+            }>;
+        };
+        library_upload: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                requestId: Type.TString;
+                filename: Type.TString;
+                mediaType: Type.TOptional<Type.TString>;
+                offset: Type.TInteger;
+                data: Type.TString;
+                final: Type.TBoolean;
+                stores: Type.TOptional<Type.TArray<Type.TString>>;
+                agents: Type.TOptional<Type.TArray<Type.TString>>;
+            }>;
+            output: Type.TObject<{
+                requestId: Type.TString;
+                state: Type.TUnion<[Type.TLiteral<"uploading">, Type.TLiteral<"completed">]>;
+                receivedBytes: Type.TInteger;
+                file: Type.TOptional<Type.TObject<{
+                    fileId: Type.TString;
+                    origin: Type.TUnion<[Type.TLiteral<"upload">, Type.TLiteral<"mounted">]>;
+                    rootId: Type.TString;
+                    path: Type.TString;
+                    relPath: Type.TString;
+                    absPath: Type.TOptional<Type.TString>;
+                    filename: Type.TString;
+                    mediaType: Type.TString;
+                    format: Type.TString;
+                    sizeBytes: Type.TInteger;
+                    mtimeMs: Type.TNumber;
+                    sha256: Type.TString;
+                    stores: Type.TArray<Type.TString>;
+                    agents: Type.TArray<Type.TString>;
+                    parseStatus: Type.TUnion<[Type.TLiteral<"ready">, Type.TLiteral<"needs_ocr">, Type.TLiteral<"error">, Type.TLiteral<"pending">]>;
+                    pageCount: Type.TOptional<Type.TInteger>;
+                    issue: Type.TOptional<Type.TString>;
+                    dirty: Type.TBoolean;
+                    firstChunkId: Type.TUnion<[Type.TString, Type.TNull]>;
+                    uploadedBy: Type.TOptional<Type.TString>;
+                    uploadedAt: Type.TOptional<Type.TString>;
+                    indexedAt: Type.TOptional<Type.TString>;
+                }>>;
+            }>;
+        };
+        library_delete: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                fileId: Type.TString;
+            }>;
+            output: Type.TObject<{
+                deleted: Type.TBoolean;
+            }>;
+        };
+        library_rescan: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                rootId: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                scannedRoots: Type.TInteger;
+                indexedFiles: Type.TInteger;
+                removedFiles: Type.TInteger;
+            }>;
+        };
+        settings_snapshot: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                config: Type.TObject<{
+                    operatorRead: Type.TBoolean;
+                    writesEnabled: Type.TBoolean;
+                    stores: Type.TRecord<"^.*$", Type.TObject<{
+                        label: Type.TOptional<Type.TString>;
+                        agents: Type.TArray<Type.TString>;
+                    }>>;
+                    scoring: Type.TObject<{
+                        provider: Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                        baseUrl: Type.TOptional<Type.TString>;
+                        path: Type.TOptional<Type.TString>;
+                        model: Type.TOptional<Type.TString>;
+                        allowPrivateNetwork: Type.TBoolean;
+                        timeoutMs: Type.TInteger;
+                        maxConcurrency: Type.TInteger;
+                        batchTokenBudget: Type.TInteger;
+                        hasApiKey: Type.TBoolean;
+                    }>;
+                    library: Type.TObject<{
+                        maxUploadBytes: Type.TInteger;
+                        chunkChars: Type.TInteger;
+                        overlapChars: Type.TInteger;
+                        maxParsedTextBytes: Type.TInteger;
+                        prepareBudgetBytes: Type.TInteger;
+                        allowedMountBases: Type.TArray<Type.TString>;
+                        mountedRoots: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            path: Type.TString;
+                            label: Type.TOptional<Type.TString>;
+                            stores: Type.TOptional<Type.TArray<Type.TString>>;
+                            agents: Type.TOptional<Type.TArray<Type.TString>>;
+                            excludeGlobs: Type.TArray<Type.TString>;
+                            enabled: Type.TBoolean;
+                        }>>;
+                        ocr: Type.TObject<{
+                            enabled: Type.TBoolean;
+                            provider: Type.TUnion<[Type.TLiteral<"none">, Type.TLiteral<"vlm-http">, Type.TLiteral<"ocr-http">]>;
+                            baseUrl: Type.TOptional<Type.TString>;
+                            model: Type.TOptional<Type.TString>;
+                            hasApiKey: Type.TBoolean;
+                        }>;
+                    }>;
+                    recallGate: Type.TObject<{
+                        mode: Type.TUnion<[Type.TLiteral<"off">, Type.TLiteral<"shadow">, Type.TLiteral<"live">]>;
+                        includeLibrary: Type.TBoolean;
+                        candidates: Type.TUnion<[Type.TLiteral<"keyword">, Type.TLiteral<"model">]>;
+                        highThreshold: Type.TNumber;
+                        mediumThreshold: Type.TOptional<Type.TNumber>;
+                        skipHintBelow: Type.TOptional<Type.TNumber>;
+                        excerpts: Type.TOptional<Type.TInteger>;
+                        excerptChars: Type.TOptional<Type.TInteger>;
+                        pageChars: Type.TOptional<Type.TInteger>;
+                        timeoutMs: Type.TInteger;
+                        maxIndexChars: Type.TOptional<Type.TInteger>;
+                        maxCandidates: Type.TInteger;
+                    }>;
+                    pageBudgets: Type.TObject<{
+                        hubPercentile: Type.TNumber;
+                    }>;
+                    maintenance: Type.TObject<{
+                        enabled: Type.TBoolean;
+                        schedule: Type.TString;
+                        timezone: Type.TString;
+                    }>;
+                }>;
+                scoringStatus: Type.TObject<{
+                    provider: Type.TString;
+                    backend: Type.TUnion<[Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                    degraded: Type.TBoolean;
+                    degradedReason: Type.TOptional<Type.TString>;
+                }>;
+                libraryStats: Type.TObject<{
+                    fileCount: Type.TInteger;
+                    readyCount: Type.TInteger;
+                    needsOcrCount: Type.TInteger;
+                    errorCount: Type.TInteger;
+                    mountedRootCount: Type.TInteger;
+                }>;
+            }>;
+        };
+        settings_update: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                stores: Type.TOptional<Type.TRecord<"^.*$", Type.TObject<{
+                    label: Type.TOptional<Type.TString>;
+                    agents: Type.TArray<Type.TString>;
+                }>>>;
+                scoring: Type.TOptional<Type.TObject<{
+                    provider: Type.TOptional<Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>>;
+                    baseUrl: Type.TOptional<Type.TString>;
+                    path: Type.TOptional<Type.TString>;
+                    apiKey: Type.TOptional<Type.TString>;
+                    clearApiKey: Type.TOptional<Type.TBoolean>;
+                    model: Type.TOptional<Type.TString>;
+                    allowPrivateNetwork: Type.TOptional<Type.TBoolean>;
+                    timeoutMs: Type.TOptional<Type.TInteger>;
+                    maxConcurrency: Type.TOptional<Type.TInteger>;
+                    batchTokenBudget: Type.TOptional<Type.TInteger>;
+                }>>;
+                library: Type.TOptional<Type.TObject<{
+                    maxUploadBytes: Type.TOptional<Type.TInteger>;
+                    chunkChars: Type.TOptional<Type.TInteger>;
+                    overlapChars: Type.TOptional<Type.TInteger>;
+                    maxParsedTextBytes: Type.TOptional<Type.TInteger>;
+                    prepareBudgetBytes: Type.TOptional<Type.TInteger>;
+                    mountedRoots: Type.TOptional<Type.TArray<Type.TObject<{
+                        id: Type.TString;
+                        path: Type.TString;
+                        label: Type.TOptional<Type.TString>;
+                        stores: Type.TOptional<Type.TArray<Type.TString>>;
+                        agents: Type.TOptional<Type.TArray<Type.TString>>;
+                        excludeGlobs: Type.TOptional<Type.TArray<Type.TString>>;
+                        enabled: Type.TOptional<Type.TBoolean>;
+                    }>>>;
+                }>>;
+                reason: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                config: Type.TObject<{
+                    operatorRead: Type.TBoolean;
+                    writesEnabled: Type.TBoolean;
+                    stores: Type.TRecord<"^.*$", Type.TObject<{
+                        label: Type.TOptional<Type.TString>;
+                        agents: Type.TArray<Type.TString>;
+                    }>>;
+                    scoring: Type.TObject<{
+                        provider: Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                        baseUrl: Type.TOptional<Type.TString>;
+                        path: Type.TOptional<Type.TString>;
+                        model: Type.TOptional<Type.TString>;
+                        allowPrivateNetwork: Type.TBoolean;
+                        timeoutMs: Type.TInteger;
+                        maxConcurrency: Type.TInteger;
+                        batchTokenBudget: Type.TInteger;
+                        hasApiKey: Type.TBoolean;
+                    }>;
+                    library: Type.TObject<{
+                        maxUploadBytes: Type.TInteger;
+                        chunkChars: Type.TInteger;
+                        overlapChars: Type.TInteger;
+                        maxParsedTextBytes: Type.TInteger;
+                        prepareBudgetBytes: Type.TInteger;
+                        allowedMountBases: Type.TArray<Type.TString>;
+                        mountedRoots: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            path: Type.TString;
+                            label: Type.TOptional<Type.TString>;
+                            stores: Type.TOptional<Type.TArray<Type.TString>>;
+                            agents: Type.TOptional<Type.TArray<Type.TString>>;
+                            excludeGlobs: Type.TArray<Type.TString>;
+                            enabled: Type.TBoolean;
+                        }>>;
+                        ocr: Type.TObject<{
+                            enabled: Type.TBoolean;
+                            provider: Type.TUnion<[Type.TLiteral<"none">, Type.TLiteral<"vlm-http">, Type.TLiteral<"ocr-http">]>;
+                            baseUrl: Type.TOptional<Type.TString>;
+                            model: Type.TOptional<Type.TString>;
+                            hasApiKey: Type.TBoolean;
+                        }>;
+                    }>;
+                    recallGate: Type.TObject<{
+                        mode: Type.TUnion<[Type.TLiteral<"off">, Type.TLiteral<"shadow">, Type.TLiteral<"live">]>;
+                        includeLibrary: Type.TBoolean;
+                        candidates: Type.TUnion<[Type.TLiteral<"keyword">, Type.TLiteral<"model">]>;
+                        highThreshold: Type.TNumber;
+                        mediumThreshold: Type.TOptional<Type.TNumber>;
+                        skipHintBelow: Type.TOptional<Type.TNumber>;
+                        excerpts: Type.TOptional<Type.TInteger>;
+                        excerptChars: Type.TOptional<Type.TInteger>;
+                        pageChars: Type.TOptional<Type.TInteger>;
+                        timeoutMs: Type.TInteger;
+                        maxIndexChars: Type.TOptional<Type.TInteger>;
+                        maxCandidates: Type.TInteger;
+                    }>;
+                    pageBudgets: Type.TObject<{
+                        hubPercentile: Type.TNumber;
+                    }>;
+                    maintenance: Type.TObject<{
+                        enabled: Type.TBoolean;
+                        schedule: Type.TString;
+                        timezone: Type.TString;
+                    }>;
+                }>;
+                scoringStatus: Type.TObject<{
+                    provider: Type.TString;
+                    backend: Type.TUnion<[Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                    degraded: Type.TBoolean;
+                    degradedReason: Type.TOptional<Type.TString>;
+                }>;
+            }>;
+        };
+        scorer_test: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                scoring: Type.TOptional<Type.TObject<{
+                    provider: Type.TOptional<Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>>;
+                    baseUrl: Type.TOptional<Type.TString>;
+                    path: Type.TOptional<Type.TString>;
+                    apiKey: Type.TOptional<Type.TString>;
+                    model: Type.TOptional<Type.TString>;
+                    allowPrivateNetwork: Type.TOptional<Type.TBoolean>;
+                    timeoutMs: Type.TOptional<Type.TInteger>;
+                }>>;
+                query: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                backend: Type.TUnion<[Type.TLiteral<"host-decisions">, Type.TLiteral<"rerank-http">, Type.TLiteral<"jev-http">, Type.TLiteral<"bm25-only">]>;
+                degraded: Type.TBoolean;
+                degradedReason: Type.TOptional<Type.TString>;
+                latencyMs: Type.TNumber;
+            }>;
+        };
+        agent_query: {
+            kind: "query";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+                query: Type.TOptional<Type.TString>;
+                includeLibrary: Type.TOptional<Type.TBoolean>;
+            }>;
+            output: Type.TObject<{
+                agentId: Type.TString;
+                name: Type.TOptional<Type.TString>;
+                storeKey: Type.TString;
+                initialized: Type.TBoolean;
+                writesEnabled: Type.TBoolean;
+                canReadLibrary: Type.TBoolean;
+                recordCount: Type.TInteger;
+                libraryFileCount: Type.TInteger;
+                suggestions: Type.TOptional<Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                    title: Type.TString;
+                    path: Type.TString;
+                }>>>;
+            }>;
+        };
+        agent_action: {
+            kind: "action";
+            description: string;
+            input: Type.TObject<{
+                agentId: Type.TOptional<Type.TString>;
+                action: Type.TUnion<[Type.TLiteral<"sync_index">, Type.TLiteral<"reconcile_anchors">, Type.TLiteral<"rescan_library">, Type.TLiteral<"ask_handoff">]>;
+                prompt: Type.TOptional<Type.TString>;
+                recordId: Type.TOptional<Type.TString>;
+                fileId: Type.TOptional<Type.TString>;
+                context: Type.TOptional<Type.TRecord<"^.*$", Type.TUnknown>>;
+            }>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                action: Type.TString;
+                agentId: Type.TString;
+                storeKey: Type.TString;
+                detail: Type.TOptional<Type.TUnknown>;
+            }>;
+        };
+    };
+};
+export type FullOutputContract = typeof contract;
+export type ContractOperationName = keyof FullOutputContract["operations"];
+export type ContractInput<K extends ContractOperationName> = FeatureInput<FullOutputContract, K>;
+export type ContractOutput<K extends ContractOperationName> = FeatureOutput<FullOutputContract, K>;
+export type SearchHitOutput = Static<typeof SearchHitSchema>;
+export type AnchorWarningBadgeOutput = Static<typeof AnchorWarningBadgeSchema>;
+export {};
+//# sourceMappingURL=contract.d.ts.map

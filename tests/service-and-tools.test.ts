@@ -1,0 +1,536 @@
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import entry from "../index.js";
+import { AccessDeniedError } from "../src/access.js";
+import { NOOP_RELOAD_PREFIXES } from "../src/config/defaults.js";
+import { contract } from "../src/contract.js";
+import { browserContract } from "../src/browser-contract.js";
+import { projectLeanToolResult } from "../src/tool-results.js";
+import { createMemorySagService } from "../src/service.js";
+
+describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
+  it("declares memory-sag contract, 20 sag_* tools, manifest parity, browserContract purity, and all 3 hot-reload noopPrefixes", () => {
+    const sagTools = Object.values(contract.operations)
+      .map((op) => op.tool?.name)
+      .filter((name): name is string => Boolean(name));
+    expect(sagTools).toHaveLength(20);
+    expect(sagTools.every((n) => n.startsWith("sag_"))).toBe(true);
+    expect(entry.id).toBe("memory-sag");
+    expect((entry as { reload?: { noopPrefixes?: readonly string[] } }).reload?.noopPrefixes).toEqual(
+      NOOP_RELOAD_PREFIXES,
+    );
+
+    // Required 15 Control UI operator actions
+    const expectedOperatorOps = [
+      "recent",
+      "records_detail",
+      "record_detail",
+      "session_activity",
+      "stores_snapshot",
+      "stores_change",
+      "stores_grant",
+      "library_upload",
+      "library_delete",
+      "library_rescan",
+      "settings_snapshot",
+      "settings_update",
+      "scorer_test",
+      "agent_query",
+      "agent_action",
+    ];
+    for (const opName of expectedOperatorOps) {
+      expect(contract.operations[opName]).toBeDefined();
+      expect(browserContract.operations[opName]).toBeDefined();
+    }
+    expect(Object.keys(browserContract.operations).sort()).toEqual(
+      Object.keys(contract.operations).sort(),
+    );
+    expect(contract.events?.changed).toBeDefined();
+
+    // Browser contract & contract must remain strictly free of node:* imports
+    const rootDir = path.resolve(import.meta.dirname, "..");
+    const browserSrc = readFileSync(path.join(rootDir, "src/browser-contract.ts"), "utf8");
+    const contractSrc = readFileSync(path.join(rootDir, "src/contract.ts"), "utf8");
+    expect(browserSrc).not.toMatch(/from\s+["']node:/);
+    expect(contractSrc).not.toMatch(/from\s+["']node:/);
+
+    // Manifest contracts.tools, toolMetadata, and skills must stay in sync
+    const manifest = JSON.parse(readFileSync(path.join(rootDir, "openclaw.plugin.json"), "utf8")) as {
+      id: string;
+      kind: string;
+      skills?: string[];
+      contracts?: { tools?: string[] };
+      toolMetadata?: Record<string, { profiles?: string[]; sideEffecting?: boolean }>;
+    };
+    expect(manifest.id).toBe("memory-sag");
+    expect(manifest.kind).toBe("memory");
+    expect(manifest.skills).toEqual(["./skills"]);
+    expect([...(manifest.contracts?.tools ?? [])].sort()).toEqual([...sagTools].sort());
+    for (const op of Object.values(contract.operations)) {
+      if (!op.tool) continue;
+      const meta = manifest.toolMetadata?.[op.tool.name];
+      expect(meta?.profiles).toEqual(["coding"]);
+      expect(meta?.sideEffecting).toBe(Boolean(op.tool.sideEffecting));
+    }
+
+    // 3 built-in skills exist
+    for (const skill of ["sag-recall", "sag-capture", "sag-ingest"]) {
+      const skillPath = path.join(rootDir, "skills", skill, "SKILL.md");
+      expect(existsSync(skillPath)).toBe(true);
+      expect(readFileSync(skillPath, "utf8").length).toBeGreaterThan(100);
+    }
+
+    // leanToolResults trims verbose UI-only trace/bytes while keeping warnings and degraded markers
+    const leanSearch = projectLeanToolResult("search", {
+      hits: [
+        {
+          chunkId: "c1",
+          sourceKind: "vault",
+          sourceId: "p1",
+          title: "安全规范",
+          heading: "急停",
+          path: "pages/safety.md",
+          startLine: 1,
+          endLine: 4,
+          startByte: 0,
+          endByte: 120,
+          sourceHash: "h1",
+          text: "急停阈值 50ms",
+          score: 0.91,
+          bm25: -4.2,
+          hasEvidenceWarning: true,
+          anchorWarnings: [
+            {
+              anchorId: "a1",
+              recordId: "p1",
+              sourceKind: "library",
+              sourceId: "f1",
+              path: "uploads/f1/manual.pdf",
+              state: "missing",
+              quote: "急停 50ms",
+              label: "外部证据已缺失",
+            },
+          ],
+        },
+      ],
+      mode: "deep",
+      scope: "all",
+      backend: "bm25-only",
+      degraded: true,
+      degradedReason: "No scorer configured",
+      total: 1,
+      offset: 0,
+      nextOffset: null,
+      trace: { query: "急停", repairedQuery: "急停", repairedTerms: [], hops: [{ hop: 0 }], backend: "bm25-only", degraded: true },
+    }) as Record<string, unknown>;
+    expect(leanSearch.trace).toBeUndefined();
+    expect(leanSearch.degraded).toBe(true);
+    expect((leanSearch.hits as Array<Record<string, unknown>>)[0]?.hasEvidenceWarning).toBe(true);
+    expect((leanSearch.hits as Array<Record<string, unknown>>)[0]?.startByte).toBeUndefined();
+  });
+
+  it("wires service, 20 tools, ACLs, secret redaction, live settings_update, scorer_test, and zero-create inspection", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-svc-e2e-"));
+    const stateDir = path.join(dir, "state");
+    const workspaceDir = path.join(dir, "workspace");
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    writeFileSync(path.join(workspaceDir, "agv-guide.md"), "# AGV 规范\n急停周期为 50 毫秒。\n", "utf8");
+    writeFileSync(path.join(workspaceDir, ".env"), "TOP_SECRET=12345\n", "utf8");
+
+    const emittedEvents: Array<{ event: string; payload: unknown }> = [];
+    const registeredTools = new Map<string, unknown>();
+    const registeredActions = new Map<string, (...args: unknown[]) => unknown>();
+    const registeredHooks: Array<{ name: string; handler: (...args: unknown[]) => unknown }> = [];
+    const registeredServices: Array<{ id: string; apiVersion: number; start: (c?: unknown) => unknown; stop?: () => unknown }> = [];
+    let memoryCap: unknown;
+    let learnContrib: unknown;
+    let disposeCb: (() => Promise<void> | void) | undefined;
+
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: {
+          provider: "auto",
+          apiKey: "sk-initial-secret-xyz",
+          allowPrivateNetwork: false,
+        },
+      },
+      runtime: {
+        stateDir,
+      },
+      lifecycle: {
+        onDispose: (fn: () => Promise<void> | void) => {
+          disposeCb = fn;
+        },
+      },
+      session: {
+        controls: {
+          registerSessionAction: (a: { name: string; handler: (...args: unknown[]) => unknown }) => {
+            registeredActions.set(a.name, a.handler);
+          },
+        },
+      },
+      registerTool: (t: { name?: string }) => {
+        if (t.name) registeredTools.set(t.name, t);
+      },
+      registerMemoryCapability: (cap: unknown) => {
+        memoryCap = cap;
+      },
+      registerLearnContribution: (contrib: unknown) => {
+        learnContrib = contrib;
+      },
+      registerService: (svc: (typeof registeredServices)[number]) => {
+        registeredServices.push(svc);
+      },
+      on: (name: string, handler: (...args: unknown[]) => unknown) => {
+        registeredHooks.push({ name, handler });
+      },
+    };
+
+    const service = createMemorySagService(mockApi as never, {
+      emit: (event, payload) => {
+        emittedEvents.push({ event, payload });
+      },
+    });
+
+    try {
+      expect(memoryCap).toBeDefined();
+      expect(learnContrib).toBeDefined();
+      expect(registeredServices.some((s) => s.id === "memory-sag:live-state" && s.apiVersion === 2)).toBe(true);
+      expect(registeredHooks.filter((h) => h.name === "before_prompt_build")).toHaveLength(2);
+
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const readOnlyOpCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.read"] } },
+      };
+      const privToolCtx = {
+        source: "tool" as const,
+        toolCallId: "tc-1",
+        tool: {
+          agentId: "main",
+          sessionKey: "priv:main",
+          workspaceDir,
+          sandboxed: false,
+          memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+        },
+      };
+      const convToolCtx = {
+        source: "tool" as const,
+        toolCallId: "tc-2",
+        tool: {
+          agentId: "main",
+          sessionKey: "tg:group:99",
+          workspaceDir,
+          sandboxed: false,
+          memoryAudience: { kind: "conversation", sessionId: "conv-99", sessionKey: "tg:group:99" },
+        },
+      };
+
+      // 1. stores_snapshot & sag_status & settings_snapshot never auto-create a Store and never leak API key plaintext
+      const snap0 = await service.handlers.stores_snapshot({}, readOnlyOpCtx);
+      expect(snap0.stores).toHaveLength(0);
+
+      const status0 = await service.handlers.status({}, privToolCtx);
+      expect(status0.initialized).toBe(false);
+      expect((await service.handlers.stores_snapshot({}, readOnlyOpCtx)).stores).toHaveLength(0);
+
+      const settings0 = await service.handlers.settings_snapshot({}, readOnlyOpCtx);
+      expect(JSON.stringify(settings0)).not.toContain("sk-initial-secret-xyz");
+      expect(settings0.config.scoring.hasApiKey).toBe(true);
+
+      // 2. operator.read cannot mutate settings or upload Library files
+      await expect(
+        service.handlers.settings_update({ scoring: { provider: "bm25-only" } }, readOnlyOpCtx),
+      ).rejects.toThrow(AccessDeniedError);
+
+      // 3. Attach workspace file into Library & read + search, while blocking .env and ungranted conversation
+      await expect(
+        service.handlers.library_attach_file({ filePath: ".env" }, privToolCtx),
+      ).rejects.toThrow();
+
+      const libAttached = await service.handlers.library_attach_file(
+        { filePath: "agv-guide.md" },
+        privToolCtx,
+      );
+      expect(libAttached.filename).toBe("agv-guide.md");
+      expect(libAttached.parseStatus).toBe("ready");
+
+      await expect(service.handlers.library_list({}, convToolCtx)).rejects.toThrow(AccessDeniedError);
+
+      // 4. Save Vault page citing the Library file, delete upload -> record remains active with evidenceWarning
+      const savedPage = await service.handlers.save_page(
+        {
+          requestId: "req-e2e-page-1",
+          type: "concept",
+          title: "急停规范总览",
+          body: "详见 [[agv-guide]]，急停周期为 50ms。",
+          evidence: [
+            {
+              sourceKind: "library",
+              fileId: libAttached.fileId,
+              path: libAttached.path,
+              sha256: libAttached.sha256,
+              startLine: 1,
+              endLine: 2,
+              quote: "急停周期为 50 毫秒。",
+            },
+          ],
+        },
+        privToolCtx,
+      );
+      expect(savedPage.state).toBe("published");
+
+      const searchPriv = await service.handlers.search(
+        { query: "急停", scope: "all", mode: "fast" },
+        privToolCtx,
+      );
+      expect(searchPriv.hits.some((h) => h.sourceKind === "library")).toBe(true);
+      expect(searchPriv.hits.some((h) => h.sourceKind === "vault")).toBe(true);
+
+      // Delete uploaded file -> reconcile anchors -> Vault record stays active with evidenceWarning
+      await service.handlers.library_delete({ fileId: libAttached.fileId }, adminCtx);
+      await service.handlers.agent_action({ agentId: "main", action: "reconcile_anchors" }, adminCtx);
+
+      const recDetail = await service.handlers.record_detail(
+        { agentId: "main", id: savedPage.id },
+        readOnlyOpCtx,
+      );
+      expect(recDetail.record?.lifecycle).toBe("active");
+      expect(recDetail.evidenceWarnings.length).toBeGreaterThanOrEqual(1);
+      expect(recDetail.evidenceWarnings[0]?.state).toBe("missing");
+
+      // 4b. Test remaining core tools: remember, edit_body, lookup, records, connections, attach, attach_file, evidence_read, library_attach, library_read, correct, withdraw, history, mutation
+      const remOut = await service.handlers.remember(
+        {
+          requestId: "req-e2e-rem-1",
+          items: [
+            {
+              kind: "commitment",
+              text: "巡检急停继电器",
+              entities: [savedPage.id],
+              occurred_at: "2026-12-03",
+              due_at: "2026-12-10",
+            },
+          ],
+        },
+        privToolCtx,
+      );
+      expect(remOut.state).toBe("published");
+      expect(remOut.recordIds).toHaveLength(1);
+
+      const recBeforeEdit = await service.handlers.record({ id: savedPage.id }, privToolCtx);
+      expect(recBeforeEdit.found).toBe(true);
+      const editedPage = await service.handlers.edit_body(
+        {
+          requestId: "req-e2e-edit-1",
+          id: savedPage.id,
+          expectedRevision: recBeforeEdit.record!.revision,
+          expectedHash: recBeforeEdit.record!.hash,
+          reason: "补充说明",
+          append: "\n补充参数：20Hz。",
+        },
+        privToolCtx,
+      );
+      expect(editedPage.state).toBe("published");
+
+      const lookupRes = await service.handlers.lookup({ query: "急停" }, privToolCtx);
+      expect(lookupRes.items.length).toBeGreaterThanOrEqual(1);
+
+      const recordsList = await service.handlers.records({ kind: "page" }, privToolCtx);
+      expect(recordsList.records.some((r) => r.id === savedPage.id)).toBe(true);
+
+      const conns = await service.handlers.connections({ id: savedPage.id }, privToolCtx);
+      expect(conns.connections.some((c) => c.id === remOut.recordIds[0])).toBe(true);
+
+      const chunkAttach = await service.handlers.attach(
+        {
+          requestId: "req-e2e-att-1",
+          filename: "note.txt",
+          attribution: "qa",
+          offset: 0,
+          data: Buffer.from("lineA\nlineB", "utf8").toString("base64"),
+          final: true,
+        },
+        privToolCtx,
+      );
+      expect(chunkAttach.state).toBe("completed");
+
+      const fileAttach = await service.handlers.attach_file(
+        {
+          requestId: "req-e2e-att-file-1",
+          filePath: "agv-guide.md",
+          attribution: "qa-file",
+        },
+        privToolCtx,
+      );
+      expect(fileAttach.state).toBe("completed");
+
+      const pageWithArtifact = await service.handlers.save_page(
+        {
+          requestId: "req-e2e-page-2",
+          type: "concept",
+          title: "带附件知识页",
+          body: "关联 [[急停规范总览]]",
+          evidence: [chunkAttach.evidence!],
+        },
+        privToolCtx,
+      );
+      const evRead = await service.handlers.evidence_read(
+        {
+          id: pageWithArtifact.id,
+          path: chunkAttach.evidence!.path,
+          sha256: chunkAttach.evidence!.sha256,
+        },
+        privToolCtx,
+      );
+      expect(evRead.text).toContain("lineA");
+
+      const libChunk = await service.handlers.library_attach(
+        {
+          requestId: "req-e2e-lib-chunk-1",
+          filename: "chunked-spec.md",
+          offset: 0,
+          data: Buffer.from("第一行\n第二行", "utf8").toString("base64"),
+          final: true,
+        },
+        privToolCtx,
+      );
+      expect(libChunk.state).toBe("completed");
+      const libRead = await service.handlers.library_read(
+        { fileId: libChunk.file!.fileId, startLine: 1, endLine: 2 },
+        privToolCtx,
+      );
+      expect(libRead.text).toContain("第二行");
+
+      const claimRec = await service.handlers.record({ id: remOut.recordIds[0]! }, privToolCtx);
+      const corrected = await service.handlers.correct(
+        {
+          requestId: "req-e2e-corr-1",
+          id: remOut.recordIds[0]!,
+          expectedRevision: claimRec.record!.revision,
+          expectedHash: claimRec.record!.hash,
+          reason: "更正表述",
+          replacement: {
+            kind: "claim",
+            title: "新版巡检急停继电器",
+            body: "新版巡检急停继电器",
+            claim_kind: "commitment",
+            entities: [savedPage.id],
+          },
+        },
+        privToolCtx,
+      );
+      expect(corrected.state).toBe("published");
+
+      const withdrawn = await service.handlers.withdraw(
+        {
+          requestId: "req-e2e-wd-1",
+          id: corrected.replacementId!,
+          reason: "废弃任务",
+        },
+        privToolCtx,
+      );
+      expect(withdrawn.state).toBe("published");
+
+      const hist = await service.handlers.history({ limit: 10 }, privToolCtx);
+      expect(hist.entries.length).toBeGreaterThanOrEqual(1);
+      const mut = await service.handlers.mutation({ requestId: "req-e2e-page-1" }, privToolCtx);
+      expect(mut.receipt?.requestId).toBe("req-e2e-page-1");
+
+      // 4c. Control UI operator actions: recent, records_detail, session_activity, stores_grant, stores_change, library_upload, library_rescan, agent_query
+      const recentRes = await service.handlers.recent({ agentId: "main" }, readOnlyOpCtx);
+      expect(recentRes.items.length).toBeGreaterThanOrEqual(1);
+
+      const recsDetail = await service.handlers.records_detail({ agentId: "main" }, readOnlyOpCtx);
+      expect(recsDetail.facets.primitives).toBeDefined();
+
+      const activityRes = await service.handlers.session_activity({ agentId: "main" }, readOnlyOpCtx);
+      expect(activityRes.activities.length).toBeGreaterThanOrEqual(1);
+
+      // Grant conversation read-only -> library_list succeeds, sag_remember denied
+      await service.handlers.stores_grant(
+        { action: "set", sessionKey: "tg:group:99", access: "read" },
+        adminCtx,
+      );
+      const libListAfterGrant = await service.handlers.library_list({}, convToolCtx);
+      expect(libListAfterGrant.files.length).toBeGreaterThanOrEqual(1);
+      await expect(
+        service.handlers.remember(
+          { requestId: "req-conv-ro-1", items: [{ kind: "fact", text: "forbidden write" }] },
+          convToolCtx,
+        ),
+      ).rejects.toThrow(AccessDeniedError);
+
+      const uiUpload = await service.handlers.library_upload(
+        {
+          requestId: "req-ui-up-1",
+          filename: "ui-doc.txt",
+          offset: 0,
+          data: Buffer.from("UI 上传内容", "utf8").toString("base64"),
+          final: true,
+        },
+        adminCtx,
+      );
+      expect(uiUpload.state).toBe("completed");
+      const rescanRes = await service.handlers.library_rescan({}, adminCtx);
+      expect(rescanRes.scannedRoots).toBe(0);
+
+      const agentQ = await service.handlers.agent_query({ agentId: "main", query: "急停" }, readOnlyOpCtx);
+      expect(agentQ.initialized).toBe(true);
+      expect(agentQ.suggestions?.length).toBeGreaterThanOrEqual(1);
+
+      const cutoverRes = await service.handlers.stores_change(
+        { stores: { team: { label: "Team", agents: ["main"] } }, reason: "e2e-cutover" },
+        adminCtx,
+      );
+      expect(cutoverRes.generation).toBeGreaterThanOrEqual(1);
+
+      // 5. settings_update preserves/redacts secrets, emits sanitized changed event, and scorer_test works without key leaks
+      const updatedSettings = await service.handlers.settings_update(
+        { scoring: { provider: "bm25-only" } },
+        adminCtx,
+      );
+      expect(updatedSettings.config.scoring.provider).toBe("bm25-only");
+      expect(updatedSettings.config.scoring.hasApiKey).toBe(true);
+      expect(JSON.stringify(updatedSettings)).not.toContain("sk-initial-secret-xyz");
+      expect(JSON.stringify(emittedEvents)).not.toContain("sk-initial-secret-xyz");
+
+      const scorerRes = await service.handlers.scorer_test({}, adminCtx);
+      expect(scorerRes.backend).toBe("bm25-only");
+      expect(scorerRes.degraded).toBe(true);
+
+      // settings_update rejects forbidden mount "/" and private IP baseUrl when allowPrivateNetwork=false
+      await expect(
+        service.handlers.settings_update(
+          { library: { mountedRoots: [{ id: "bad", label: "Root", path: "/" }] } },
+          adminCtx,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        service.handlers.settings_update(
+          {
+            scoring: {
+              provider: "auto",
+              baseUrl: "http://127.0.0.1:8080/rerank",
+              allowPrivateNetwork: false,
+            },
+          },
+          adminCtx,
+        ),
+      ).rejects.toThrow();
+    } finally {
+      await disposeCb?.();
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 25_000);
+});

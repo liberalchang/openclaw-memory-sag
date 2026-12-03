@@ -2,8 +2,10 @@ import type { FeatureContractDefinition } from "openclaw/plugin-sdk/feature-cont
 import type {
   FeatureHandlers,
   FeaturePluginDefinition,
+  FeatureSessionClient,
 } from "openclaw/plugin-sdk/feature-plugin";
 import type {
+  OpenClawPluginToolContext,
   PluginEntryDefinition,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { ResourceProfile } from "openclaw/plugin-sdk/resource-profile";
@@ -78,8 +80,16 @@ export function defineFeaturePlugin<
     name: definition.name,
     description: definition.description,
     register(api) {
+      const controls = api.session?.controls as
+        | {
+            registerSessionAction?: (action: unknown) => void;
+            emitSessionEvent?: (event: string, payload: unknown) => void;
+          }
+        | undefined;
       const handlers = definition.setup(api, {
-        emit: () => {},
+        emit: (event, payload) => {
+          controls?.emitSessionEvent?.(event, payload);
+        },
       });
       for (const [opName, op] of Object.entries(definition.contract.operations)) {
         const handler = handlers[opName as keyof THandlers];
@@ -87,19 +97,60 @@ export function defineFeaturePlugin<
           continue;
         }
         if (op.tool && typeof api.registerTool === "function") {
-          api.registerTool({
-            name: op.tool.name,
-            description: op.tool.description ?? op.description ?? opName,
+          const toolDef = op.tool;
+          const makeTool = (ctx: OpenClawPluginToolContext = {}) => ({
+            name: toolDef.name,
+            description: toolDef.description ?? op.description ?? opName,
             parameters: op.input,
-            execute: (_toolCallId: string, input: unknown) =>
-              handler(input as never, { source: "internal" }),
+            execute: (toolCallId: string, input: unknown, callCtx?: OpenClawPluginToolContext) =>
+              handler(input as never, {
+                source: "tool",
+                toolCallId,
+                tool: (callCtx ?? ctx) as {
+                  agentId?: string;
+                  sessionKey?: string;
+                  sessionId?: string;
+                  workspaceDir?: string;
+                  sandboxed?: boolean;
+                  memoryAudience?: unknown;
+                  assertMemoryAudienceCurrent?: () => void;
+                },
+              }),
+          });
+          const defaultTool = makeTool({});
+          const toolFactory = Object.assign(
+            (ctx: OpenClawPluginToolContext) => makeTool(ctx),
+            {
+              description: defaultTool.description,
+              parameters: defaultTool.parameters,
+              execute: defaultTool.execute,
+            },
+          );
+          Object.defineProperty(toolFactory, "name", {
+            value: toolDef.name,
+            configurable: true,
+          });
+          api.registerTool(toolFactory, {
+            name: toolDef.name,
+            profiles: toolDef.profiles,
+            sideEffecting: toolDef.sideEffecting,
           });
         }
-        api.session?.controls?.registerSessionAction?.({
+        controls?.registerSessionAction?.({
           name: opName,
-          handler: async ({ payload }: { payload: unknown }) => ({
+          handler: async (req: {
+            payload?: unknown;
+            client?: FeatureSessionClient;
+            sessionKey?: string;
+          }) => ({
             ok: true,
-            data: await handler(payload as never, { source: "internal" }),
+            data: await handler((req?.payload ?? {}) as never, {
+              source: "session-action",
+              action: {
+                client: req?.client,
+                sessionKey: req?.sessionKey,
+              },
+            }),
           }),
         });
       }

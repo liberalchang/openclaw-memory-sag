@@ -1,0 +1,219 @@
+import type { ContractOperationName, ContractOutput } from "./contract.js";
+import { truncateUtf16Safe } from "./host-compat/text.js";
+
+const LEAN_HIT_TEXT_MAX_CHARS = 1200;
+const LEAN_RECORD_BODY_MAX_CHARS = 12_000;
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
+
+function trimSearchHit(hit: ContractOutput<"search">["hits"][number]) {
+  return stripUndefined({
+    chunkId: hit.chunkId,
+    sourceKind: hit.sourceKind,
+    sourceId: hit.sourceId,
+    title: hit.title,
+    heading: hit.heading,
+    path: hit.path,
+    startLine: hit.startLine,
+    endLine: hit.endLine,
+    sha256: hit.sha256,
+    filename: hit.filename,
+    page: hit.page,
+    sheet: hit.sheet,
+    text: truncateUtf16Safe(hit.text, LEAN_HIT_TEXT_MAX_CHARS),
+    score: hit.score,
+    supersededBy: hit.supersededBy,
+    via: hit.via,
+    hopFound: hit.hopFound,
+    viaTerms: hit.viaTerms,
+    contextBefore: hit.contextBefore,
+    contextAfter: hit.contextAfter,
+    hasEvidenceWarning: hit.hasEvidenceWarning,
+    anchorWarnings: hit.anchorWarnings,
+  });
+}
+
+/**
+ * Project full operation outputs to concise agent-friendly payloads (`leanToolResults`),
+ * stripping verbose UI-only trace/byte/raw fields while preserving citations, anchor warnings,
+ * and Scorer degradation notices.
+ */
+export function projectLeanToolResult<K extends ContractOperationName>(
+  operation: K,
+  fullResult: ContractOutput<K>,
+): unknown {
+  switch (operation) {
+    case "search": {
+      const res = fullResult as ContractOutput<"search">;
+      return stripUndefined({
+        hits: res.hits.map(trimSearchHit),
+        mode: res.mode,
+        scope: res.scope,
+        backend: res.backend,
+        degraded: res.degraded,
+        degradedReason: res.degradedReason,
+        total: res.total,
+        offset: res.offset,
+        nextOffset: res.nextOffset,
+      });
+    }
+
+    case "record": {
+      const res = fullResult as ContractOutput<"record">;
+      if (!res.record) {
+        return { found: false, record: null, issues: res.issues };
+      }
+      const { raw: _raw, evidenceAnchors: _anchors, ...rest } = res.record;
+      return {
+        found: true,
+        record: {
+          ...rest,
+          body: truncateUtf16Safe(res.record.body, LEAN_RECORD_BODY_MAX_CHARS),
+        },
+        issues: res.issues,
+      };
+    }
+
+    case "records": {
+      const res = fullResult as ContractOutput<"records">;
+      return {
+        records: res.records.map((r) =>
+          stripUndefined({
+            id: r.id,
+            title: r.title,
+            kind: r.kind,
+            type: r.type,
+            path: r.path,
+            lifecycle: r.lifecycle,
+            revision: r.revision,
+            hash: r.hash,
+            updatedAt: r.updatedAt,
+            aliases: r.aliases,
+            tags: r.tags,
+            claimKind: r.claimKind,
+            occurredAt: r.occurredAt,
+            dueAt: r.dueAt,
+            excerpt: r.excerpt,
+            hasEvidenceWarning: r.hasEvidenceWarning,
+            anchorWarnings: r.anchorWarnings,
+          }),
+        ),
+        total: res.total,
+        offset: res.offset,
+        nextOffset: res.nextOffset,
+        facets: res.facets,
+        issues: res.issues,
+      };
+    }
+
+    case "library_list": {
+      const res = fullResult as ContractOutput<"library_list">;
+      return {
+        files: res.files.map((f) =>
+          stripUndefined({
+            fileId: f.fileId,
+            origin: f.origin,
+            rootId: f.rootId,
+            path: f.path,
+            filename: f.filename,
+            mediaType: f.mediaType,
+            format: f.format,
+            sizeBytes: f.sizeBytes,
+            sha256: f.sha256,
+            stores: f.stores,
+            agents: f.agents,
+            parseStatus: f.parseStatus,
+            pageCount: f.pageCount,
+            issue: f.issue,
+            uploadedAt: f.uploadedAt,
+          }),
+        ),
+        mountedRoots: res.mountedRoots,
+        total: res.total,
+        offset: res.offset,
+        nextOffset: res.nextOffset,
+      };
+    }
+
+    case "library_attach_file": {
+      const file = fullResult as ContractOutput<"library_attach_file">;
+      return stripUndefined({
+        fileId: file.fileId,
+        origin: file.origin,
+        path: file.path,
+        filename: file.filename,
+        mediaType: file.mediaType,
+        format: file.format,
+        sizeBytes: file.sizeBytes,
+        sha256: file.sha256,
+        parseStatus: file.parseStatus,
+        pageCount: file.pageCount,
+        issue: file.issue,
+      });
+    }
+
+    case "library_attach": {
+      const res = fullResult as ContractOutput<"library_attach">;
+      return stripUndefined({
+        requestId: res.requestId,
+        state: res.state,
+        receivedBytes: res.receivedBytes,
+        file: res.file
+          ? projectLeanToolResult("library_attach_file", res.file)
+          : undefined,
+      });
+    }
+
+    case "remember": {
+      const res = fullResult as ContractOutput<"remember">;
+      return stripUndefined({
+        requestId: res.requestId,
+        state: res.state,
+        id: res.id,
+        path: res.path,
+        revision: res.revision,
+        hash: res.hash,
+        message: res.message,
+        recordIds: res.recordIds,
+        rememberItems: res.rememberItems,
+        ontologyFingerprint: res.ontologyFingerprint,
+      });
+    }
+
+    case "save_page":
+    case "edit_body":
+    case "correct":
+    case "withdraw": {
+      const res = fullResult as ContractOutput<"save_page">;
+      return stripUndefined({
+        requestId: res.requestId,
+        state: res.state,
+        id: res.id,
+        path: res.path,
+        revision: res.revision,
+        hash: res.hash,
+        message: res.message,
+        targetId: res.targetId,
+        replacementId: res.replacementId,
+        impact: res.impact,
+        budget: res.budget,
+        ontologyFingerprint: res.ontologyFingerprint,
+      });
+    }
+
+    default:
+      return fullResult;
+  }
+}
+
+export const leanToolResults = {
+  project: projectLeanToolResult,
+} as const;

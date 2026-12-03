@@ -1,0 +1,1790 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import type { FeatureEventEmitter, FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
+import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  AccessDeniedError,
+  partitionKey,
+  resolveFeaturePrincipal,
+  type VaultAccess,
+} from "./access.js";
+import { isPrivateOrBlockedHostname } from "./client/network-policy.js";
+import { PLUGIN_ID } from "./config/defaults.js";
+import {
+  parsePluginConfig,
+  redactConfigSecrets,
+  type MemorySagConfig,
+  type ScoringConfig,
+} from "./config/schema.js";
+import type { ContractInput, ContractOutput, FullOutputContract } from "./contract.js";
+import type { AnchorWarningBadgeOutput } from "./contract.js";
+import type { EvidenceAnchorRow } from "./evidence/anchor.js";
+import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
+import { truncateUtf16Safe } from "./host-compat/text.js";
+import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/worker.js";
+import { LibraryClient } from "./library/client.js";
+import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
+import type { LibraryFileSummary } from "./library/storage.js";
+import { registerMemoryIndexHook } from "./memory/index-hook.js";
+import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
+import { createMemorySagProviderRuntime } from "./memory/provider.js";
+import { registerRecallGateHook } from "./memory/recall-gate.js";
+import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
+import { createScorer, type Scorer } from "./retrieval/scorer.js";
+import { StorageClient } from "./storage/client.js";
+import type { StoreRuntime } from "./stores/runtime.js";
+import { Stores } from "./stores/stores.js";
+import { projectLeanToolResult } from "./tool-results.js";
+import { extractBodyLinkTargets } from "./vault/lifecycle.js";
+import { loadEffectiveOntology, type Ontology } from "./vault/ontology.js";
+
+const SERVICE_ID = "memory-sag:live-state";
+const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
+const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
+
+export type MemorySagService = {
+  stores: Stores;
+  libraryClient: LibraryClient;
+  federated: FederatedSearchEngine;
+  handlers: FeatureHandlers<FullOutputContract>;
+  getScorer: () => Scorer;
+  getConfig: () => MemorySagConfig;
+  dispose: () => Promise<void>;
+};
+
+function resolveStateDir(api: OpenClawPluginApi): string {
+  const fromApi = api.runtime?.stateDir?.trim();
+  if (fromApi) {
+    return fromApi;
+  }
+  const fromEnv = process.env.OPENCLAW_STATE_DIR?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  return path.join(homedir(), ".openclaw");
+}
+
+function maybeOverridePackageRoot(api: OpenClawPluginApi): void {
+  const src = api.runtimeSource?.trim();
+  if (!src) {
+    return;
+  }
+  const candidateDir = existsSync(path.join(src, "package.json")) ? src : path.dirname(src);
+  if (existsSync(path.join(candidateDir, "package.json")) && existsSync(path.join(candidateDir, "openclaw.plugin.json"))) {
+    setPluginPackageRoot(candidateDir);
+  }
+}
+
+function parseOptionalDateMs(raw: string | undefined, bound: "start" | "end"): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const iso = bound === "start" ? `${trimmed}T00:00:00.000Z` : `${trimmed}T23:59:59.999Z`;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function sanitizeDiagnostic(message: string, secrets: ReadonlyArray<string | undefined>): string {
+  let cleaned = message;
+  for (const s of secrets) {
+    if (s && s.length > 0) {
+      cleaned = cleaned.split(s).join("[REDACTED]");
+    }
+  }
+  return cleaned
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/(https?:\/\/)([^/@\s:]+):([^/@\s]+)@/gi, "$1[REDACTED]@")
+    .slice(0, 300);
+}
+
+function extractSessionAgentId(sessionKey: string | undefined, fallback: string): string {
+  if (sessionKey) {
+    const m = AGENT_SESSION_RE.exec(sessionKey.trim());
+    if (m?.[1]) {
+      return normalizeAgentId(m[1]);
+    }
+  }
+  return fallback;
+}
+
+function toAnchorWarningBadges(
+  recordId: string,
+  anchors: readonly EvidenceAnchorRow[],
+): AnchorWarningBadgeOutput[] {
+  const badges: AnchorWarningBadgeOutput[] = [];
+  for (const a of anchors) {
+    if (a.state !== "missing" && a.state !== "unverified") {
+      continue;
+    }
+    badges.push({
+      anchorId: a.anchorId,
+      recordId,
+      sourceKind: a.sourceKind,
+      sourceId: a.sourceId,
+      path: a.path,
+      state: a.state,
+      quote: a.quote,
+      label: a.state === "missing" ? "外部证据已缺失" : "外部证据未校验",
+    });
+  }
+  return badges;
+}
+
+function resolveWikilinkTargets(
+  body: string,
+  records: ReadonlyArray<{
+    id: string;
+    title: string;
+    metadata: { aliases?: string[] };
+  }>,
+): Record<string, { status: "resolved" | "missing"; targetId?: string; title?: string }> {
+  const out: Record<string, { status: "resolved" | "missing"; targetId?: string; title?: string }> =
+    {};
+  const byId = new Map(records.map((r) => [r.id, r]));
+  const byLabel = new Map<string, (typeof records)[number]>();
+  for (const r of records) {
+    for (const label of [r.title, ...(r.metadata.aliases ?? [])]) {
+      const key = label.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+      if (key && !byLabel.has(key)) {
+        byLabel.set(key, r);
+      }
+    }
+  }
+
+  for (const href of extractBodyLinkTargets(body)) {
+    if (!href.startsWith("#wiki=")) {
+      continue;
+    }
+    const rawTarget = decodeURIComponent(href.slice("#wiki=".length)).trim();
+    if (!rawTarget || out[rawTarget]) {
+      continue;
+    }
+    const direct = byId.get(rawTarget);
+    if (direct) {
+      out[rawTarget] = { status: "resolved", targetId: direct.id, title: direct.title };
+      continue;
+    }
+    const normKey = rawTarget.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+    const byName = byLabel.get(normKey);
+    if (byName) {
+      out[rawTarget] = { status: "resolved", targetId: byName.id, title: byName.title };
+    } else {
+      out[rawTarget] = { status: "missing" };
+    }
+  }
+  return out;
+}
+
+function buildPrimitiveMap(ontology: Ontology | null): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const def of ontology?.definitions ?? []) {
+    if (def.kind === "page" && def.primitive) {
+      map.set(def.name, def.primitive);
+    }
+  }
+  return map;
+}
+
+/**
+ * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
+ * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
+ * all 15 Control UI operator actions, `MemoryCapability`, `LearnContribution`,
+ * both `before_prompt_build` hooks, and `apiVersion: 2` service lifecycle.
+ */
+export function createMemorySagService(
+  api: OpenClawPluginApi,
+  events?: FeatureEventEmitter<FullOutputContract>,
+): MemorySagService {
+  maybeOverridePackageRoot(api);
+  const stateDir = resolveStateDir(api);
+  const sdkUrls = resolvePluginWorkerSdkUrls(import.meta.url);
+
+  let currentConfig = parsePluginConfig(api.pluginConfig);
+  let currentScorer: Scorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
+
+  const libraryClient = new LibraryClient({
+    stateDir,
+    config: currentConfig.library,
+    sdkUrls,
+  });
+
+  const stores = new Stores({
+    stateDir,
+    config: currentConfig,
+    defaultAgent: "main",
+    sdkUrls,
+    libraryClient,
+    createStoreClient: (record) =>
+      new StorageClient({
+        storeKey: record.storeKey,
+        vaultId: record.vaultId,
+        storeDir: record.storeDir,
+        stateDbPath: record.stateDbPath,
+        vaultDir: record.vaultDir,
+        writesEnabled: currentConfig.writesEnabled,
+        hubPercentile: currentConfig.pageBudgets.hubPercentile,
+        chunkChars: currentConfig.library.chunkChars,
+        overlapChars: currentConfig.library.overlapChars,
+        sdkUrls,
+      }),
+  });
+
+  const storesUnsub = stores.onChanged((ev) => {
+    const rawPayload =
+      ev.type === "grant"
+        ? { sessionKey: ev.sessionKey, access: ev.access }
+        : ev.type === "cutover"
+          ? {
+              cutoverId: ev.cutoverId,
+              generation: ev.generation,
+              retiredStoreKeys: ev.retiredStoreKeys,
+            }
+          : "payload" in ev
+            ? ev.payload
+            : undefined;
+    const scope =
+      rawPayload && typeof rawPayload === "object" && "scope" in rawPayload
+        ? String((rawPayload as { scope?: unknown }).scope ?? "") || undefined
+        : undefined;
+    events?.emit("changed", {
+      type: ev.type,
+      ...("storeKey" in ev && ev.storeKey ? { storeKey: ev.storeKey } : {}),
+      ...(scope ? { scope } : {}),
+      ...("reason" in ev && ev.reason ? { reason: ev.reason } : {}),
+      ...(rawPayload !== undefined ? { payload: rawPayload } : {}),
+      at: new Date().toISOString(),
+    });
+  });
+
+  const runOnStore = async <T>(
+    access: VaultAccess,
+    fn: (client: StorageClient, pinned: VaultAccess, store: StoreRuntime) => Promise<T> | T,
+  ): Promise<T> => {
+    const { store, access: pinned } = await stores.forPrincipal(access);
+    const client = store.client as StorageClient | undefined;
+    if (!client) {
+      throw new Error(`StorageClient not attached for store "${pinned.storeKey}".`);
+    }
+    return store.enqueue(() => fn(client, pinned, store), {
+      assertCurrent: pinned.assertCurrent,
+    });
+  };
+
+  const dynamicScorer: Scorer = {
+    get backend() {
+      return currentScorer.backend;
+    },
+    score(req) {
+      return currentScorer.score(req);
+    },
+  };
+
+  const federated = new FederatedSearchEngine({
+    scorer: dynamicScorer,
+    libraryClient,
+    searchVault: (access, input) =>
+      runOnStore(access, (client, pinned) => client.searchFts(pinned, input)),
+    getVaultVocabulary: (access, opts) =>
+      runOnStore(access, (client, pinned) => client.getVocabulary(pinned, opts)),
+    listVaultTargets: (access) =>
+      runOnStore(access, (client, pinned) => client.listReadableTargets(pinned)),
+    listEvidenceAnchors: (access, opts) =>
+      runOnStore(access, (client, pinned) => client.listEvidenceAnchors(pinned, opts)),
+  });
+
+  const resolveContextAccess = async (
+    context: FeatureInvocationContext,
+    opts: { write?: boolean; requireAdmin?: boolean; operatorAgentId?: string } = {},
+  ): Promise<VaultAccess> => {
+    if (context.source === "tool") {
+      const rawAudience = context.tool?.memoryAudience as
+        | { kind?: string; sessionKey?: string }
+        | undefined;
+      const effectiveSessionKey = rawAudience?.sessionKey ?? context.tool?.sessionKey;
+      if (rawAudience?.kind === "conversation" && effectiveSessionKey) {
+        await stores.grantFor(effectiveSessionKey);
+      }
+      const agentId = normalizeAgentId(context.tool?.agentId ?? "");
+      return resolveFeaturePrincipal(context, {
+        write: opts.write ?? false,
+        writesEnabled: currentConfig.writesEnabled,
+        operatorRead: currentConfig.operatorRead,
+        grantLookup: (key) => stores.getCachedGrant(key),
+        storeKey: agentId ? stores.resolveStore(agentId) : "default",
+      });
+    }
+
+    if (context.source === "session-action") {
+      const targetAgent = opts.operatorAgentId
+        ? normalizeAgentId(opts.operatorAgentId)
+        : extractSessionAgentId(context.action?.sessionKey, stores.defaultAgent);
+      return resolveFeaturePrincipal(context, {
+        agentId: targetAgent,
+        write: opts.write ?? false,
+        requireAdmin: opts.requireAdmin ?? false,
+        writesEnabled: currentConfig.writesEnabled,
+        operatorRead: currentConfig.operatorRead,
+        storeKey: stores.resolveStore(targetAgent),
+      });
+    }
+
+    const fallbackAgent = normalizeAgentId(
+      opts.operatorAgentId ?? (context as { agentId?: string }).agentId ?? stores.defaultAgent,
+    );
+    return resolveFeaturePrincipal(context, {
+      agentId: fallbackAgent,
+      write: opts.write ?? false,
+      writesEnabled: currentConfig.writesEnabled,
+      operatorRead: currentConfig.operatorRead,
+      storeKey: stores.resolveStore(fallbackAgent),
+    });
+  };
+
+  const checkStoreExists = async (storeKey: string): Promise<boolean> => {
+    const snap = await stores.snapshot();
+    return snap.stores.some((s) => s.storeKey === storeKey && s.status === "active");
+  };
+
+  const requireLibraryRead = (access: VaultAccess): void => {
+    if (access.canReadLibrary !== true) {
+      throw new AccessDeniedError(
+        "Library access denied: caller lacks canReadLibrary=true authorization.",
+      );
+    }
+  };
+
+  const requireWorkspaceToolContext = (
+    context: FeatureInvocationContext,
+    access: VaultAccess,
+    filePath: string,
+  ): { workspaceDir: string; sandboxed: boolean } => {
+    if (context.source === "tool") {
+      if (context.tool.sandboxed) {
+        throw new AccessDeniedError(
+          "Sandboxed callers cannot attach host workspace files directly; use chunked attach instead.",
+        );
+      }
+      if (!context.tool.workspaceDir?.trim()) {
+        throw new AccessDeniedError("Tool context is missing an authorized workspaceDir.");
+      }
+      if (isSecretOrIgnoredPath(filePath)) {
+        throw new AccessDeniedError(`Refusing secret or ignored workspace file: "${filePath}".`);
+      }
+      return { workspaceDir: context.tool.workspaceDir, sandboxed: false };
+    }
+    const extraDir = (context as { workspaceDir?: string }).workspaceDir;
+    if (!extraDir?.trim()) {
+      throw new AccessDeniedError("Missing authorized workspaceDir in invocation context.");
+    }
+    if (isSecretOrIgnoredPath(filePath)) {
+      throw new AccessDeniedError(`Refusing secret or ignored workspace file: "${filePath}".`);
+    }
+    void access;
+    return { workspaceDir: extraDir, sandboxed: false };
+  };
+
+  const getLibraryStats = async (access?: { storeKey?: string; agentId?: string }) => {
+    try {
+      const files = await libraryClient.listFiles({
+        ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+        ...(access?.agentId ? { agentId: access.agentId } : {}),
+        canReadLibrary: true,
+      });
+      return {
+        available: true,
+        fileCount: files.length,
+        readyCount: files.filter((f) => f.parseStatus === "ready").length,
+        needsOcrCount: files.filter((f) => f.parseStatus === "needs_ocr").length,
+        errorCount: files.filter((f) => f.parseStatus === "error").length,
+        mountedRootCount: currentConfig.library.mountedRoots.filter((r) => r.enabled).length,
+      };
+    } catch {
+      return {
+        available: false,
+        fileCount: 0,
+        readyCount: 0,
+        needsOcrCount: 0,
+        errorCount: 0,
+        mountedRootCount: currentConfig.library.mountedRoots.filter((r) => r.enabled).length,
+      };
+    }
+  };
+
+  const maybeProject = <K extends keyof FullOutputContract["operations"]>(
+    context: FeatureInvocationContext,
+    opName: K,
+    full: ContractOutput<K>,
+  ): ContractOutput<K> => {
+    if (context.source === "tool") {
+      return projectLeanToolResult(opName, full) as ContractOutput<K>;
+    }
+    return full;
+  };
+
+  const handlers: FeatureHandlers<FullOutputContract> = {
+    // =========================================================================
+    // 20 Phase 1 sag_* Tools
+    // =========================================================================
+
+    async search(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const scope = input.scope ?? "all";
+      const mode = input.mode ?? "fast";
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
+      const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 20)));
+      const updatedAfterMs =
+        input.updatedAfterMs ?? parseOptionalDateMs(input.updatedAfter, "start");
+      const updatedBeforeMs =
+        input.updatedBeforeMs ?? parseOptionalDateMs(input.updatedBefore, "end");
+
+      if (scope === "library") {
+        requireLibraryRead(access);
+      }
+
+      const storeExists = await checkStoreExists(access.storeKey);
+      let effectiveScope = scope;
+      let vaultId: string | undefined;
+
+      if (!storeExists && (context.source === "session-action" || scope === "library")) {
+        if (scope === "vault") {
+          return maybeProject(context, "search", {
+            hits: [],
+            mode,
+            scope,
+            backend: currentScorer.backend,
+            degraded: false,
+            total: 0,
+            offset,
+            nextOffset: null,
+          });
+        }
+        if (scope === "all") {
+          if (!access.canReadLibrary || hasVaultOnlyFilters(input)) {
+            return maybeProject(context, "search", {
+              hits: [],
+              mode,
+              scope,
+              backend: currentScorer.backend,
+              degraded: false,
+              total: 0,
+              offset,
+              nextOffset: null,
+            });
+          }
+          effectiveScope = "library";
+        }
+      }
+
+      if (storeExists && effectiveScope !== "library") {
+        const snap = await stores.snapshot();
+        vaultId = snap.stores.find((s) => s.storeKey === access.storeKey)?.vaultId;
+      } else if (!storeExists && context.source === "tool" && effectiveScope !== "library") {
+        const { store } = await stores.forPrincipal(access);
+        vaultId = store.vaultId;
+      }
+
+      const res = await federated.search(access, {
+        ...input,
+        scope: effectiveScope,
+        mode,
+        offset,
+        limit,
+        ...(updatedAfterMs !== undefined ? { updatedAfterMs } : {}),
+        ...(updatedBeforeMs !== undefined ? { updatedBeforeMs } : {}),
+      });
+
+      const full: ContractOutput<"search"> = {
+        hits: res.hits,
+        mode: res.mode,
+        scope,
+        backend: res.backend,
+        degraded: res.degraded,
+        ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}),
+        ...(vaultId ? { vaultId } : {}),
+        total: res.hits.length + offset,
+        offset,
+        nextOffset: res.hits.length >= limit ? offset + res.hits.length : null,
+        ...(res.trace ? { trace: res.trace } : {}),
+      };
+      return maybeProject(context, "search", full);
+    },
+
+    async lookup(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const scope = input.scope ?? "all";
+      const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 15)));
+      if (scope === "library") {
+        requireLibraryRead(access);
+      }
+
+      const q = input.query.trim().toLowerCase();
+      const items: ContractOutput<"lookup">["items"] = [];
+
+      const storeExists =
+        context.source === "session-action" ? await checkStoreExists(access.storeKey) : true;
+      if (scope !== "library" && storeExists) {
+        const vRes = await runOnStore(access, (client, pinned) =>
+          client.records(pinned, { query: input.query, lifecycle: "active", limit }),
+        );
+        for (const r of vRes.records) {
+          items.push({
+            id: r.id,
+            sourceKind: "vault",
+            kind: r.kind,
+            type: r.type,
+            title: r.title,
+            aliases: r.metadata.aliases ?? [],
+            path: r.path,
+          });
+        }
+      }
+
+      if (scope !== "vault" && access.canReadLibrary) {
+        const files = await libraryClient.listFiles(
+          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
+          access.assertCurrent,
+        );
+        for (const f of files) {
+          if (
+            f.filename.toLowerCase().includes(q) ||
+            f.relPath.toLowerCase().includes(q) ||
+            f.fileId.toLowerCase().includes(q)
+          ) {
+            items.push({
+              id: f.fileId,
+              sourceKind: "library",
+              title: f.filename,
+              path: f.relPath,
+              parseStatus: f.parseStatus,
+              sha256: f.sha256,
+            });
+          }
+        }
+      }
+
+      items.sort((a, b) => {
+        const aExact = a.title.toLowerCase().startsWith(q) ? 0 : 1;
+        const bExact = b.title.toLowerCase().startsWith(q) ? 0 : 1;
+        return aExact - bExact || a.title.localeCompare(b.title);
+      });
+
+      const sliced = items.slice(0, limit);
+      return { items: sliced, total: sliced.length };
+    },
+
+    async record(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const res = await runOnStore(access, async (client, pinned) => {
+        const found = await client.record(pinned, {
+          id: input.id,
+          historical: input.historical,
+        });
+        if (!found.record) {
+          return { found: false as const, record: null, issues: found.issues };
+        }
+        const anchors = await client.listEvidenceAnchors(pinned, { recordId: found.record.id });
+        const warnings = toAnchorWarningBadges(found.record.id, anchors);
+        return {
+          found: true as const,
+          record: {
+            id: found.record.id,
+            title: found.record.title,
+            kind: found.record.kind,
+            type: found.record.type,
+            path: found.record.path,
+            lifecycle: found.record.lifecycle,
+            revision: found.record.revision,
+            hash: found.record.hash,
+            metadata: found.record.metadata as Record<string, unknown>,
+            body: found.record.body,
+            raw: found.record.raw,
+            evidenceAnchors: anchors,
+            evidenceWarnings: warnings,
+            hasEvidenceWarning: warnings.length > 0,
+          },
+          issues: found.issues,
+        };
+      });
+      return maybeProject(context, "record", res);
+    },
+
+    async records(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const res = await runOnStore(access, async (client, pinned) => {
+        const out = await client.records(pinned, input);
+        const anchors = await client.listEvidenceAnchors(pinned);
+        const byRecord = new Map<string, EvidenceAnchorRow[]>();
+        for (const a of anchors) {
+          if (!a.recordId) continue;
+          const list = byRecord.get(a.recordId) ?? [];
+          list.push(a);
+          byRecord.set(a.recordId, list);
+        }
+        return {
+          records: out.records.map((r) => {
+            const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
+            return {
+              id: r.id,
+              title: r.title,
+              kind: r.kind,
+              type: r.type,
+              path: r.path,
+              lifecycle: r.lifecycle,
+              revision: r.revision,
+              hash: r.hash,
+              updatedAt: r.metadata.updated_at,
+              recordedAt: r.metadata.recorded_at,
+              aliases: r.metadata.aliases ?? [],
+              tags: r.metadata.tags ?? [],
+              ...(r.metadata.claim_kind ? { claimKind: r.metadata.claim_kind } : {}),
+              ...(r.metadata.assertion_origin
+                ? { assertionOrigin: r.metadata.assertion_origin }
+                : {}),
+              ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
+              ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
+              excerpt: truncateUtf16Safe(r.body.trim(), 240),
+              hasEvidenceWarning: warnings.length > 0,
+              ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+            };
+          }),
+          total: out.total,
+          offset: out.offset,
+          nextOffset: out.nextOffset,
+          facets: out.facets,
+          issues: out.issues,
+        };
+      });
+      return maybeProject(context, "records", res);
+    },
+
+    async connections(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      return runOnStore(access, (client, pinned) => client.connections(pinned, input));
+    },
+
+    async status(_input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const exists = await checkStoreExists(access.storeKey);
+      const libStats = access.canReadLibrary
+        ? await getLibraryStats({ storeKey: access.storeKey, agentId: access.agentId })
+        : {
+            available: false,
+            fileCount: 0,
+            readyCount: 0,
+            needsOcrCount: 0,
+            errorCount: 0,
+            mountedRootCount: 0,
+          };
+
+      if (!exists) {
+        return {
+          initialized: false,
+          storeKey: access.storeKey,
+          vaultId: null,
+          scope: partitionKey(access.scope),
+          writesEnabled: currentConfig.writesEnabled,
+          readOnly: access.readOnly,
+          canReadLibrary: access.canReadLibrary,
+          pendingMutations: 0,
+          conflictMutations: 0,
+          ontologyFingerprint: null,
+          git: { state: "idle", pending: 0, message: "Store not yet initialized." },
+          recordCounts: { total: 0, active: 0 },
+          issues: [],
+          library: libStats,
+          scoring: {
+            provider: currentConfig.scoring.provider,
+            backend: currentScorer.backend,
+            degraded: currentScorer.backend === "bm25-only",
+          },
+        };
+      }
+
+      const st = await runOnStore(access, (client, pinned) => client.status(pinned));
+      return {
+        initialized: true,
+        storeKey: access.storeKey,
+        vaultId: st.vaultId,
+        scope: st.scope,
+        writesEnabled: st.writesEnabled,
+        readOnly: access.readOnly,
+        canReadLibrary: access.canReadLibrary,
+        pendingMutations: st.pendingMutations,
+        conflictMutations: st.conflictMutations,
+        ontologyFingerprint: st.ontologyFingerprint,
+        git: st.git,
+        recordCounts: st.recordCounts,
+        issues: st.issues,
+        library: libStats,
+        scoring: {
+          provider: currentConfig.scoring.provider,
+          backend: currentScorer.backend,
+          degraded: currentScorer.backend === "bm25-only",
+        },
+      };
+    },
+
+    async library_list(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      requireLibraryRead(access);
+      const allFiles = await libraryClient.listFiles(
+        {
+          storeKey: access.storeKey,
+          agentId: access.agentId,
+          origin: input.origin,
+          parseStatus: input.parseStatus,
+          rootId: input.rootId,
+          canReadLibrary: true,
+        },
+        access.assertCurrent,
+      );
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
+      const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+      const page = allFiles.slice(offset, offset + limit);
+      const mountedRoots = currentConfig.library.mountedRoots
+        .filter((r) => {
+          if (r.stores && r.stores.length > 0 && !r.stores.includes(access.storeKey)) return false;
+          if (r.agents && r.agents.length > 0 && !r.agents.includes(access.agentId)) return false;
+          return true;
+        })
+        .map((r) => ({
+          id: r.id,
+          ...(r.label ? { label: r.label } : {}),
+          enabled: r.enabled,
+          reachable: existsSync(r.path),
+        }));
+
+      return maybeProject(context, "library_list", {
+        files: page,
+        mountedRoots,
+        total: allFiles.length,
+        offset,
+        nextOffset: offset + page.length < allFiles.length ? offset + page.length : null,
+      });
+    },
+
+    async library_read(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      requireLibraryRead(access);
+      return libraryClient.readFileWindow(
+        {
+          fileId: input.fileId,
+          startLine: input.startLine,
+          endLine: input.endLine,
+          page: input.page,
+          maxChars: input.maxChars,
+          storeKey: access.storeKey,
+          agentId: access.agentId,
+          canReadLibrary: true,
+        },
+        access.assertCurrent,
+      );
+    },
+
+    async library_attach(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      requireLibraryRead(access);
+      const res = await libraryClient.uploadChunk(
+        {
+          requestId: input.requestId,
+          filename: input.filename,
+          mediaType: input.mediaType,
+          offset: input.offset,
+          data: input.data,
+          final: input.final,
+          stores: input.stores,
+          agents: input.agents,
+          uploadedBy: access.agentId,
+          canReadLibrary: true,
+        },
+        access.assertCurrent,
+      );
+      return maybeProject(context, "library_attach", res);
+    },
+
+    async library_attach_file(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      requireLibraryRead(access);
+      const { workspaceDir, sandboxed } = requireWorkspaceToolContext(
+        context,
+        access,
+        input.filePath,
+      );
+      const file = await libraryClient.attachWorkspaceFile(
+        {
+          requestId: input.requestId,
+          filePath: input.filePath,
+          workspaceDir,
+          sha256: input.sha256,
+          filename: input.filename,
+          mediaType: input.mediaType,
+          stores: input.stores,
+          agents: input.agents,
+          uploadedBy: access.agentId,
+          sandboxed,
+          canReadLibrary: true,
+        },
+        access.assertCurrent,
+      );
+      return maybeProject(context, "library_attach_file", file);
+    },
+
+    async remember(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const res = await runOnStore(access, (client, pinned) => client.remember(pinned, input));
+      return maybeProject(context, "remember", res);
+    },
+
+    async save_page(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const res = await runOnStore(access, (client, pinned) => client.savePage(pinned, input));
+      return maybeProject(context, "save_page", res);
+    },
+
+    async edit_body(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const res = await runOnStore(access, (client, pinned) => client.editBody(pinned, input));
+      return maybeProject(context, "edit_body", res);
+    },
+
+    async attach(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      return runOnStore(access, (client, pinned) => client.attach(pinned, input));
+    },
+
+    async attach_file(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const { workspaceDir, sandboxed } = requireWorkspaceToolContext(
+        context,
+        access,
+        input.filePath,
+      );
+      return runOnStore(access, (client, pinned) =>
+        client.attachFile(pinned, {
+          ...input,
+          workspaceDir,
+          sandboxed,
+        }),
+      );
+    },
+
+    async evidence_read(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const res = await runOnStore(access, async (client, pinned) => {
+        const recRes = await client.record(pinned, { id: input.id });
+        const ev = recRes.record?.metadata.evidence?.find(
+          (e) => e.path === input.path && e.sha256 === input.sha256,
+        );
+        const evSourceKind = ev?.sourceKind ?? ev?.source_kind ?? "vault";
+        if (ev && evSourceKind === "library") {
+          requireLibraryRead(access);
+          const anchors = await client.listEvidenceAnchors(pinned, { recordId: input.id });
+          const anchor = anchors.find(
+            (a) => a.sourceKind === "library" && a.path === input.path && a.sha256 === input.sha256,
+          );
+          const fileId = ev.fileId ?? ev.file_id ?? anchor?.sourceId ?? "";
+          if (fileId) {
+            try {
+              const win = await libraryClient.readFileWindow(
+                {
+                  fileId,
+                  startLine: input.startLine ?? ev.startLine ?? ev.start_line ?? 1,
+                  endLine: input.endLine ?? ev.endLine ?? ev.end_line,
+                  maxChars: input.maxChars,
+                  storeKey: pinned.storeKey,
+                  agentId: pinned.agentId,
+                  canReadLibrary: true,
+                },
+                pinned.assertCurrent,
+              );
+              const hashMatches = win.sha256 === ev.sha256;
+              const offset = Math.max(0, input.offset ?? 0);
+              const maxChars = input.maxChars ?? 3000;
+              const sliced = offset > 0 ? win.text.slice(offset) : win.text;
+              const boundedText =
+                sliced.length > maxChars ? truncateUtf16Safe(sliced, maxChars) : sliced;
+              return {
+                record: {
+                  id: recRes.record!.id,
+                  revision: recRes.record!.revision,
+                  hash: recRes.record!.hash,
+                },
+                source: { filename: win.filename, sha256: win.sha256, sourceKind: "library" as const },
+                range: { startLine: win.startLine, endLine: win.endLine },
+                text: boundedText,
+                offset,
+                verification: {
+                  hashMatches,
+                  rangeValid: true,
+                  anchorState: anchor?.state ?? (hashMatches ? "intact" : "changed"),
+                  ...(!hashMatches ? { warning: "外部证据文件已变更，建议核对锚点。" } : {}),
+                },
+              };
+            } catch {
+              return {
+                record: {
+                  id: recRes.record!.id,
+                  revision: recRes.record!.revision,
+                  hash: recRes.record!.hash,
+                },
+                source: {
+                  filename: ev.filename ?? path.basename(ev.path),
+                  sha256: ev.sha256,
+                  sourceKind: "library" as const,
+                },
+                range: {
+                  startLine: input.startLine ?? ev.startLine ?? ev.start_line ?? 1,
+                  endLine: input.endLine ?? ev.endLine ?? ev.end_line ?? 1,
+                },
+                text: ev.quote ?? "",
+                offset: input.offset ?? 0,
+                verification: {
+                  hashMatches: false,
+                  rangeValid: false,
+                  anchorState: anchor?.state ?? "missing",
+                  warning: "外部证据文件已缺失或不可达，保留写入时静态摘录。",
+                },
+              };
+            }
+          }
+        }
+        return client.evidenceRead(pinned, input);
+      });
+      return res;
+    },
+
+    async correct(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const res = await runOnStore(access, (client, pinned) => client.correct(pinned, input));
+      return maybeProject(context, "correct", res);
+    },
+
+    async withdraw(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const res = await runOnStore(access, (client, pinned) => client.withdraw(pinned, input));
+      return maybeProject(context, "withdraw", res);
+    },
+
+    async history(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      return runOnStore(access, (client, pinned) => client.history(pinned, input));
+    },
+
+    async mutation(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      return runOnStore(access, (client, pinned) => client.mutation(pinned, input.requestId));
+    },
+
+    // =========================================================================
+    // 15 Control UI Operator Actions
+    // =========================================================================
+
+    async recent(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: false,
+        operatorAgentId: input.agentId,
+      });
+      const offset = Math.max(0, Math.floor(input.offset ?? (input.cursor ? Number(input.cursor) || 0 : 0)));
+      const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+      const items: ContractOutput<"recent">["items"] = [];
+      let vaultId: string | null = null;
+      const initialized = await checkStoreExists(access.storeKey);
+
+      if (initialized) {
+        const vaultData = await runOnStore(access, async (client, pinned) => {
+          const [st, recRes, anchors] = await Promise.all([
+            client.status(pinned),
+            client.records(pinned, { lifecycle: "active", limit: 100 }),
+            client.listEvidenceAnchors(pinned),
+          ]);
+          return { st, recRes, anchors };
+        });
+        vaultId = vaultData.st.vaultId;
+        const warnIds = new Set(
+          vaultData.anchors
+            .filter((a) => a.state === "missing" || a.state === "unverified")
+            .map((a) => a.recordId)
+            .filter(Boolean),
+        );
+        for (const r of vaultData.recRes.records) {
+          items.push({
+            id: r.id,
+            sourceKind: "vault",
+            kind: r.kind,
+            type: r.type,
+            title: r.title,
+            at: r.metadata.updated_at,
+            path: r.path,
+            revision: r.revision,
+            hasEvidenceWarning: warnIds.has(r.id),
+          });
+        }
+      }
+
+      if (input.includeLibrary !== false && access.canReadLibrary) {
+        const files = await libraryClient.listFiles(
+          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
+          access.assertCurrent,
+        );
+        for (const f of files) {
+          items.push({
+            id: f.fileId,
+            sourceKind: "library",
+            title: f.filename,
+            at: f.indexedAt ?? f.uploadedAt ?? new Date(f.mtimeMs).toISOString(),
+            path: f.relPath,
+            sha256: f.sha256,
+            parseStatus: f.parseStatus,
+          });
+        }
+      }
+
+      items.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+      const page = items.slice(offset, offset + limit);
+      const nextOffset = offset + page.length < items.length ? offset + page.length : null;
+      return {
+        initialized,
+        vaultId,
+        items: page,
+        total: items.length,
+        offset,
+        nextOffset,
+        nextCursor: nextOffset !== null ? String(nextOffset) : null,
+      };
+    },
+
+    async records_detail(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: false,
+        operatorAgentId: input.agentId,
+      });
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
+      const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+      const initialized = await checkStoreExists(access.storeKey);
+
+      if (!initialized) {
+        return {
+          initialized: false,
+          vaultId: null,
+          records: [],
+          total: 0,
+          offset,
+          nextOffset: null,
+          facets: { kinds: {}, origins: {}, primitives: {} },
+          issues: [],
+        };
+      }
+
+      return runOnStore(access, async (client, pinned, store) => {
+        const [recRes, anchors, ontInfo] = await Promise.all([
+          client.records(pinned, {
+            kind: input.kind,
+            type: input.type,
+            tag: input.tag,
+            query: input.query,
+            assertionOrigin: input.assertionOrigin,
+            lifecycle: input.lifecycle,
+            historical: input.historical,
+            offset: 0,
+            limit: 1000,
+          }),
+          client.listEvidenceAnchors(pinned),
+          loadEffectiveOntology(path.join(store.vaultDir, partitionKey(pinned.scope))).catch(() => null),
+        ]);
+
+        const primitiveMap = buildPrimitiveMap(ontInfo?.ontology ?? null);
+        const byRecord = new Map<string, EvidenceAnchorRow[]>();
+        for (const a of anchors) {
+          if (!a.recordId) continue;
+          const list = byRecord.get(a.recordId) ?? [];
+          list.push(a);
+          byRecord.set(a.recordId, list);
+        }
+
+        const primitivesFacet: Record<string, number> = {};
+        const mapped = recRes.records
+          .map((r) => {
+            const prim =
+              r.kind === "page"
+                ? (primitiveMap.get(r.type) ?? "concept")
+                : r.kind === "claim"
+                  ? "annotation"
+                  : "concept";
+            primitivesFacet[prim] = (primitivesFacet[prim] ?? 0) + 1;
+            return { rec: r, prim };
+          })
+          .filter((entry) => !input.primitive || entry.prim === input.primitive);
+
+        const page = mapped.slice(offset, offset + limit).map(({ rec: r, prim }) => {
+          const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
+          return {
+            id: r.id,
+            title: r.title,
+            kind: r.kind,
+            type: r.type,
+            primitive: prim,
+            path: r.path,
+            lifecycle: r.lifecycle,
+            revision: r.revision,
+            hash: r.hash,
+            updatedAt: r.metadata.updated_at,
+            recordedAt: r.metadata.recorded_at,
+            aliases: r.metadata.aliases ?? [],
+            tags: r.metadata.tags ?? [],
+            ...(r.metadata.claim_kind ? { claimKind: r.metadata.claim_kind } : {}),
+            ...(r.metadata.assertion_origin
+              ? { assertionOrigin: r.metadata.assertion_origin }
+              : {}),
+            ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
+            ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
+            body: r.body,
+            hasEvidenceWarning: warnings.length > 0,
+            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+          };
+        });
+
+        return {
+          initialized: true,
+          vaultId: store.vaultId,
+          records: page,
+          total: mapped.length,
+          offset,
+          nextOffset: offset + page.length < mapped.length ? offset + page.length : null,
+          facets: {
+            kinds: recRes.facets.kinds,
+            origins: recRes.facets.origins,
+            primitives: primitivesFacet,
+          },
+          issues: recRes.issues,
+        };
+      });
+    },
+
+    async record_detail(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: false,
+        operatorAgentId: input.agentId,
+      });
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return {
+          initialized: false,
+          vaultId: null,
+          found: false,
+          record: null,
+          connections: [],
+          evidenceAnchors: [],
+          evidenceWarnings: [],
+          wikilinkTargets: {},
+          history: [],
+          issues: [],
+        };
+      }
+
+      return runOnStore(access, async (client, pinned, store) => {
+        const foundRes = await client.record(pinned, {
+          id: input.id,
+          historical: input.historical,
+        });
+        if (!foundRes.record) {
+          return {
+            initialized: true,
+            vaultId: store.vaultId,
+            found: false,
+            record: null,
+            connections: [],
+            evidenceAnchors: [],
+            evidenceWarnings: [],
+            wikilinkTargets: {},
+            history: [],
+            issues: foundRes.issues,
+          };
+        }
+
+        const rec = foundRes.record;
+        const [connRes, anchors, histRes, allRecordsRes] = await Promise.all([
+          client.connections(pinned, { id: rec.id, historical: input.historical, limit: 200 }),
+          client.listEvidenceAnchors(pinned, { recordId: rec.id }),
+          client.history(pinned, { id: rec.id, limit: 50 }),
+          client.records(pinned, { lifecycle: "active", limit: 1000 }),
+        ]);
+
+        const warnings = toAnchorWarningBadges(rec.id, anchors);
+        const wikilinkTargets = resolveWikilinkTargets(rec.body, allRecordsRes.records);
+
+        return {
+          initialized: true,
+          vaultId: store.vaultId,
+          found: true,
+          record: {
+            id: rec.id,
+            title: rec.title,
+            kind: rec.kind,
+            type: rec.type,
+            path: rec.path,
+            lifecycle: rec.lifecycle,
+            revision: rec.revision,
+            hash: rec.hash,
+            metadata: rec.metadata as Record<string, unknown>,
+            body: rec.body,
+          },
+          connections: connRes.connections,
+          evidenceAnchors: anchors,
+          evidenceWarnings: warnings,
+          wikilinkTargets,
+          history: histRes.entries.map((e) => ({
+            sequence: e.sequence,
+            provenance: e.provenance,
+            at: e.at,
+            revision: e.revision,
+            hash: e.hash,
+          })),
+          issues: foundRes.issues,
+        };
+      });
+    },
+
+    async session_activity(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: false,
+        operatorAgentId: input.agentId,
+      });
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
+      const limit = Math.max(1, Math.min(500, Math.floor(input.limit ?? 50)));
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return {
+          initialized: false,
+          vaultId: null,
+          activities: [],
+          total: 0,
+          offset,
+          nextOffset: null,
+        };
+      }
+
+      return runOnStore(access, async (client, pinned, store) => {
+        const rows = await client.listActivity(pinned, { limit: 500, offset: 0 });
+        const filtered = input.sessionKey
+          ? rows.filter((r) => r.sessionKey === input.sessionKey)
+          : rows;
+        const page = filtered.slice(offset, offset + limit);
+        return {
+          initialized: true,
+          vaultId: store.vaultId,
+          activities: page,
+          total: filtered.length,
+          offset,
+          nextOffset: offset + page.length < filtered.length ? offset + page.length : null,
+        };
+      });
+    },
+
+    async stores_snapshot(_input, context) {
+      await resolveContextAccess(context, { write: false });
+      const snap = await stores.snapshot();
+      return {
+        initialized: snap.initialized,
+        registryId: snap.registryId,
+        generation: snap.generation,
+        defaultAgent: snap.defaultAgent,
+        stores: snap.stores.map((s) => ({
+          storeKey: s.storeKey,
+          vaultId: s.vaultId,
+          ...(s.label ? { label: s.label } : {}),
+          status: s.status,
+          agents: s.agents,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt,
+        })),
+        grants: snap.grants,
+        activeCutover: snap.activeCutover,
+        agentBindings: snap.agentBindings,
+        configuredStores: currentConfig.stores,
+      };
+    },
+
+    async stores_change(input, context) {
+      await resolveContextAccess(context, { write: true, requireAdmin: true });
+      const res = await stores.cutover({
+        stores: input.stores,
+        reason: input.reason ?? "control-ui-stores-change",
+        retireUnused: input.retireUnused,
+      });
+      currentConfig = stores.currentConfig;
+      return {
+        cutoverId: res.cutoverId,
+        generation: res.generation,
+        retiredStoreKeys: res.retiredStoreKeys,
+        stores: res.stores.map((s) => ({
+          storeKey: s.storeKey,
+          vaultId: s.vaultId,
+          ...(s.label ? { label: s.label } : {}),
+          status: s.status,
+          agents: s.agents,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt,
+        })),
+      };
+    },
+
+    async stores_grant(input, context) {
+      const access = await resolveContextAccess(context, { write: true, requireAdmin: true });
+      if (input.action === "remove") {
+        const res = await stores.removeGrant(input.sessionKey);
+        const grants = await stores.listGrants();
+        return { ok: true, removed: res.removed, grants };
+      }
+      if (input.access !== "read" && input.access !== "read-write") {
+        throw new Error('stores_grant action="set" requires access="read" or "read-write".');
+      }
+      const grant = await stores.setGrant({
+        sessionKey: input.sessionKey,
+        access: input.access,
+        grantedBy: access.activity?.connId ?? access.agentId,
+        note: input.note,
+      });
+      const grants = await stores.listGrants();
+      return { ok: true, grant, grants };
+    },
+
+    async library_upload(input, context) {
+      const access = await resolveContextAccess(context, { write: true, requireAdmin: true });
+      return libraryClient.uploadChunk(
+        {
+          requestId: input.requestId,
+          filename: input.filename,
+          mediaType: input.mediaType,
+          offset: input.offset,
+          data: input.data,
+          final: input.final,
+          stores: input.stores,
+          agents: input.agents,
+          uploadedBy: access.activity?.connId ?? access.agentId,
+          canReadLibrary: true,
+        },
+        access.assertCurrent,
+      );
+    },
+
+    async library_delete(input, context) {
+      const access = await resolveContextAccess(context, { write: true, requireAdmin: true });
+      return libraryClient.deleteUpload(
+        input.fileId,
+        { canReadLibrary: true },
+        access.assertCurrent,
+      );
+    },
+
+    async library_rescan(input, context) {
+      await resolveContextAccess(context, { write: true, requireAdmin: true });
+      return libraryClient.rescan({ rootId: input.rootId });
+    },
+
+    async settings_snapshot(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: false,
+        operatorAgentId: input.agentId,
+      });
+      const libraryStats = await getLibraryStats({
+        storeKey: access.storeKey,
+        agentId: access.agentId,
+      });
+      return {
+        config: redactConfigSecrets(currentConfig),
+        scoringStatus: {
+          provider: currentConfig.scoring.provider,
+          backend: currentScorer.backend,
+          degraded: currentScorer.backend === "bm25-only",
+        },
+        libraryStats,
+      };
+    },
+
+    async settings_update(input, context) {
+      await resolveContextAccess(context, { write: true, requireAdmin: true });
+
+      const nextRawScoring = input.scoring
+        ? {
+            ...currentConfig.scoring,
+            ...input.scoring,
+            apiKey: input.scoring.clearApiKey
+              ? undefined
+              : input.scoring.apiKey !== undefined
+                ? input.scoring.apiKey
+                : currentConfig.scoring.apiKey,
+          }
+        : currentConfig.scoring;
+
+      if ("clearApiKey" in nextRawScoring) {
+        delete (nextRawScoring as { clearApiKey?: boolean }).clearApiKey;
+      }
+
+      if (nextRawScoring.baseUrl && nextRawScoring.allowPrivateNetwork === false) {
+        const parsed = new URL(nextRawScoring.baseUrl);
+        if (isPrivateOrBlockedHostname(parsed.hostname)) {
+          throw new Error(
+            `Blocked private/loopback scoring.baseUrl "${parsed.hostname}" when allowPrivateNetwork=false.`,
+          );
+        }
+      }
+
+      const nextRawLibrary = input.library
+        ? {
+            ...currentConfig.library,
+            ...input.library,
+            // Preserve host-locked allowedMountBases — UI cannot widen its own mount jail.
+            allowedMountBases: [...currentConfig.library.allowedMountBases],
+          }
+        : currentConfig.library;
+
+      const parsedNext = parsePluginConfig({
+        ...currentConfig,
+        ...(input.stores ? { stores: input.stores } : {}),
+        scoring: nextRawScoring,
+        library: nextRawLibrary,
+      });
+
+      if (input.library?.mountedRoots) {
+        for (const root of parsedNext.library.mountedRoots) {
+          if (!root.enabled) continue;
+          try {
+            await validateMountPath(root.path, {
+              stateDir,
+              allowedMountBases: parsedNext.library.allowedMountBases,
+            });
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES") {
+              throw err;
+            }
+          }
+        }
+      }
+
+      const prevConfig = currentConfig;
+      try {
+        await stores.reconfigure({
+          ...(input.stores ? { stores: parsedNext.stores } : {}),
+          scoring: parsedNext.scoring,
+          library: parsedNext.library,
+          reason: input.reason ?? "settings-update",
+        });
+      } catch (err) {
+        await stores
+          .reconfigure({
+            stores: prevConfig.stores,
+            scoring: prevConfig.scoring,
+            library: prevConfig.library,
+            reason: "settings-update-rollback",
+          })
+          .catch(() => {});
+        throw err;
+      }
+
+      currentConfig = stores.currentConfig;
+      currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
+
+      return {
+        ok: true,
+        config: redactConfigSecrets(currentConfig),
+        scoringStatus: {
+          provider: currentConfig.scoring.provider,
+          backend: currentScorer.backend,
+          degraded: currentScorer.backend === "bm25-only",
+        },
+      };
+    },
+
+    async scorer_test(input, context) {
+      await resolveContextAccess(context, { write: false, requireAdmin: true });
+
+      const mergedScoring: ScoringConfig = {
+        ...currentConfig.scoring,
+        ...(input.scoring ?? {}),
+        apiKey:
+          input.scoring?.apiKey !== undefined
+            ? input.scoring.apiKey
+            : currentConfig.scoring.apiKey,
+      };
+      const probeScorer = createScorer(mergedScoring, api.runtime?.decisions);
+      const started = Date.now();
+      const res = await probeScorer.score({
+        question: input.query ?? "memory-sag scorer connectivity probe",
+        candidates: [
+          {
+            id: "probe-1",
+            title: "Connectivity Probe",
+            heading: "",
+            passage: "Memory SAG scoring endpoint connectivity verification.",
+            bm25Score: 1,
+          },
+        ],
+        timeoutMs: mergedScoring.timeoutMs,
+      });
+
+      return {
+        ok: !res.degraded,
+        backend: res.backend,
+        degraded: res.degraded,
+        ...(res.degradedReason
+          ? {
+              degradedReason: sanitizeDiagnostic(res.degradedReason, [
+                mergedScoring.apiKey,
+                currentConfig.scoring.apiKey,
+              ]),
+            }
+          : {}),
+        latencyMs: Date.now() - started,
+      };
+    },
+
+    async agent_query(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: false,
+        operatorAgentId: input.agentId,
+      });
+      const initialized = await checkStoreExists(access.storeKey);
+      let recordCount = 0;
+      const suggestions: Array<{
+        id: string;
+        sourceKind: "vault" | "library";
+        title: string;
+        path: string;
+      }> = [];
+
+      if (initialized) {
+        const res = await runOnStore(access, async (client, pinned) => {
+          const st = await client.status(pinned);
+          const recs = input.query
+            ? await client.records(pinned, { query: input.query, lifecycle: "active", limit: 10 })
+            : null;
+          return { st, recs };
+        });
+        recordCount = res.st.recordCounts.active;
+        for (const r of res.recs?.records ?? []) {
+          suggestions.push({ id: r.id, sourceKind: "vault", title: r.title, path: r.path });
+        }
+      }
+
+      let libraryFileCount = 0;
+      if (access.canReadLibrary) {
+        const files = await libraryClient.listFiles(
+          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
+          access.assertCurrent,
+        );
+        libraryFileCount = files.length;
+        if (input.query && input.includeLibrary !== false) {
+          const q = input.query.toLowerCase();
+          for (const f of files) {
+            if (f.filename.toLowerCase().includes(q) || f.relPath.toLowerCase().includes(q)) {
+              suggestions.push({
+                id: f.fileId,
+                sourceKind: "library",
+                title: f.filename,
+                path: f.relPath,
+              });
+            }
+          }
+        }
+      }
+
+      const identity = api.runtime?.agent?.resolveAgentIdentity?.(
+        api.runtime?.config?.current?.(),
+        access.agentId,
+      );
+
+      return {
+        agentId: access.agentId,
+        ...(identity?.name ? { name: identity.name } : {}),
+        storeKey: access.storeKey,
+        initialized,
+        writesEnabled: currentConfig.writesEnabled,
+        canReadLibrary: access.canReadLibrary,
+        recordCount,
+        libraryFileCount,
+        ...(input.query ? { suggestions: suggestions.slice(0, 15) } : {}),
+      };
+    },
+
+    async agent_action(input, context) {
+      const access = await resolveContextAccess(context, {
+        write: true,
+        requireAdmin: true,
+        operatorAgentId: input.agentId,
+      });
+
+      if (input.action === "rescan_library") {
+        const res = await libraryClient.rescan();
+        return {
+          ok: true,
+          action: input.action,
+          agentId: access.agentId,
+          storeKey: access.storeKey,
+          detail: res,
+        };
+      }
+
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return {
+          ok: false,
+          action: input.action,
+          agentId: access.agentId,
+          storeKey: access.storeKey,
+          detail: { reason: "Store is not yet initialized." },
+        };
+      }
+
+      if (input.action === "sync_index") {
+        const detail = await runOnStore(access, (client, pinned) => client.syncIndex(pinned));
+        return { ok: true, action: input.action, agentId: access.agentId, storeKey: access.storeKey, detail };
+      }
+
+      if (input.action === "reconcile_anchors") {
+        const updated = await runOnStore(access, (client, pinned) =>
+          client.reconcileAnchors(pinned, libraryClient, input.recordId ? { recordId: input.recordId } : undefined),
+        );
+        return {
+          ok: true,
+          action: input.action,
+          agentId: access.agentId,
+          storeKey: access.storeKey,
+          detail: { reconciled: updated.length },
+        };
+      }
+
+      // ask_handoff: log structured Ask intent into session_activity for traceability
+      await runOnStore(access, (client, pinned) =>
+        client.logActivity(pinned, {
+          action: "ask_handoff",
+          summary: truncateUtf16Safe(input.prompt?.trim() || "Operator Ask handoff", 200),
+          detail: {
+            ...(input.recordId ? { recordId: input.recordId } : {}),
+            ...(input.fileId ? { fileId: input.fileId } : {}),
+            ...(input.context ? { context: input.context } : {}),
+          },
+        }),
+      );
+      return {
+        ok: true,
+        action: input.action,
+        agentId: access.agentId,
+        storeKey: access.storeKey,
+        detail: {
+          queued: true,
+          recordId: input.recordId,
+          fileId: input.fileId,
+        },
+      };
+    },
+  };
+
+  // Register Memory Capability + Learn Contribution + Dual Hooks
+  const memoryCapability: MemoryPluginCapability = {
+    providerRuntime: createMemorySagProviderRuntime(stores, federated),
+    recallToolNames: [...RECALL_TOOL_NAMES],
+    promptBuilder: (params) => {
+      const ext = params as { readOnly?: boolean; canReadLibrary?: boolean };
+      const grant = params.agentSessionKey
+        ? stores.getCachedGrant(params.agentSessionKey)
+        : undefined;
+      return buildMemoryPrompt({
+        availableTools: params.availableTools,
+        writesEnabled:
+          currentConfig.writesEnabled && ext.readOnly !== true && grant !== "read",
+        canReadLibrary: ext.canReadLibrary,
+        agentSessionKey: params.agentSessionKey,
+      });
+    },
+  };
+  api.registerMemoryCapability?.(memoryCapability);
+
+  api.registerLearnContribution?.({
+    id: PLUGIN_ID,
+    providerId: PLUGIN_ID,
+    title: "Memory SAG",
+    tools: [...RECALL_TOOL_NAMES],
+    prompt: buildMemoryPrompt({
+      availableTools: new Set(RECALL_TOOL_NAMES),
+      writesEnabled: currentConfig.writesEnabled,
+    }),
+  });
+
+  registerMemoryIndexHook(api, stores);
+  registerRecallGateHook(api, stores, federated, () => currentScorer);
+
+  let disposingPromise: Promise<void> | null = null;
+  let activeScheduler: PluginServiceSchedulerV1 | undefined;
+
+  const dispose = (): Promise<void> => {
+    if (disposingPromise) {
+      return disposingPromise;
+    }
+    disposingPromise = (async () => {
+      activeScheduler?.cancel?.(MAINTENANCE_JOB_ID);
+      storesUnsub();
+      await stores.dispose();
+    })();
+    return disposingPromise;
+  };
+
+  api.registerService?.({
+    apiVersion: 2,
+    id: SERVICE_ID,
+    async start(ctx) {
+      activeScheduler = ctx?.scheduler;
+      if (currentConfig.maintenance.enabled && activeScheduler?.scheduleCron) {
+        activeScheduler.scheduleCron({
+          id: MAINTENANCE_JOB_ID,
+          schedule: currentConfig.maintenance.schedule,
+          timezone: currentConfig.maintenance.timezone,
+          run: async () => {
+            await libraryClient.rescan().catch(() => {});
+            const snap = await stores.snapshot().catch(() => null);
+            if (!snap) return;
+            for (const s of snap.stores) {
+              if (s.status !== "active" || s.agents.length === 0) continue;
+              const agentId = s.agents[0]!;
+              const principal = resolveFeaturePrincipal({
+                source: "service",
+                agentId,
+                storeKey: s.storeKey,
+                write: false,
+                writesEnabled: currentConfig.writesEnabled,
+              });
+              await runOnStore(principal, (client, pinned) =>
+                client.reconcileAnchors(pinned, libraryClient),
+              ).catch(() => {});
+            }
+          },
+        });
+      }
+    },
+    stop() {
+      return dispose();
+    },
+  });
+
+  api.lifecycle?.onDispose?.(() => dispose());
+
+  return {
+    stores,
+    libraryClient,
+    federated,
+    handlers,
+    getScorer: () => currentScorer,
+    getConfig: () => currentConfig,
+    dispose,
+  };
+}

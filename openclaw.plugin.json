@@ -16,6 +16,55 @@
   "reload": {
     "turnHandover": true
   },
+  "skills": [
+    "./skills"
+  ],
+  "contracts": {
+    "tools": [
+      "sag_search",
+      "sag_lookup",
+      "sag_record",
+      "sag_records",
+      "sag_connections",
+      "sag_status",
+      "sag_library_list",
+      "sag_library_read",
+      "sag_library_attach",
+      "sag_library_attach_file",
+      "sag_remember",
+      "sag_save_page",
+      "sag_edit_body",
+      "sag_attach",
+      "sag_attach_file",
+      "sag_evidence_read",
+      "sag_correct",
+      "sag_withdraw",
+      "sag_history",
+      "sag_mutation"
+    ]
+  },
+  "toolMetadata": {
+    "sag_search": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_lookup": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_record": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_records": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_connections": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_status": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_library_list": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_library_read": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_library_attach": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_library_attach_file": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_remember": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_save_page": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_edit_body": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_attach": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_attach_file": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_evidence_read": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_correct": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_withdraw": { "profiles": ["coding"], "sideEffecting": true },
+    "sag_history": { "profiles": ["coding"], "sideEffecting": false },
+    "sag_mutation": { "profiles": ["coding"], "sideEffecting": false }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

@@ -46,8 +46,11 @@ export function defineFeaturePlugin(definition) {
         name: definition.name,
         description: definition.description,
         register(api) {
+            const controls = api.session?.controls;
             const handlers = definition.setup(api, {
-                emit: () => { },
+                emit: (event, payload) => {
+                    controls?.emitSessionEvent?.(event, payload);
+                },
             });
             for (const [opName, op] of Object.entries(definition.contract.operations)) {
                 const handler = handlers[opName];
@@ -55,18 +58,44 @@ export function defineFeaturePlugin(definition) {
                     continue;
                 }
                 if (op.tool && typeof api.registerTool === "function") {
-                    api.registerTool({
-                        name: op.tool.name,
-                        description: op.tool.description ?? op.description ?? opName,
+                    const toolDef = op.tool;
+                    const makeTool = (ctx = {}) => ({
+                        name: toolDef.name,
+                        description: toolDef.description ?? op.description ?? opName,
                         parameters: op.input,
-                        execute: (_toolCallId, input) => handler(input, { source: "internal" }),
+                        execute: (toolCallId, input, callCtx) => handler(input, {
+                            source: "tool",
+                            toolCallId,
+                            tool: (callCtx ?? ctx),
+                        }),
+                    });
+                    const defaultTool = makeTool({});
+                    const toolFactory = Object.assign((ctx) => makeTool(ctx), {
+                        description: defaultTool.description,
+                        parameters: defaultTool.parameters,
+                        execute: defaultTool.execute,
+                    });
+                    Object.defineProperty(toolFactory, "name", {
+                        value: toolDef.name,
+                        configurable: true,
+                    });
+                    api.registerTool(toolFactory, {
+                        name: toolDef.name,
+                        profiles: toolDef.profiles,
+                        sideEffecting: toolDef.sideEffecting,
                     });
                 }
-                api.session?.controls?.registerSessionAction?.({
+                controls?.registerSessionAction?.({
                     name: opName,
-                    handler: async ({ payload }) => ({
+                    handler: async (req) => ({
                         ok: true,
-                        data: await handler(payload, { source: "internal" }),
+                        data: await handler((req?.payload ?? {}), {
+                            source: "session-action",
+                            action: {
+                                client: req?.client,
+                                sessionKey: req?.sessionKey,
+                            },
+                        }),
                     }),
                 });
             }
