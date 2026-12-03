@@ -154,6 +154,7 @@ export const enMessages = {
       deleteConfirmTitle: "Delete uploaded file",
       deleteConfirmBody:
         "Delete \"{filename}\" from Library? Existing Vault records referencing it remain active and keep their static quotes (anchors become missing).",
+      deleteDone: "Deleted \"{filename}\" from Library.",
       emptyFiles: "No Library documents match the current filters.",
       previewHeading: "Document preview",
       previewStale: "File hash changed on disk since last index; consider rescanning.",
@@ -296,6 +297,8 @@ export const enMessages = {
         grantNote: "Note",
         grantAdd: "Grant access",
         grantRevoke: "Revoke",
+        grantSaved: "Updated conversation grant for {sessionKey}.",
+        grantRevoked: "Revoked conversation grant for {sessionKey}.",
         noGrants: "No elevated conversation grants configured.",
       },
       scoring: {

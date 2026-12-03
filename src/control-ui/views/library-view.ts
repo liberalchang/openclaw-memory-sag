@@ -30,14 +30,18 @@ export function renderMountedRootsEditor(
       rescanStatus.textContent = t("sag.library.rescanning");
       try {
         const res = await base.invoke("library_rescan", {});
-        rescanStatus.textContent = t("sag.library.rescanDone", {
+        const msg = t("sag.library.rescanDone", {
           roots: String(res.scannedRoots),
           indexed: String(res.indexedFiles),
           removed: String(res.removedFiles),
         });
+        rescanStatus.textContent = msg;
+        ui.flashNotice(msg, "ok");
         void load(true);
       } catch (err) {
-        rescanStatus.textContent = ui.errorText(err);
+        const errMsg = ui.errorText(err);
+        rescanStatus.textContent = errMsg;
+        ui.flashNotice(errMsg, "error");
       } finally {
         rescanBtn.disabled = false;
       }
@@ -57,6 +61,7 @@ export function renderMountedRootsEditor(
           library: { mountedRoots: nextRoots },
           reason: "control-ui-mounted-roots",
         });
+        ui.flashNotice(t("sag.settings.scoring.saved"), "ok");
         await load();
       },
     });
@@ -216,16 +221,20 @@ export async function renderLibraryView(
   target: HTMLElement,
 ): Promise<void> {
   const { s, base, feature, live, load } = ui;
-  let originFilter: "" | "upload" | "mounted" = "";
-  let statusFilter: "" | "ready" | "needs_ocr" | "error" | "pending" = "";
 
-  const [listRes, settingsRes] = await Promise.all([
-    feature.invoke("library_list", { limit: 100, offset: 0 }),
+  const [listOutcome, settingsRes] = await Promise.all([
+    feature
+      .invoke("library_list", { limit: 100, offset: 0 })
+      .then((data) => ({ ok: true as const, data }))
+      .catch((error: unknown) => ({ ok: false as const, error })),
     feature.invoke("settings_snapshot", {}),
   ]);
   if (!live(gen)) {
     return;
   }
+  const listRes = listOutcome.ok
+    ? listOutcome.data
+    : { files: [], mountedRoots: [], total: 0, offset: 0, nextOffset: null };
 
   const root = el("section", undefined, "sag-library");
   root.append(el("h2", t("sag.library.heading"), "sag-section-title"));
@@ -322,11 +331,15 @@ export async function renderLibraryView(
           percent: String(pct),
         });
       });
-      uploadStatus.textContent = t("sag.library.uploadComplete", { filename: file.name });
+      const doneMsg = t("sag.library.uploadComplete", { filename: file.name });
+      uploadStatus.textContent = doneMsg;
+      ui.flashNotice(doneMsg, "ok");
       void load(true);
     } catch (err) {
-      uploadStatus.textContent = t("sag.library.uploadFailed", { error: ui.errorText(err) });
+      const errMsg = t("sag.library.uploadFailed", { error: ui.errorText(err) });
+      uploadStatus.textContent = errMsg;
       uploadStatus.className = "sag-error";
+      ui.flashNotice(errMsg, "error");
     } finally {
       fileInput.value = "";
     }
@@ -432,6 +445,7 @@ export async function renderLibraryView(
   const filesSection = el("section", undefined, "sag-panel");
   const filterBar = el("div", undefined, "sag-browse-toolbar");
   const originSelect = el("select");
+  originSelect.name = "libraryOriginFilter";
   originSelect.setAttribute("aria-label", t("sag.library.filterOrigin"));
   for (const [val, txt] of [
     ["", t("sag.common.all")],
@@ -440,9 +454,11 @@ export async function renderLibraryView(
   ] as const) {
     const o = el("option", txt);
     o.value = val;
+    o.selected = s.libraryOriginFilter === val;
     originSelect.append(o);
   }
   const statusSelect = el("select");
+  statusSelect.name = "libraryStatusFilter";
   statusSelect.setAttribute("aria-label", t("sag.library.filterStatus"));
   for (const [val, txt] of [
     ["", t("sag.common.all")],
@@ -453,6 +469,7 @@ export async function renderLibraryView(
   ] as const) {
     const o = el("option", txt);
     o.value = val;
+    o.selected = s.libraryStatusFilter === val;
     statusSelect.append(o);
   }
   filterBar.append(
@@ -465,10 +482,14 @@ export async function renderLibraryView(
   const renderFiles = () => {
     const filtered = listRes.files.filter(
       (f) =>
-        (!originFilter || f.origin === originFilter) &&
-        (!statusFilter || f.parseStatus === statusFilter),
+        (!s.libraryOriginFilter || f.origin === s.libraryOriginFilter) &&
+        (!s.libraryStatusFilter || f.parseStatus === s.libraryStatusFilter),
     );
     fileListEl.replaceChildren();
+    if (!listOutcome.ok) {
+      fileListEl.append(el("li", ui.errorText(listOutcome.error), "sag-error"));
+      return;
+    }
     if (filtered.length === 0) {
       fileListEl.append(el("li", t("sag.library.emptyFiles"), "sag-muted"));
       return;
@@ -544,6 +565,7 @@ export async function renderLibraryView(
                   s.selectedFileId = "";
                   previewCard.hidden = true;
                 }
+                ui.flashNotice(t("sag.library.deleteDone", { filename: f.filename }), "ok");
                 await load();
               },
             });
@@ -559,11 +581,11 @@ export async function renderLibraryView(
   };
 
   originSelect.addEventListener("change", () => {
-    originFilter = originSelect.value as typeof originFilter;
+    s.libraryOriginFilter = originSelect.value as typeof s.libraryOriginFilter;
     renderFiles();
   });
   statusSelect.addEventListener("change", () => {
-    statusFilter = statusSelect.value as typeof statusFilter;
+    s.libraryStatusFilter = statusSelect.value as typeof s.libraryStatusFilter;
     renderFiles();
   });
 

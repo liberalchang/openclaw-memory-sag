@@ -101,6 +101,8 @@ export type SagViewState = {
   matchRegex: boolean;
   matchIgnoreCase: boolean;
   matchWholeWord: boolean;
+  libraryOriginFilter: "" | "upload" | "mounted";
+  libraryStatusFilter: "" | "ready" | "needs_ocr" | "error" | "pending";
 };
 
 export type SagUiController = {
@@ -111,6 +113,8 @@ export type SagUiController = {
   content: HTMLElement;
   statusEl: HTMLElement;
   updatesBtn: HTMLButtonElement;
+  flashNotice: (text: string, tone?: "ok" | "error") => void;
+  clearNotice: () => void;
   live: (gen: number) => boolean;
   errorText: (err: unknown) => string;
   agentDisplayName: (agentId: string) => string;
@@ -175,6 +179,8 @@ export function createViewState(
     matchRegex: false,
     matchIgnoreCase: true,
     matchWholeWord: false,
+    libraryOriginFilter: "",
+    libraryStatusFilter: "",
   };
 }
 

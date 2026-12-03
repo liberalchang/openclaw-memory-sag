@@ -56,11 +56,18 @@ describe("Control UI immutable build manifest & compliance notices", () => {
 
   it("ships THIRD_PARTY_NOTICES.md and complete README documentation", () => {
     const notices = readFileSync(path.join(root, "THIRD_PARTY_NOTICES.md"), "utf8");
+    const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
+      dependencies: Record<string, string>;
+    };
     expect(notices).toContain("OpenClaw");
     expect(notices).toContain("SAG-Wiki");
-    expect(notices).toContain("dompurify");
-    expect(notices).toContain("marked");
-    expect(notices).toContain("jieba-wasm");
+    for (const [dep, spec] of Object.entries(pkg.dependencies)) {
+      expect(notices).toContain(dep);
+      expect(notices).toContain(spec);
+    }
+    expect(notices).toContain("Version 2.0, January 2004");
+    expect(notices).toContain("END OF TERMS AND CONDITIONS");
+    expect(notices).not.toContain("node_modules/dompurify/LICENSE");
 
     const readme = readFileSync(path.join(root, "README.md"), "utf8");
     expect(readme).toContain("memory-sag");

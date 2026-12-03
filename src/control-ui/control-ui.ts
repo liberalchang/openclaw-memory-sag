@@ -69,6 +69,7 @@ function renderStoreBar(ui: SagUiController, slot: HTMLElement): void {
     s.offset = 0;
     s.cursor = "";
     s.retainedViews.clear();
+    ui.clearNotice();
     void ui.refresh(false);
   });
 
@@ -261,13 +262,26 @@ export default defineControlUiPlugin({
           "sag-updates-banner",
         );
         updatesBtn.hidden = true;
+        const actionNotice = el("div", "", "sag-action-banner");
+        actionNotice.hidden = true;
+        actionNotice.dataset.testid = "sag-action-notice";
+        actionNotice.setAttribute("role", "status");
+        actionNotice.setAttribute("aria-live", "polite");
         const announcer = el("p", "", "sag-visually-hidden");
         announcer.setAttribute("role", "status");
         announcer.setAttribute("aria-live", "polite");
         const content = el("div", undefined, "sag-content");
 
-        root.append(header, toolbar, updatesBtn, announcer, content);
+        root.append(header, toolbar, updatesBtn, actionNotice, announcer, content);
         container.append(root);
+
+        const computeVaultMismatch = () =>
+          Boolean(
+            s.expectedVault &&
+              s.tab !== "settings" &&
+              s.tab !== "library" &&
+              (!s.actualVaultId || s.actualVaultId !== s.expectedVault),
+          );
 
         const ui: SagUiController = {
           s,
@@ -277,6 +291,18 @@ export default defineControlUiPlugin({
           content,
           statusEl,
           updatesBtn,
+          flashNotice: (text, tone = "ok") => {
+            actionNotice.textContent = text;
+            actionNotice.className =
+              tone === "error"
+                ? "sag-action-banner sag-action-banner-error"
+                : "sag-action-banner sag-action-banner-ok";
+            actionNotice.hidden = !text;
+          },
+          clearNotice: () => {
+            actionNotice.textContent = "";
+            actionNotice.hidden = true;
+          },
           live: (gen) =>
             !s.disposed &&
             !s.context.signal?.aborted &&
@@ -351,6 +377,7 @@ export default defineControlUiPlugin({
             }
           },
           navigate: (tab) => {
+            ui.clearNotice();
             s.tab = tab;
             s.selectedId = "";
             if (tab !== "library") {
@@ -362,6 +389,7 @@ export default defineControlUiPlugin({
             void ui.load();
           },
           openRecord: (id) => {
+            ui.clearNotice();
             s.selectedId = id;
             if (s.tab === "settings" || s.tab === "library") {
               s.tab = "browse";
@@ -370,6 +398,7 @@ export default defineControlUiPlugin({
             void ui.load();
           },
           openLibraryFile: (fileId) => {
+            ui.clearNotice();
             s.tab = "library";
             s.selectedId = "";
             s.selectedFileId = fileId;
@@ -377,6 +406,7 @@ export default defineControlUiPlugin({
             void ui.load();
           },
           openSettings: (section: SagSettingsSection) => {
+            ui.clearNotice();
             s.tab = "settings";
             s.selectedId = "";
             s.settingsSection = section;
@@ -390,6 +420,7 @@ export default defineControlUiPlugin({
               await ui.refresh(false);
               return true;
             }
+            s.scopeMismatch = computeVaultMismatch();
             ui.writeLocation();
             const gen = ++s.generation;
             const nextView = ui.viewKey();
@@ -490,12 +521,7 @@ export default defineControlUiPlugin({
               s.statusSnapshot = st;
               s.actualVaultId = st.vaultId ?? "";
               s.scopeChecked = true;
-              s.scopeMismatch = Boolean(
-                s.expectedVault &&
-                  s.tab !== "settings" &&
-                  s.tab !== "library" &&
-                  (!st.vaultId || st.vaultId !== s.expectedVault),
-              );
+              s.scopeMismatch = computeVaultMismatch();
 
               const browseBadge = tabCounts.get("browse");
               if (browseBadge) {

@@ -219,10 +219,14 @@ export async function renderDetailView(
           out.detail && typeof out.detail === "object" && "reconciled" in out.detail
             ? Number((out.detail as { reconciled?: number }).reconciled ?? 0)
             : 0;
-        reconcileStatus.textContent = t("sag.record.reconciledCount", { count: String(count) });
+        const msg = t("sag.record.reconciledCount", { count: String(count) });
+        reconcileStatus.textContent = msg;
+        ui.flashNotice(msg, "ok");
         void load(true);
       } catch (err) {
-        reconcileStatus.textContent = ui.errorText(err);
+        const errMsg = ui.errorText(err);
+        reconcileStatus.textContent = errMsg;
+        ui.flashNotice(errMsg, "error");
       } finally {
         reconcileBtn.disabled = false;
       }

@@ -1021,4 +1021,144 @@ describe("Control UI SDK adapter, coalescing, reading state, and views", () => {
     expect(chunks[0]!.stores).toEqual(["eng"]);
     expect(progressUpdates.at(-1)).toBe(100);
   });
+
+  it("re-evaluates p.vault mismatch across tab transitions into/out of library & settings", async () => {
+    const mock = createMockHost();
+    const deactivate = controlUiPlugin.activate(mock.host as never);
+    const controller = new AbortController();
+    const root = document.createElement("div");
+    document.body.append(root);
+
+    const view = mock.getRegisteredPage()!.mount(root, {
+      host: mock.host,
+      props: { "p.vault": "wrong-vault-id", "p.record": "rec-safety-1" },
+      signal: controller.signal,
+      presented: true,
+    });
+    onTestFinished(() => {
+      controller.abort();
+      (view as { dispose?: () => void })?.dispose?.();
+      (deactivate as (() => void) | undefined)?.();
+    });
+
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-vault-mismatch")).not.toBeNull();
+    });
+
+    // Switch to Library -> allowed even when p.vault disagrees with active Store vaultId
+    root.querySelector<HTMLButtonElement>("[data-tab='library']")!.click();
+    await vi.waitFor(() => {
+      expect(root.textContent).toContain("forklift-manual.pdf");
+    });
+    expect(root.querySelector(".sag-vault-mismatch")).toBeNull();
+
+    // Switch back to Recent -> mismatch guard must re-engage and block stale/wrong Vault reads
+    root.querySelector<HTMLButtonElement>("[data-tab='recent']")!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-vault-mismatch")).not.toBeNull();
+    });
+    expect(mock.requests.some((r) => r.params.actionId === "recent")).toBe(false);
+  });
+
+  it("allows overlapChars=0 in Settings, preserves confirmation banner and Library filters across reload, and renders all 19 ontology types", async () => {
+    const mock = createMockHost();
+    const deactivate = controlUiPlugin.activate(mock.host as never);
+    const controller = new AbortController();
+    const root = document.createElement("div");
+    document.body.append(root);
+
+    const view = mock.getRegisteredPage()!.mount(root, {
+      host: mock.host,
+      props: { "p.view": "settings", "p.section": "scoring" },
+      signal: controller.signal,
+      presented: true,
+    });
+    onTestFinished(() => {
+      controller.abort();
+      (view as { dispose?: () => void })?.dispose?.();
+      (deactivate as (() => void) | undefined)?.();
+    });
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("input[name='libraryOverlapChars']")).not.toBeNull();
+    });
+
+    // Set overlapChars = 0 and save
+    const overlapInput = root.querySelector<HTMLInputElement>("input[name='libraryOverlapChars']")!;
+    overlapInput.value = "0";
+    root.querySelector<HTMLButtonElement>("[data-action='settings-save']")!.click();
+
+    await vi.waitFor(() => {
+      const update = mock.requests.find((r) => r.params.actionId === "settings_update");
+      expect(update).toBeDefined();
+      expect(
+        (update!.params.payload as { library?: { overlapChars?: number } }).library?.overlapChars,
+      ).toBe(0);
+    });
+
+    // Persistent confirmation notice survives the Settings reload
+    await vi.waitFor(() => {
+      const banner = root.querySelector<HTMLElement>("[data-testid='sag-action-notice']");
+      expect(banner?.hidden).toBe(false);
+      expect(banner?.textContent).toContain("noopPrefixes");
+    });
+
+    // Check Vocabulary renders all 19 default page types from ontologies/memory-sag-default.yaml
+    root.querySelector<HTMLButtonElement>("[data-section='vocab']")!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelectorAll(".sag-vocab-row").length).toBe(5);
+    });
+    // Navigating cleared the previous action notice
+    expect(root.querySelector<HTMLElement>("[data-testid='sag-action-notice']")?.hidden).toBe(true);
+
+    const expectedPageTypes = [
+      "person",
+      "company",
+      "concept",
+      "project",
+      "note",
+      "media",
+      "tweet",
+      "analysis",
+      "source",
+      "writing",
+      "social-digest",
+      "deal",
+      "email",
+      "slack",
+      "meeting",
+      "conversation",
+      "event",
+      "diary",
+      "atom",
+    ];
+    const vocabButtons = [...root.querySelectorAll(".sag-vocab-row button")].map((b) => b.textContent);
+    expect(vocabButtons).toEqual(expectedPageTypes);
+
+    // Switch to Library, apply origin filter, trigger rescan, and verify notice & filter survive reload
+    root.querySelector<HTMLButtonElement>("[data-tab='library']")!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("select[name='libraryOriginFilter']")).not.toBeNull();
+    });
+
+    const originSel = root.querySelector<HTMLSelectElement>("select[name='libraryOriginFilter']")!;
+    originSel.value = "upload";
+    originSel.dispatchEvent(new Event("change"));
+    expect(root.textContent).not.toContain("scan.pdf");
+
+    // Click Rescan -> triggers background reload -> notice survives & filter remains "upload"
+    const rescanBtn = [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("Rescan"),
+    )!;
+    rescanBtn.click();
+    await vi.waitFor(() => {
+      const banner = root.querySelector<HTMLElement>("[data-testid='sag-action-notice']");
+      expect(banner?.hidden).toBe(false);
+      expect(banner?.textContent).toContain("Scanned 1 roots");
+    });
+    expect(
+      root.querySelector<HTMLSelectElement>("select[name='libraryOriginFilter']")!.value,
+    ).toBe("upload");
+    expect(root.textContent).not.toContain("scan.pdf");
+  });
 });

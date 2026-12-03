@@ -324,6 +324,23 @@
   color: var(--sag-info);
 }
 
+.sag-action-banner {
+  padding: 10px 14px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sag-action-banner-ok {
+  background: var(--sag-ok-bg);
+  color: var(--sag-ok);
+}
+
+.sag-action-banner-error {
+  background: var(--sag-danger-bg);
+  color: var(--sag-danger);
+}
+
 .sag-error {
   color: var(--sag-danger);
   font-weight: 500;

@@ -15,13 +15,25 @@ const PRIMITIVE_TYPES: ReadonlyArray<{
   types: string[];
 }> = [
   { primitive: "entity", types: ["person", "company"] },
-  { primitive: "concept", types: ["project", "concept", "note", "decision", "playbook"] },
-  { primitive: "media", types: ["media", "tweet", "source", "document"] },
-  { primitive: "temporal", types: ["meeting", "social-digest", "event", "incident"] },
-  { primitive: "annotation", types: ["claim"] },
+  { primitive: "concept", types: ["concept", "project", "note"] },
+  { primitive: "media", types: ["media", "tweet", "analysis", "source", "writing"] },
+  {
+    primitive: "temporal",
+    types: ["social-digest", "deal", "email", "slack", "meeting", "conversation", "event", "diary"],
+  },
+  { primitive: "annotation", types: ["atom"] },
 ];
 
 const CLAIM_KINDS = ["fact", "preference", "decision", "commitment", "event", "belief"] as const;
+
+function parseFiniteIntInput(input: HTMLInputElement, fallback: number): number {
+  const raw = input.value.trim();
+  if (raw === "") {
+    return fallback;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+}
 
 function buildField(labelText: string, control: HTMLElement): HTMLLabelElement {
   const wrap = el("label", undefined, "sag-field");
@@ -114,10 +126,12 @@ function renderStoresSection(
           retireUnused: retireCheck.checked,
           reason: reasonInput.value.trim() || "control-ui-stores-change",
         });
-        cutoverStatus.textContent = t("sag.settings.stores.cutoverDone", {
+        const msg = t("sag.settings.stores.cutoverDone", {
           id: res.cutoverId,
           generation: String(res.generation),
         });
+        cutoverStatus.textContent = msg;
+        ui.flashNotice(msg, "ok");
         await load();
       },
     });
@@ -155,8 +169,14 @@ function renderStoresSection(
         t("sag.settings.stores.grantRevoke"),
         async () => {
           revokeBtn.disabled = true;
-          await base.invoke("stores_grant", { action: "remove", sessionKey: g.sessionKey });
-          await load();
+          try {
+            await base.invoke("stores_grant", { action: "remove", sessionKey: g.sessionKey });
+            ui.flashNotice(t("sag.settings.stores.grantRevoked", { sessionKey: g.sessionKey }), "ok");
+            await load();
+          } catch (err) {
+            ui.flashNotice(ui.errorText(err), "error");
+            revokeBtn.disabled = false;
+          }
         },
         "sag-button sag-quiet",
       );
@@ -190,13 +210,18 @@ function renderStoresSection(
     ev.preventDefault();
     const sk = sessionInput.value.trim();
     if (!sk) return;
-    await base.invoke("stores_grant", {
-      action: "set",
-      sessionKey: sk,
-      access: accessSel.value as "read" | "read-write",
-      ...(noteInput.value.trim() ? { note: noteInput.value.trim() } : {}),
-    });
-    await load();
+    try {
+      await base.invoke("stores_grant", {
+        action: "set",
+        sessionKey: sk,
+        access: accessSel.value as "read" | "read-write",
+        ...(noteInput.value.trim() ? { note: noteInput.value.trim() } : {}),
+      });
+      ui.flashNotice(t("sag.settings.stores.grantSaved", { sessionKey: sk }), "ok");
+      await load();
+    } catch (err) {
+      ui.flashNotice(ui.errorText(err), "error");
+    }
   });
   grantForm.append(sessionInput, accessSel, noteInput, grantBtn);
   grantsCard.append(grantForm);
@@ -317,18 +342,21 @@ function renderScoringSection(
 
   // Library settings
   const maxUploadInput = el("input");
+  maxUploadInput.name = "libraryMaxUploadBytes";
   maxUploadInput.type = "number";
   maxUploadInput.min = "1024";
   maxUploadInput.max = "1073741824";
   maxUploadInput.value = String(cfg.library.maxUploadBytes);
 
   const chunkCharsInput = el("input");
+  chunkCharsInput.name = "libraryChunkChars";
   chunkCharsInput.type = "number";
   chunkCharsInput.min = "400";
   chunkCharsInput.max = "12000";
   chunkCharsInput.value = String(cfg.library.chunkChars);
 
   const overlapCharsInput = el("input");
+  overlapCharsInput.name = "libraryOverlapChars";
   overlapCharsInput.type = "number";
   overlapCharsInput.min = "0";
   overlapCharsInput.max = "1000";
@@ -347,9 +375,9 @@ function renderScoringSection(
       ...(newKey ? { apiKey: newKey } : {}),
       ...(clearKeyCheck.checked ? { clearApiKey: true } : {}),
       allowPrivateNetwork: privateNetCheck.checked,
-      timeoutMs: Number(timeoutInput.value) || cfg.scoring.timeoutMs,
-      maxConcurrency: Number(concurrencyInput.value) || cfg.scoring.maxConcurrency,
-      batchTokenBudget: Number(budgetInput.value) || cfg.scoring.batchTokenBudget,
+      timeoutMs: parseFiniteIntInput(timeoutInput, cfg.scoring.timeoutMs),
+      maxConcurrency: parseFiniteIntInput(concurrencyInput, cfg.scoring.maxConcurrency),
+      batchTokenBudget: parseFiniteIntInput(budgetInput, cfg.scoring.batchTokenBudget),
     };
   };
 
@@ -410,19 +438,23 @@ function renderScoringSection(
       await base.invoke("settings_update", {
         scoring,
         library: {
-          maxUploadBytes: Number(maxUploadInput.value) || cfg.library.maxUploadBytes,
-          chunkChars: Number(chunkCharsInput.value) || cfg.library.chunkChars,
-          overlapChars: Number(overlapCharsInput.value) || cfg.library.overlapChars,
+          maxUploadBytes: parseFiniteIntInput(maxUploadInput, cfg.library.maxUploadBytes),
+          chunkChars: parseFiniteIntInput(chunkCharsInput, cfg.library.chunkChars),
+          overlapChars: parseFiniteIntInput(overlapCharsInput, cfg.library.overlapChars),
         },
         reason: "control-ui-settings-update",
       });
       apiKeyInput.value = "";
       clearKeyCheck.checked = false;
-      testResultEl.textContent = t("sag.settings.scoring.saved");
+      const savedMsg = t("sag.settings.scoring.saved");
+      testResultEl.textContent = savedMsg;
+      ui.flashNotice(savedMsg, "ok");
       await load();
     } catch (err) {
+      const errMsg = ui.errorText(err);
       testResultEl.className = "sag-error";
-      testResultEl.textContent = ui.errorText(err);
+      testResultEl.textContent = errMsg;
+      ui.flashNotice(errMsg, "error");
     } finally {
       saveBtn.disabled = false;
     }
@@ -579,10 +611,14 @@ function renderStatusSection(
               agentId: viewedAgent(),
               action: actionName,
             });
-            actionStatus.textContent = t("sag.settings.status.actionDone", { action: actionName });
+            const msg = t("sag.settings.status.actionDone", { action: actionName });
+            actionStatus.textContent = msg;
+            ui.flashNotice(msg, "ok");
             void load(true);
           } catch (err) {
-            actionStatus.textContent = ui.errorText(err);
+            const errMsg = ui.errorText(err);
+            actionStatus.textContent = errMsg;
+            ui.flashNotice(errMsg, "error");
           }
         },
         "sag-button",

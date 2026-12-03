@@ -160,6 +160,7 @@ export const zhCnMessages: DeepString<SagMessages> = {
       deleteConfirmTitle: "确认删除上传文件",
       deleteConfirmBody:
         "确认从 Library 删除「{filename}」？已引用该文件的 Vault 记忆记录仍保持 active 并保留静态摘录（锚点状态变为 missing）。",
+      deleteDone: "已从 Library 删除「{filename}」。",
       emptyFiles: "当前筛选条件下没有可见的外部文档。",
       previewHeading: "文档分段预览",
       previewStale: "磁盘文件哈希已变更，建议执行重扫更新索引。",
@@ -301,6 +302,8 @@ export const zhCnMessages: DeepString<SagMessages> = {
         grantNote: "备注",
         grantAdd: "保存授权",
         grantRevoke: "撤销授权",
+        grantSaved: "已更新会话授权：{sessionKey}。",
+        grantRevoked: "已撤销会话授权：{sessionKey}。",
         noGrants: "暂无额外的群聊会话授权。",
       },
       scoring: {
