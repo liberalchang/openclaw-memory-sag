@@ -42,6 +42,7 @@ import { createMemorySagProviderRuntime } from "./memory/provider.js";
 import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
 import { createScorer, type Scorer } from "./retrieval/scorer.js";
+import { parseCron } from "./scribes/cron.js";
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import type { StoreRuntime } from "./stores/runtime.js";
@@ -2015,12 +2016,26 @@ export function createMemorySagService(
           }
         : currentConfig.library;
 
+      const nextRawMaintenance = input.maintenance
+        ? {
+            ...currentConfig.maintenance,
+            ...input.maintenance,
+          }
+        : currentConfig.maintenance;
+
       const parsedNext = parsePluginConfig({
         ...currentConfig,
         ...(input.stores ? { stores: input.stores } : {}),
         scoring: nextRawScoring,
         library: nextRawLibrary,
+        maintenance: nextRawMaintenance,
       });
+
+      // Validate a submitted schedule/time zone before mutating state. Preserve
+      // an existing config error rather than blocking unrelated settings updates.
+      if (input.maintenance) {
+        parseCron(parsedNext.maintenance.schedule, parsedNext.maintenance.timezone);
+      }
 
       if (parsedNext.scoring.baseUrl && parsedNext.scoring.allowPrivateNetwork === false) {
         await validateOutboundUrl(parsedNext.scoring.baseUrl, false, options?.lookup);
@@ -2056,6 +2071,7 @@ export function createMemorySagService(
           ...(input.stores ? { stores: parsedNext.stores } : {}),
           scoring: parsedNext.scoring,
           library: parsedNext.library,
+          maintenance: parsedNext.maintenance,
           reason: input.reason ?? "settings-update",
         });
       } catch (err) {
@@ -2064,6 +2080,7 @@ export function createMemorySagService(
             stores: prevConfig.stores,
             scoring: prevConfig.scoring,
             library: prevConfig.library,
+            maintenance: prevConfig.maintenance,
             reason: "settings-update-rollback",
           })
           .catch(() => {});
@@ -2072,6 +2089,7 @@ export function createMemorySagService(
 
       currentConfig = stores.currentConfig;
       currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
+      maintenance.reconfigure();
 
       return {
         ok: true,

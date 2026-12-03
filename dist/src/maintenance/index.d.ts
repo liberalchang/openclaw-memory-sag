@@ -96,6 +96,11 @@ export declare class Maintenance {
     private reloadCron;
     /** Arm this service lifetime's schedule; no-op unless enabled, writable, and parseable. */
     start(scheduler?: PluginServiceSchedulerV1): void;
+    /**
+     * Apply a hot config change: re-read the cron and timezone, cancel the old
+     * registration, and arm the new schedule. In-flight passes are unaffected.
+     */
+    reconfigure(): void;
     /** Cancel the schedule and wait for any in-flight pass. */
     stop(): Promise<void>;
     /** Snapshot of the schedule and last pass without touching storage. */

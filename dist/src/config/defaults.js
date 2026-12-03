@@ -6,6 +6,7 @@ export const NOOP_RELOAD_PREFIXES = [
     "plugins.entries.memory-sag.config.stores",
     "plugins.entries.memory-sag.config.scoring",
     "plugins.entries.memory-sag.config.library",
+    "plugins.entries.memory-sag.config.maintenance",
 ];
 export const DEFAULT_MAX_UPLOAD_BYTES = 52_428_800; // 50 MiB
 export const DEFAULT_CHUNK_CHARS = 512;

@@ -1,5 +1,5 @@
 import { type GrantAccess, type Principal, type VaultAccess } from "../access.js";
-import { type LibraryConfig, type MemorySagConfig, type NamedStoreConfig, type ScoringConfig } from "../config/schema.js";
+import { type LibraryConfig, type MaintenanceConfig, type MemorySagConfig, type NamedStoreConfig, type ScoringConfig } from "../config/schema.js";
 import type { SetGrantInput } from "../registry/host.js";
 import { RegistryClient } from "../registry/client.js";
 import type { ConversationGrant, CutoverFinishResult, RegistryStatusSnapshot, StoreRecord } from "../registry/schema.js";
@@ -46,6 +46,7 @@ export type CutoverInput = {
     stores: Record<string, NamedStoreConfig>;
     scoring?: ScoringConfig;
     library?: LibraryConfig;
+    maintenance?: MaintenanceConfig;
     reason?: string;
     retireUnused?: boolean;
 };
@@ -120,6 +121,7 @@ export declare class Stores {
         stores?: Record<string, NamedStoreConfig>;
         scoring?: ScoringConfig;
         library?: LibraryConfig;
+        maintenance?: MaintenanceConfig;
         reason?: string;
     }): Promise<void>;
     /** Dispose all Store runtimes, the shared Library client, and the Registry worker. */

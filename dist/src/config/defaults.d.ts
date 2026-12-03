@@ -2,7 +2,7 @@ export declare const PLUGIN_ID = "memory-sag";
 export declare const SCAFFOLD_PLUGIN_ID = "openclaw-memory-sag";
 export declare const PLUGIN_NAME = "OpenClaw Memory SAG";
 export declare const PLUGIN_DESCRIPTION = "Evidence-backed structured memory and shared external document library with WASM jieba and SAG2 retrieval.";
-export declare const NOOP_RELOAD_PREFIXES: readonly ["plugins.entries.memory-sag.config.stores", "plugins.entries.memory-sag.config.scoring", "plugins.entries.memory-sag.config.library"];
+export declare const NOOP_RELOAD_PREFIXES: readonly ["plugins.entries.memory-sag.config.stores", "plugins.entries.memory-sag.config.scoring", "plugins.entries.memory-sag.config.library", "plugins.entries.memory-sag.config.maintenance"];
 export declare const DEFAULT_MAX_UPLOAD_BYTES = 52428800;
 export declare const DEFAULT_CHUNK_CHARS = 512;
 export declare const DEFAULT_OVERLAP_CHARS = 80;

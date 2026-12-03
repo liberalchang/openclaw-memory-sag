@@ -94,6 +94,19 @@ export class Maintenance {
         this.nextRunAtMs = slot;
         this.started = true;
     }
+    /**
+     * Apply a hot config change: re-read the cron and timezone, cancel the old
+     * registration, and arm the new schedule. In-flight passes are unaffected.
+     */
+    reconfigure() {
+        this.reloadCron();
+        if (!this.scheduler) {
+            this.started = false;
+            this.nextRunAtMs = undefined;
+            return;
+        }
+        this.start(this.scheduler);
+    }
     /** Cancel the schedule and wait for any in-flight pass. */
     async stop() {
         this.scheduler?.cancel?.(MAINTENANCE_JOB_ID);

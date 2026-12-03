@@ -3657,6 +3657,11 @@ export declare const contract: {
                         enabled: Type.TOptional<Type.TBoolean>;
                     }>>>;
                 }>>;
+                maintenance: Type.TOptional<Type.TObject<{
+                    enabled: Type.TOptional<Type.TBoolean>;
+                    schedule: Type.TOptional<Type.TString>;
+                    timezone: Type.TOptional<Type.TString>;
+                }>>;
                 reason: Type.TOptional<Type.TString>;
             }>;
             output: Type.TObject<{

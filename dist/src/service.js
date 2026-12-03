@@ -21,6 +21,7 @@ import { createMemorySagProviderRuntime } from "./memory/provider.js";
 import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
 import { createScorer } from "./retrieval/scorer.js";
+import { parseCron } from "./scribes/cron.js";
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import { Stores } from "./stores/stores.js";
@@ -1687,12 +1688,24 @@ export function createMemorySagService(api, events, options) {
                     allowedMountBases: [...currentConfig.library.allowedMountBases],
                 }
                 : currentConfig.library;
+            const nextRawMaintenance = input.maintenance
+                ? {
+                    ...currentConfig.maintenance,
+                    ...input.maintenance,
+                }
+                : currentConfig.maintenance;
             const parsedNext = parsePluginConfig({
                 ...currentConfig,
                 ...(input.stores ? { stores: input.stores } : {}),
                 scoring: nextRawScoring,
                 library: nextRawLibrary,
+                maintenance: nextRawMaintenance,
             });
+            // Validate a submitted schedule/time zone before mutating state. Preserve
+            // an existing config error rather than blocking unrelated settings updates.
+            if (input.maintenance) {
+                parseCron(parsedNext.maintenance.schedule, parsedNext.maintenance.timezone);
+            }
             if (parsedNext.scoring.baseUrl && parsedNext.scoring.allowPrivateNetwork === false) {
                 await validateOutboundUrl(parsedNext.scoring.baseUrl, false, options?.lookup);
             }
@@ -1725,6 +1738,7 @@ export function createMemorySagService(api, events, options) {
                     ...(input.stores ? { stores: parsedNext.stores } : {}),
                     scoring: parsedNext.scoring,
                     library: parsedNext.library,
+                    maintenance: parsedNext.maintenance,
                     reason: input.reason ?? "settings-update",
                 });
             }
@@ -1734,6 +1748,7 @@ export function createMemorySagService(api, events, options) {
                     stores: prevConfig.stores,
                     scoring: prevConfig.scoring,
                     library: prevConfig.library,
+                    maintenance: prevConfig.maintenance,
                     reason: "settings-update-rollback",
                 })
                     .catch(() => { });
@@ -1741,6 +1756,7 @@ export function createMemorySagService(api, events, options) {
             }
             currentConfig = stores.currentConfig;
             currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
+            maintenance.reconfigure();
             return {
                 ok: true,
                 config: redactConfigSecrets(currentConfig),

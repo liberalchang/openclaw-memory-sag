@@ -690,6 +690,110 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     }
   });
 
+  it("settings_update applies and validates maintenance config, re-arms the schedule, and keeps the prior config on refusal", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-maint-reconfigure-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    const scheduled: Array<{
+      id: string;
+      schedule: string;
+      timezone?: string;
+      run: () => Promise<void> | void;
+    }> = [];
+    const cancelled: string[] = [];
+    const registeredServices: Array<{
+      id: string;
+      start: (ctx?: unknown) => Promise<void> | void;
+      stop?: () => Promise<void> | void;
+    }> = [];
+    const mockApi = {
+      id: "memory-sag",
+      pluginConfig: {
+        operatorRead: true,
+        writesEnabled: true,
+        scoring: { provider: "bm25-only" },
+        maintenance: { enabled: true, schedule: "15 4 * * *", timezone: "UTC" },
+      },
+      runtime: { stateDir },
+      registerService: (svc: (typeof registeredServices)[number]) => {
+        registeredServices.push(svc);
+      },
+    };
+
+    const service = createMemorySagService(mockApi as never);
+    try {
+      const svc = registeredServices.find((s) => s.id === "memory-sag:live-state")!;
+      await svc.start({
+        scheduler: {
+          scheduleCron: (spec: (typeof scheduled)[number]) => {
+            scheduled.push(spec);
+          },
+          cancel: (id: string) => {
+            cancelled.push(id);
+          },
+        },
+      });
+      expect(scheduled).toHaveLength(1);
+
+      const adminCtx = {
+        source: "session-action" as const,
+        action: { client: { scopes: ["operator.admin"] } },
+      };
+      const updated = await service.handlers.settings_update(
+        { maintenance: { enabled: true, schedule: "5 5 * * *", timezone: "Asia/Shanghai" } },
+        adminCtx,
+      );
+      expect(updated.config.maintenance).toEqual({
+        enabled: true,
+        schedule: "5 5 * * *",
+        timezone: "Asia/Shanghai",
+      });
+      expect(cancelled).toContain("memory-sag:maintenance");
+      expect(scheduled).toHaveLength(2);
+      expect(scheduled[1]).toMatchObject({
+        id: "memory-sag:maintenance",
+        schedule: "5 5 * * *",
+        timezone: "Asia/Shanghai",
+      });
+      expect((await service.handlers.maintenance_status({}, adminCtx)).schedule).toBe(
+        "5 5 * * *",
+      );
+
+      await expect(
+        service.handlers.settings_update(
+          { maintenance: { schedule: "not a cron" } },
+          adminCtx,
+        ),
+      ).rejects.toThrow(/five fields/);
+      expect((await service.handlers.maintenance_status({}, adminCtx)).schedule).toBe(
+        "5 5 * * *",
+      );
+
+      await expect(
+        service.handlers.settings_update(
+          { maintenance: { timezone: "Not/AZone" } },
+          adminCtx,
+        ),
+      ).rejects.toThrow(/Unknown time zone/);
+      expect((await service.handlers.maintenance_status({}, adminCtx)).timezone).toBe(
+        "Asia/Shanghai",
+      );
+
+      const disabled = await service.handlers.settings_update(
+        { maintenance: { enabled: false } },
+        adminCtx,
+      );
+      expect(disabled.config.maintenance.enabled).toBe(false);
+      const disabledStatus = await service.handlers.maintenance_status({}, adminCtx);
+      expect(disabledStatus.enabled).toBe(false);
+      expect(disabledStatus.nextRunAt).toBeNull();
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("enforces evidence_read Library ACLs/AUTHORITY_REVOKED/offset parity and fail-closed requireAdmin across all caller sources", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sag-fix1-"));
     const stateDir = path.join(dir, "state");

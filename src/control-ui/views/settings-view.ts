@@ -5,6 +5,7 @@ import { t } from "../i18n/index.js";
 import { icon } from "../icons.js";
 import type { SagSettingsSection } from "../location.js";
 import type { SagUiController } from "../view-frame.js";
+import { renderMaintenanceSection } from "./maintenance-section.js";
 import { renderMountedRootsEditor } from "./library-view.js";
 
 type SettingsSnapshot = FeatureOutput<FullOutputContract, "settings_snapshot">;
@@ -644,7 +645,7 @@ function renderStatusSection(
   return box;
 }
 
-/** Render the 4-section Settings workspace (`stores`, `scoring`, `vocab`, `status`). */
+/** Render the 5-section Settings workspace (`stores`, `scoring`, `vocab`, `status`, `maintenance`). */
 export async function renderSettingsView(
   ui: SagUiController,
   gen: number,
@@ -652,10 +653,13 @@ export async function renderSettingsView(
 ): Promise<void> {
   const { s, base, feature, live, openSettings } = ui;
 
-  const [settingsSnap, storesSnap, statusRes] = await Promise.all([
+  const [settingsSnap, storesSnap, statusRes, maintenanceRes] = await Promise.all([
     feature.invoke("settings_snapshot", {}),
     base.invoke("stores_snapshot", {}),
     s.settingsSection === "status" ? feature.invoke("status", {}) : Promise.resolve(undefined),
+    s.settingsSection === "maintenance"
+      ? feature.invoke("maintenance_status", {})
+      : Promise.resolve(undefined),
   ]);
   if (!live(gen)) {
     return;
@@ -667,11 +671,14 @@ export async function renderSettingsView(
   nav.setAttribute("aria-label", t("sag.settings.heading"));
   nav.append(el("h2", t("sag.settings.heading")));
 
-  const sections: ReadonlyArray<[SagSettingsSection, "users" | "settings" | "book" | "activity"]> = [
+  const sections: ReadonlyArray<
+    [SagSettingsSection, "users" | "settings" | "book" | "activity" | "calendarClock"]
+  > = [
     ["stores", "users"],
     ["scoring", "settings"],
     ["vocab", "book"],
     ["status", "activity"],
+    ["maintenance", "calendarClock"],
   ];
 
   for (const [sec, glyph] of sections) {
@@ -691,6 +698,8 @@ export async function renderSettingsView(
     bodyNode = renderScoringSection(ui, settingsSnap);
   } else if (s.settingsSection === "vocab") {
     bodyNode = renderVocabSection(ui);
+  } else if (s.settingsSection === "maintenance") {
+    bodyNode = renderMaintenanceSection(ui, maintenanceRes!);
   } else {
     bodyNode = renderStatusSection(ui, settingsSnap, statusRes!);
   }

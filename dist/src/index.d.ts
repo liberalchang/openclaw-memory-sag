@@ -11,7 +11,7 @@ declare const memorySagPlugin: {
     configSchema: Record<string, unknown>;
     reload: {
         turnHandover: true;
-        noopPrefixes: readonly ["plugins.entries.memory-sag.config.stores", "plugins.entries.memory-sag.config.scoring", "plugins.entries.memory-sag.config.library"];
+        noopPrefixes: readonly ["plugins.entries.memory-sag.config.stores", "plugins.entries.memory-sag.config.scoring", "plugins.entries.memory-sag.config.library", "plugins.entries.memory-sag.config.maintenance"];
     };
     register(api: import("openclaw/plugin-sdk/plugin-entry").OpenClawPluginApi): void;
 };

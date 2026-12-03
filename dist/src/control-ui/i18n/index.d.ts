@@ -318,6 +318,7 @@ export declare function selectMessages(locale: string): {
                 readonly scoring: string;
                 readonly vocab: string;
                 readonly status: string;
+                readonly maintenance: string;
             };
             readonly stores: {
                 readonly registryInfo: string;
@@ -391,6 +392,64 @@ export declare function selectMessages(locale: string): {
                 readonly actionDone: string;
                 readonly issuesTitle: string;
                 readonly noIssues: string;
+            };
+            readonly maintenance: {
+                readonly statusTitle: string;
+                readonly configTitle: string;
+                readonly runTitle: string;
+                readonly lastRunTitle: string;
+                readonly enabledLabel: string;
+                readonly scheduleLabel: string;
+                readonly timezoneLabel: string;
+                readonly scheduleValue: string;
+                readonly timezoneValue: string;
+                readonly writesDisabled: string;
+                readonly configError: string;
+                readonly running: string;
+                readonly runningLong: string;
+                readonly nextRun: string;
+                readonly noNextRun: string;
+                readonly jobs: string;
+                readonly save: string;
+                readonly saved: string;
+                readonly runNow: string;
+                readonly runConfirmTitle: string;
+                readonly runConfirmBody: string;
+                readonly runStarted: string;
+                readonly runDone: string;
+                readonly runRefused: string;
+                readonly runFailed: string;
+                readonly runUnavailableWrites: string;
+                readonly runUnavailableRunning: string;
+                readonly noLastRun: string;
+                readonly noVaults: string;
+                readonly noStores: string;
+                readonly viewLog: string;
+                readonly hideLog: string;
+                readonly slot: string;
+                readonly started: string;
+                readonly finished: string;
+                readonly linkedTotal: string;
+                readonly triggers: {
+                    readonly scheduled: string;
+                    readonly manual: string;
+                };
+                readonly outcomes: {
+                    readonly ok: string;
+                    readonly failed: string;
+                    readonly skipped: string;
+                };
+                readonly columns: {
+                    readonly store: string;
+                    readonly outcome: string;
+                    readonly partitions: string;
+                    readonly scanned: string;
+                    readonly linked: string;
+                    readonly ambiguous: string;
+                    readonly noSubject: string;
+                    readonly failed: string;
+                    readonly message: string;
+                };
             };
         };
         readonly sessionPanel: {

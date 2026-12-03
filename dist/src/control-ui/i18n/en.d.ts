@@ -316,6 +316,7 @@ export declare const enMessages: {
                 readonly scoring: "Scoring & OCR";
                 readonly vocab: "Vocabulary";
                 readonly status: "Vault & Library status";
+                readonly maintenance: "Maintenance";
             };
             readonly stores: {
                 readonly registryInfo: "Registry {registryId} · generation {generation}";
@@ -389,6 +390,64 @@ export declare const enMessages: {
                 readonly actionDone: "Action {action} completed.";
                 readonly issuesTitle: "Scan & parse issues";
                 readonly noIssues: "No scan issues reported.";
+            };
+            readonly maintenance: {
+                readonly statusTitle: "Maintenance status";
+                readonly configTitle: "Nightly schedule";
+                readonly runTitle: "Run maintenance";
+                readonly lastRunTitle: "Last run";
+                readonly enabledLabel: "Enable nightly maintenance";
+                readonly scheduleLabel: "Schedule (cron)";
+                readonly timezoneLabel: "Time zone (IANA)";
+                readonly scheduleValue: "Schedule";
+                readonly timezoneValue: "Time zone";
+                readonly writesDisabled: "Memory writes are disabled, so maintenance cannot run.";
+                readonly configError: "Schedule error: {error}";
+                readonly running: "Running";
+                readonly runningLong: "Maintenance is running…";
+                readonly nextRun: "Next run: {at}";
+                readonly noNextRun: "No next run scheduled.";
+                readonly jobs: "Jobs: {jobs}";
+                readonly save: "Save maintenance settings";
+                readonly saved: "Maintenance settings saved and the schedule re-armed.";
+                readonly runNow: "Run now";
+                readonly runConfirmTitle: "Run maintenance now?";
+                readonly runConfirmBody: "This runs a zero-LLM maintenance pass over every registered Store immediately. Continue?";
+                readonly runStarted: "Running maintenance…";
+                readonly runDone: "Maintenance finished: {linked} linked across {stores} Stores.";
+                readonly runRefused: "Maintenance did not run: {message}";
+                readonly runFailed: "Maintenance pass failed.";
+                readonly runUnavailableWrites: "Writes are disabled (writesEnabled=false).";
+                readonly runUnavailableRunning: "A maintenance pass is already running.";
+                readonly noLastRun: "Maintenance has not run yet in this gateway process.";
+                readonly noVaults: "The last pass visited no Stores.";
+                readonly noStores: "No Store is registered yet.";
+                readonly viewLog: "View log";
+                readonly hideLog: "Hide log";
+                readonly slot: "Slot";
+                readonly started: "Started";
+                readonly finished: "Finished";
+                readonly linkedTotal: "Linked total";
+                readonly triggers: {
+                    readonly scheduled: "Scheduled";
+                    readonly manual: "Manual";
+                };
+                readonly outcomes: {
+                    readonly ok: "OK";
+                    readonly failed: "Failed";
+                    readonly skipped: "Skipped";
+                };
+                readonly columns: {
+                    readonly store: "Store";
+                    readonly outcome: "Outcome";
+                    readonly partitions: "Partitions";
+                    readonly scanned: "Scanned";
+                    readonly linked: "Linked";
+                    readonly ambiguous: "Ambiguous";
+                    readonly noSubject: "No subject";
+                    readonly failed: "Failed";
+                    readonly message: "Message";
+                };
             };
         };
         readonly sessionPanel: {

@@ -189,6 +189,7 @@ function fixture(options: FixtureOptions = {}) {
 
   return {
     maintenance,
+    config,
     calls,
     get rescanCalls() {
       return rescanCalls;
@@ -403,6 +404,37 @@ describe("Maintenance", () => {
     const run = await target.maintenance.runNow();
     expect(target.calls.filter((call) => call === "relink:default")).toHaveLength(3);
     expect(run.run?.linked).toBe(12);
+  });
+
+  it("reconfigure cancels and re-arms with the updated schedule and supports disable", async () => {
+    const target = fixture();
+    const scheduler = fakeScheduler();
+    target.maintenance.start(scheduler);
+    expect(scheduler.scheduled).toHaveLength(1);
+    expect(target.maintenance.status().nextRunAt).not.toBeNull();
+
+    target.config.maintenance = {
+      enabled: true,
+      schedule: "0 5 * * *",
+      timezone: "Asia/Shanghai",
+    };
+    target.maintenance.reconfigure();
+    expect(scheduler.cancelled).toContain("memory-sag:maintenance");
+    expect(scheduler.scheduled).toHaveLength(2);
+    expect(scheduler.scheduled[1]).toMatchObject({
+      id: "memory-sag:maintenance",
+      schedule: "0 5 * * *",
+      timezone: "Asia/Shanghai",
+    });
+    const armed = target.maintenance.status();
+    expect(armed.schedule).toBe("0 5 * * *");
+    expect(armed.timezone).toBe("Asia/Shanghai");
+    expect(armed.nextRunAt).not.toBeNull();
+
+    target.config.maintenance = { ...target.config.maintenance, enabled: false };
+    target.maintenance.reconfigure();
+    expect(target.maintenance.status().enabled).toBe(false);
+    expect(target.maintenance.status().nextRunAt).toBeNull();
   });
 
   it("joins an in-flight pass on stop and clears nextRunAt", async () => {

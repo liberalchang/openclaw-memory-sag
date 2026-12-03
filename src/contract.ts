@@ -3030,7 +3030,7 @@ export const contract = defineContract({
     settings_update: {
       kind: "action",
       description:
-        "Hot-update stores, scoring, or library settings in-process via noopPrefixes (requires operator.admin; never echoes API keys).",
+        "Hot-update stores, scoring, library, or maintenance settings in-process via noopPrefixes (requires operator.admin; never echoes API keys).",
       input: Type.Object(
         {
           stores: Type.Optional(Type.Record(StoreKeySchema, NamedStoreInputSchema)),
@@ -3074,6 +3074,16 @@ export const contract = defineContract({
                   Type.Integer({ minimum: 1_048_576, maximum: 1_073_741_824 }),
                 ),
                 mountedRoots: Type.Optional(Type.Array(MountedRootInputSchema, { maxItems: 64 })),
+              },
+              { additionalProperties: false },
+            ),
+          ),
+          maintenance: Type.Optional(
+            Type.Object(
+              {
+                enabled: Type.Optional(Type.Boolean()),
+                schedule: Type.Optional(Type.String({ minLength: 9, maxLength: 100 })),
+                timezone: Type.Optional(Type.String({ maxLength: 100 })),
               },
               { additionalProperties: false },
             ),

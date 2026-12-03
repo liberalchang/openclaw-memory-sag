@@ -6,7 +6,12 @@ export type SagTab =
   | "explore"
   | "scribes"
   | "settings";
-export type SagSettingsSection = "stores" | "scoring" | "vocab" | "status";
+export type SagSettingsSection =
+  | "stores"
+  | "scoring"
+  | "vocab"
+  | "status"
+  | "maintenance";
 export type SagRecordKind = "page" | "claim" | "relationship";
 export type SagSearchMode = "fast" | "deep" | "match";
 export type SagSearchScope = "all" | "vault" | "library";
@@ -77,7 +82,8 @@ export function readLocation(
     "recent";
   const sec = pickParam(params, "section");
   const section: SagSettingsSection =
-    (["stores", "scoring", "vocab", "status"] as const).find((s) => s === sec) ?? "stores";
+    (["stores", "scoring", "vocab", "status", "maintenance"] as const).find((s) => s === sec) ??
+    "stores";
   const k = pickParam(params, "kind");
   const kind: SagRecordKind = k === "claim" || k === "relationship" ? k : "page";
   const m = pickParam(params, "mode");

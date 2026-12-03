@@ -3,6 +3,7 @@ import {
   AGENT_ID_PATTERN,
   STORE_KEY_PATTERN,
   type LibraryConfig,
+  type MaintenanceConfig,
   type MemorySagConfig,
   type NamedStoreConfig,
   type ScoringConfig,
@@ -58,6 +59,7 @@ export type CutoverInput = {
   stores: Record<string, NamedStoreConfig>;
   scoring?: ScoringConfig;
   library?: LibraryConfig;
+  maintenance?: MaintenanceConfig;
   reason?: string;
   retireUnused?: boolean;
 };
@@ -485,6 +487,7 @@ export class Stores {
         stores: input.stores,
         ...(input.scoring ? { scoring: input.scoring } : {}),
         ...(input.library ? { library: input.library } : {}),
+        ...(input.maintenance ? { maintenance: input.maintenance } : {}),
       };
       this.agentToStore = nextAgentToStore;
 
@@ -542,6 +545,7 @@ export class Stores {
     stores?: Record<string, NamedStoreConfig>;
     scoring?: ScoringConfig;
     library?: LibraryConfig;
+    maintenance?: MaintenanceConfig;
     reason?: string;
   }): Promise<void> {
     if (next.stores && JSON.stringify(next.stores) !== JSON.stringify(this.config.stores)) {
@@ -549,6 +553,7 @@ export class Stores {
         stores: next.stores,
         scoring: next.scoring,
         library: next.library,
+        maintenance: next.maintenance,
         reason: next.reason ?? "noop-prefix-hot-reload",
       });
       return;
@@ -558,6 +563,7 @@ export class Stores {
       ...this.config,
       ...(next.scoring ? { scoring: next.scoring } : {}),
       ...(next.library ? { library: next.library } : {}),
+      ...(next.maintenance ? { maintenance: next.maintenance } : {}),
     };
     if (next.library && this._libraryClient?.reconfigure) {
       await this._libraryClient.reconfigure(this.config.library);
