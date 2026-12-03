@@ -166,6 +166,57 @@ function safeRect(canvas: HTMLCanvasElement): DOMRect {
   }
 }
 
+function elementSize(element: Element | null): { width: number; height: number } {
+  if (!element) {
+    return { width: 0, height: 0 };
+  }
+  const node = element as HTMLElement;
+  const width = Number(node.clientWidth);
+  const height = Number(node.clientHeight);
+  return {
+    width: Number.isFinite(width) && width > 0 ? width : 0,
+    height: Number.isFinite(height) && height > 0 ? height : 0,
+  };
+}
+
+/**
+ * Measure the canvas or its nearest visible ancestor. While the list view is
+ * active the canvas (and its pane) are `hidden` with a zero size, so fall back to
+ * the enclosing stage and finally to 600x400 until layout becomes available.
+ */
+function measureCanvas(canvas: HTMLCanvasElement): { width: number; height: number } {
+  let node: Element | null = canvas;
+  for (let depth = 0; node && depth < 6; depth += 1) {
+    const size = elementSize(node);
+    if (size.width > 0 && size.height > 0) {
+      return size;
+    }
+    node = node.parentElement;
+  }
+  const rect = safeRect(canvas);
+  const width = canvas.clientWidth || rect.width;
+  const height = canvas.clientHeight || rect.height;
+  return {
+    width: Number.isFinite(width) && width > 0 ? width : 600,
+    height: Number.isFinite(height) && height > 0 ? height : 400,
+  };
+}
+
+/** Observe the nearest sized ancestor (the stage) so the canvas tracks layout changes. */
+function resolveObservedTarget(canvas: HTMLCanvasElement): Element {
+  let node: Element | null = canvas.parentElement;
+  let last: Element = canvas;
+  while (node && node !== document.body && node !== document.documentElement) {
+    last = node;
+    const size = elementSize(node);
+    if (size.width > 0 && size.height > 0) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return last;
+}
+
 function nodeRadius(degree: number): number {
   return 5 + Math.min(8, Math.sqrt(Math.max(0, degree)) * 2.2);
 }
@@ -204,12 +255,9 @@ export function mountForceGraph(
 
   const nodesById = () => new Map(options.nodes.map((node) => [node.id, node]));
 
-  function relayout(): void {
-    const rect = safeRect(canvas);
-    cssWidth = canvas.clientWidth || rect.width || 600;
-    cssHeight = canvas.clientHeight || rect.height || 400;
-    if (!Number.isFinite(cssWidth) || cssWidth <= 0) cssWidth = 600;
-    if (!Number.isFinite(cssHeight) || cssHeight <= 0) cssHeight = 400;
+  function relayout(width = cssWidth, height = cssHeight): void {
+    cssWidth = Number.isFinite(width) && width > 0 ? width : 600;
+    cssHeight = Number.isFinite(height) && height > 0 ? height : 400;
     positions = computeForceLayout(options.nodes, options.edges, cssWidth, cssHeight);
   }
 
@@ -217,11 +265,11 @@ export function mountForceGraph(
     if (destroyed) {
       return;
     }
-    const rect = safeRect(canvas);
-    cssWidth = canvas.clientWidth || rect.width || 600;
-    cssHeight = canvas.clientHeight || rect.height || 400;
-    if (!Number.isFinite(cssWidth) || cssWidth <= 0) cssWidth = 600;
-    if (!Number.isFinite(cssHeight) || cssHeight <= 0) cssHeight = 400;
+    const measured = measureCanvas(canvas);
+    const changed =
+      Math.abs(measured.width - cssWidth) > 1 || Math.abs(measured.height - cssHeight) > 1;
+    cssWidth = measured.width;
+    cssHeight = measured.height;
 
     const dpr =
       typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio)
@@ -229,10 +277,11 @@ export function mountForceGraph(
         : 1;
     canvas.width = Math.max(1, Math.floor(cssWidth * dpr));
     canvas.height = Math.max(1, Math.floor(cssHeight * dpr));
-    canvas.style.width = `${cssWidth}px`;
-    canvas.style.height = `${cssHeight}px`;
     if (context) {
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    if (changed || positions.size === 0) {
+      relayout(cssWidth, cssHeight);
     }
     draw();
   }
@@ -440,10 +489,11 @@ export function mountForceGraph(
 
   let observer: ResizeObserver | null = null;
   const onWindowResize = () => resize();
+  const observedTarget = resolveObservedTarget(canvas);
   if (typeof ResizeObserver !== "undefined") {
     try {
       observer = new ResizeObserver(() => resize());
-      observer.observe(canvas);
+      observer.observe(observedTarget);
     } catch {
       observer = null;
     }
@@ -452,7 +502,6 @@ export function mountForceGraph(
     window.addEventListener("resize", onWindowResize);
   }
 
-  relayout();
   layoutKey = JSON.stringify([options.nodes.map((node) => node.id), options.edges.map((edge) => [edge.from, edge.to, edge.score])]);
   resize();
 

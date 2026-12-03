@@ -379,6 +379,10 @@ export default defineControlUiPlugin({
           },
           navigate: (tab) => {
             ui.clearNotice();
+            if (s.exploreTimer) {
+              clearTimeout(s.exploreTimer);
+              s.exploreTimer = undefined;
+            }
             s.tab = tab;
             s.selectedId = "";
             s.exploreSelectedId = "";
@@ -424,6 +428,10 @@ export default defineControlUiPlugin({
             }
             s.scopeMismatch = computeVaultMismatch();
             if (s.tab !== "explore") {
+              if (s.exploreTimer) {
+                clearTimeout(s.exploreTimer);
+                s.exploreTimer = undefined;
+              }
               s.exploreController?.destroy();
               s.exploreController = undefined;
             }

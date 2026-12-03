@@ -111,6 +111,14 @@ export async function renderExploreView(
   const wrap = el("section", undefined, "sag-explore");
   wrap.append(el("h2", t("sag.explore.heading"), "sag-section-title sag-explore-heading"));
 
+  function reloadNow(): void {
+    if (s.exploreTimer) {
+      clearTimeout(s.exploreTimer);
+      s.exploreTimer = undefined;
+    }
+    void load();
+  }
+
   const scopeGroup = el("div", undefined, "sag-explore-scope");
   scopeGroup.append(el("span", t("sag.explore.scopeLabel"), "sag-eyebrow"));
   const scopeSegmented = el("div", undefined, "sag-segmented");
@@ -121,7 +129,7 @@ export async function renderExploreView(
         if (s.scope === scope) return;
         s.scope = scope;
         s.exploreSelectedId = "";
-        void load();
+        reloadNow();
       },
       "sag-segment",
     );
@@ -156,7 +164,7 @@ export async function renderExploreView(
   });
   scoreWrap.append(slider, scoreValue);
 
-  const refreshBtn = button("", () => void load(), "sag-icon-button");
+  const refreshBtn = button("", () => reloadNow(), "sag-icon-button");
   refreshBtn.dataset.action = "explore-refresh";
   refreshBtn.setAttribute("aria-label", t("sag.explore.refresh"));
   refreshBtn.title = t("sag.explore.refresh");
@@ -241,6 +249,7 @@ export async function renderExploreView(
 
   let controller: ForceGraphController | null = null;
   let evidenceToken = 0;
+  let evidenceTrigger: HTMLElement | null = null;
 
   function neighborsFor(id: string): Array<{
     node: GraphNode;
@@ -284,14 +293,21 @@ export async function renderExploreView(
   function closeEvidence(): void {
     evidenceToken += 1;
     drawer.hidden = true;
-    detail.focus();
+    const restore =
+      evidenceTrigger && evidenceTrigger.isConnected ? evidenceTrigger : detail;
+    evidenceTrigger = null;
+    restore.focus();
   }
 
   async function openEvidence(fromId: string, toId: string, term?: string): Promise<void> {
     const token = ++evidenceToken;
     const fromNode = nodeById.get(fromId);
     const toNode = nodeById.get(toId);
+    if (drawer.hidden && document.activeElement instanceof HTMLElement) {
+      evidenceTrigger = document.activeElement;
+    }
     drawer.hidden = false;
+    drawer.setAttribute("aria-label", t("sag.explore.evidenceHeading", { term: term ?? "" }));
     drawer.replaceChildren();
 
     const header = el("div", undefined, "sag-explore-drawer-header");
@@ -308,6 +324,7 @@ export async function renderExploreView(
     const body = el("div", undefined, "sag-explore-evidence-body");
     body.append(el("p", t("sag.explore.evidenceLoading"), "sag-muted"));
     drawer.append(header, body);
+    closeBtn.focus();
 
     try {
       const evidence = await feature.invoke("explore_evidence", {
@@ -320,6 +337,10 @@ export async function renderExploreView(
         return;
       }
       heading.textContent = t("sag.explore.evidenceHeading", { term: evidence.term });
+      drawer.setAttribute(
+        "aria-label",
+        t("sag.explore.evidenceHeading", { term: evidence.term }),
+      );
       const hasSnippets = evidence.from.length + evidence.to.length > 0;
       if (!hasSnippets) {
         body.replaceChildren(el("p", t("sag.explore.noEvidence"), "sag-muted"));
@@ -547,7 +568,11 @@ export async function renderExploreView(
         controller?.locate(s.exploreSelectedId);
       }
     } else if (s.exploreSelectedId) {
-      listPane.querySelector<HTMLElement>(`[data-node-id='${s.exploreSelectedId}']`)?.focus();
+      const target = s.exploreSelectedId;
+      const nodeBtn = [
+        ...listPane.querySelectorAll<HTMLElement>("[data-node-id]"),
+      ].find((candidate) => candidate.dataset.nodeId === target);
+      nodeBtn?.focus();
     }
   }
 

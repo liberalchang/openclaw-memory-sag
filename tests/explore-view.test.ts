@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import controlUiPlugin from "../src/control-ui/control-ui.js";
 import { computeForceLayout } from "../src/control-ui/graph-render.js";
 import { enMessages } from "../src/control-ui/i18n/en.js";
@@ -262,9 +263,34 @@ function pressEnter(node: HTMLElement): void {
   node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 }
 
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  observed: Element[] = [];
+  disconnected = false;
+
+  constructor(_callback: ResizeObserverCallback) {
+    FakeResizeObserver.instances.push(this);
+  }
+
+  observe(target: Element): void {
+    this.observed.push(target);
+  }
+
+  unobserve(): void {}
+
+  disconnect(): void {
+    this.disconnected = true;
+  }
+}
+
 describe("Explore Control UI page", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    FakeResizeObserver.instances = [];
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("registers an Explore tab, navigates to p.view=explore, and renders node/edge counts", async () => {
@@ -449,5 +475,195 @@ describe("Explore Control UI page", () => {
       expect(root.querySelector(".sag-explore-heading")?.textContent).toBe("关联探索");
     });
     expect(root.querySelector("[data-tab='explore']")?.textContent).toContain("关联探索");
+  });
+
+  it("removes canvas listeners and disconnects ResizeObserver on tab switch and unmount", async () => {
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver as unknown as typeof ResizeObserver);
+    const mock = createExploreHost();
+    const { root, view } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLCanvasElement>("canvas.sag-explore-canvas")).not.toBeNull();
+    });
+    const canvas = root.querySelector<HTMLCanvasElement>("canvas.sag-explore-canvas")!;
+    const observer = FakeResizeObserver.instances.at(-1)!;
+    expect(observer).toBeDefined();
+    expect(observer.observed.length).toBeGreaterThan(0);
+    const removeSpy = vi.spyOn(canvas, "removeEventListener");
+
+    root.querySelector<HTMLButtonElement>("[data-tab='recent']")!.click();
+
+    await vi.waitFor(() => {
+      expect(observer.disconnected).toBe(true);
+    });
+    const removed = removeSpy.mock.calls.map(([type]) => String(type));
+    for (const type of ["pointerdown", "pointermove", "pointerup", "wheel"]) {
+      expect(removed).toContain(type);
+    }
+
+    (view as { dispose?: () => void } | undefined)?.dispose?.();
+  });
+
+  it("coalesces rapid minimum-score changes into a single latest-value request", async () => {
+    const mock = createExploreHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-min-score']")).not.toBeNull();
+    });
+    const before = mock.exploreCalls.length;
+    const slider = root.querySelector<HTMLInputElement>("[data-action='explore-min-score']")!;
+    for (const value of ["0.2", "0.35", "0.5"]) {
+      slider.value = value;
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    await vi.waitFor(
+      () => {
+        expect(mock.exploreCalls.length).toBe(before + 1);
+      },
+      { timeout: 3000 },
+    );
+    const tail = mock.exploreCalls.slice(before);
+    expect(tail).toHaveLength(1);
+    expect(tail[0]!.minScore).toBe(0.5);
+    expect(tail.some((call) => call.minScore === 0.2 || call.minScore === 0.35)).toBe(false);
+  });
+
+  it("shows an empty evidence state and retries a failed evidence request", async () => {
+    let attempts = 0;
+    const mock = createExploreHost({
+      explore_evidence: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("Evidence backend down");
+        }
+        return { term: "急停", from: [], to: [] };
+      },
+    });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-action='explore-edge-evidence']")!.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-drawer")?.textContent).toContain(
+        "Evidence backend down",
+      );
+    });
+    const retry = [...root.querySelectorAll<HTMLButtonElement>(".sag-explore-drawer button")].find(
+      (candidate) => candidate.textContent === "Retry",
+    )!;
+    retry.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-drawer")?.textContent).toContain(
+        "No matching snippets for this term",
+      );
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("focuses the evidence close button, labels the drawer with the resolved term, and restores focus", async () => {
+    const mock = createExploreHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    const trigger = root.querySelector<HTMLButtonElement>("[data-action='explore-edge-evidence']")!;
+    trigger.focus();
+    pressEnter(trigger);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-drawer")?.getAttribute("aria-label")).toContain(
+        "急停",
+      );
+    });
+    const drawer = root.querySelector<HTMLElement>(".sag-explore-drawer")!;
+    const closeBtn = drawer.querySelector<HTMLButtonElement>(
+      "[data-action='explore-evidence-close']",
+    )!;
+    expect(document.activeElement).toBe(closeBtn);
+
+    closeBtn.click();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("mounts in list mode at zero size and re-measures when switching to the graph", async () => {
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver as unknown as typeof ResizeObserver);
+    const mock = createExploreHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    expect(root.querySelector<HTMLElement>(".sag-explore-graph-pane")?.hidden).toBe(true);
+
+    mock.setLocale("zh-CN");
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-heading")?.textContent).toBe("关联探索");
+    });
+    const pane = root.querySelector<HTMLElement>(".sag-explore-graph-pane")!;
+    expect(pane.hidden).toBe(true);
+    Object.defineProperty(pane, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(pane, "clientHeight", { value: 500, configurable: true });
+
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-graph']")!.click();
+    const canvas = root.querySelector<HTMLCanvasElement>("canvas.sag-explore-canvas")!;
+    expect(pane.hidden).toBe(false);
+    expect(canvas.style.width).toBe("");
+    expect(canvas.style.height).toBe("");
+    expect(canvas.width).toBe(800);
+    expect(canvas.height).toBe(500);
+  });
+
+  it("mounts safely with a zero-size stage without pinning inline canvas styles", async () => {
+    const mock = createExploreHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLCanvasElement>("canvas.sag-explore-canvas")).not.toBeNull();
+    });
+    const canvas = root.querySelector<HTMLCanvasElement>("canvas.sag-explore-canvas")!;
+    expect(canvas.style.width).toBe("");
+    expect(canvas.style.height).toBe("");
+    expect(canvas.width).toBeGreaterThan(0);
+    expect(canvas.height).toBeGreaterThan(0);
+  });
+
+  it("renders long unbroken titles in both detail and list views with wrapping CSS", async () => {
+    const longTitle = "A".repeat(180);
+    const mock = createExploreHost({
+      explore: () => ({
+        scope: "all",
+        nodes: [{ id: "rec-long", sourceKind: "vault", title: longTitle, degree: 0 }],
+        edges: [],
+        total: 1,
+        offset: 0,
+        nextOffset: null,
+      }),
+    });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    const nodeBtn = root.querySelector<HTMLButtonElement>("[data-node-id='rec-long']")!;
+    expect(nodeBtn.textContent).toBe(longTitle);
+    pressEnter(nodeBtn);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-detail-title")?.textContent).toBe(longTitle);
+    });
+    const css = readFileSync("src/control-ui/control-ui.css", "utf8");
+    expect(css).toContain(".sag-explore-detail-title");
+    expect(css).toContain("overflow-wrap: anywhere");
   });
 });
