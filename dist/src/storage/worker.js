@@ -40,6 +40,10 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.createRelationship(access, args.input);
         case "annotate":
             return activeHost.annotate(access, args.input);
+        case "extractSection":
+            return activeHost.extractSection(access, args.input);
+        case "reconcileEvidence":
+            return activeHost.reconcileEvidence(access, args.input);
         case "relink":
             return activeHost.relink(access, args.input);
         case "ontologyView":

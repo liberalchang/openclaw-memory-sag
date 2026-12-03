@@ -137,6 +137,14 @@ export declare const RecordAnnotationsSchema: Type.TObject<{
         relation: Type.TUnion<[Type.TLiteral<"reaffirms">, Type.TLiteral<"updates">, Type.TLiteral<"contradicts">]>;
     }>>>;
 }>;
+/** Explicit, strict provenance for an evidence-set or representation revision. */
+export declare const EvidenceChangeSchema: Type.TObject<{
+    reason: Type.TString;
+    request_id: Type.TString;
+    at: Type.TString;
+    representation: Type.TUnion<[Type.TLiteral<"compact">, Type.TLiteral<"expanded">]>;
+}>;
+export type EvidenceChange = Static<typeof EvidenceChangeSchema>;
 export declare const MergedFromSchema: Type.TObject<{
     id: Type.TString;
     request_id: Type.TString;
@@ -252,6 +260,12 @@ export declare const RecordMetadataSchema: Type.TObject<{
         attribution: Type.TOptional<Type.TString>;
         quote: Type.TOptional<Type.TString>;
     }>>>;
+    evidence_change: Type.TOptional<Type.TObject<{
+        reason: Type.TString;
+        request_id: Type.TString;
+        at: Type.TString;
+        representation: Type.TUnion<[Type.TLiteral<"compact">, Type.TLiteral<"expanded">]>;
+    }>>;
     dependencies: Type.TOptional<Type.TArray<Type.TString>>;
     record_class: Type.TOptional<Type.TUnion<[Type.TLiteral<"production">, Type.TLiteral<"fixture">]>>;
     source_page: Type.TOptional<Type.TString>;

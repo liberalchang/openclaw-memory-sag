@@ -137,6 +137,18 @@ export const RecordAnnotationsSchema = Type.Object(
   { additionalProperties: false },
 );
 
+/** Explicit, strict provenance for an evidence-set or representation revision. */
+export const EvidenceChangeSchema = Type.Object(
+  {
+    reason: Type.String({ minLength: 1, maxLength: 2000 }),
+    request_id: Type.String({ pattern: "^[a-zA-Z0-9_-]{8,64}$" }),
+    at: TimestampSchema,
+    representation: Type.Union([Type.Literal("compact"), Type.Literal("expanded")]),
+  },
+  { additionalProperties: false },
+);
+export type EvidenceChange = Static<typeof EvidenceChangeSchema>;
+
 export const MergedFromSchema = Type.Object(
   {
     id: RecordIdSchema,
@@ -250,6 +262,7 @@ export const RecordMetadataSchema = Type.Object(
     to: Type.Optional(RecordIdSchema),
     label: Type.Optional(NameSchema),
     evidence: Type.Optional(Type.Array(VaultEvidenceSchema)),
+    evidence_change: Type.Optional(EvidenceChangeSchema),
     dependencies: Type.Optional(Type.Array(RecordIdSchema, { maxItems: 100 })),
   },
   { additionalProperties: true },

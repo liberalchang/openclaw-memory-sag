@@ -1124,6 +1124,30 @@ export function createMemorySagService(
       });
     },
 
+    async extract_section(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        throw new Error("Store is not initialized; section extraction requires an existing Vault.");
+      }
+      const res = await runOnStore(access, (client, pinned) =>
+        client.extractSection(pinned, input),
+      );
+      return maybeProject(context, "extract_section", res);
+    },
+
+    async reconcile_evidence(input, context) {
+      const access = await resolveContextAccess(context, { write: true });
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        throw new Error("Store is not initialized; evidence reconciliation requires an existing Vault.");
+      }
+      const res = await runOnStore(access, (client, pinned) =>
+        client.reconcileEvidence(pinned, input),
+      );
+      return maybeProject(context, "reconcile_evidence", res);
+    },
+
     async ontology(input, context) {
       const access = await resolveContextAccess(context, { write: false });
       const initialized = await checkStoreExists(access.storeKey);

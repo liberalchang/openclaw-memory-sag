@@ -3,7 +3,7 @@ import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/ancho
 import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
-import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type MergeInput, type MergeOutput, type RecallInput, type RecallOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
+import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type MergeInput, type MergeOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
@@ -127,6 +127,10 @@ export declare class StorageHost {
     createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
     /** Annotate metadata and refresh derived indexes after a published change. */
     annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput>;
+    /** Move one section and refresh derived indexes after a published change. */
+    extractSection(access: VaultStorageAccess, input: ExtractSectionInput): Promise<ExtractSectionOutput>;
+    /** Replace or preview a page evidence set and refresh indexes after a published change. */
+    reconcileEvidence(access: VaultStorageAccess, input: ReconcileEvidenceInput): Promise<ReconcileEvidenceOutput>;
     /** Plan or apply zero-model claim relinking and refresh indexes after published links. */
     relink(access: VaultStorageAccess, input: RelinkInput): Promise<RelinkOutput>;
     /** Read-only ontology projection; never mutates or syncs indexes. */

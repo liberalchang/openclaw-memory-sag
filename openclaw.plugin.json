@@ -50,7 +50,9 @@
       "sag_create_relationship",
       "sag_annotate",
       "sag_ontology",
-      "sag_relink"
+      "sag_relink",
+      "sag_extract_section",
+      "sag_reconcile_evidence"
     ]
   },
   "toolMetadata": {
@@ -229,6 +231,18 @@
       "sideEffecting": false
     },
     "sag_relink": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_extract_section": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_reconcile_evidence": {
       "profiles": [
         "coding"
       ],
@@ -579,9 +593,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/29ea1614c569ddec3238161873e4bef6e687846a54780eb32c10a8fbc753f827/index.js",
+    "entry": "dist/control-ui/b85de1d042377e26716cdd8478566bf32bec5508a7a5c492831d2687611edfd5/index.js",
     "styles": [
-      "dist/control-ui/29ea1614c569ddec3238161873e4bef6e687846a54780eb32c10a8fbc753f827/index.css"
+      "dist/control-ui/b85de1d042377e26716cdd8478566bf32bec5508a7a5c492831d2687611edfd5/index.css"
     ]
   }
 }

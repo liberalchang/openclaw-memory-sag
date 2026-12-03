@@ -1,7 +1,7 @@
 import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
-import type { AnnotateInput, AnnotateOutput, AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, CreateRelationshipInput, CreateRelationshipOutput, EditBodyInput, EvidenceReadInput, MergeInput, MergeOutput, RecallInput, RecallOutput, RecordsQueryInput, RelinkInput, RelinkOutput, RememberInput, RememberOutput, SavePageInput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
+import type { AnnotateInput, AnnotateOutput, AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, CreateRelationshipInput, CreateRelationshipOutput, EditBodyInput, EvidenceReadInput, ExtractSectionInput, ExtractSectionOutput, MergeInput, MergeOutput, RecallInput, RecallOutput, ReconcileEvidenceInput, ReconcileEvidenceOutput, RecordsQueryInput, RelinkInput, RelinkOutput, RememberInput, RememberOutput, SavePageInput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import type { SessionActivityRow, StorageHost, VaultFtsSearchInput, VaultHydratedChunk } from "./host.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
@@ -49,6 +49,8 @@ export declare class StorageClient implements StoreClientLike {
     createRelationship(access: VaultStorageAccess, input: CreateRelationshipInput): Promise<CreateRelationshipOutput>;
     annotate(access: VaultStorageAccess, input: AnnotateInput): Promise<AnnotateOutput>;
     relink(access: VaultStorageAccess, input: RelinkInput): Promise<RelinkOutput>;
+    extractSection(access: VaultStorageAccess, input: ExtractSectionInput): Promise<ExtractSectionOutput>;
+    reconcileEvidence(access: VaultStorageAccess, input: ReconcileEvidenceInput): Promise<ReconcileEvidenceOutput>;
     ontologyView(access: VaultStorageAccess, input?: OntologyViewInput): Promise<OntologyViewOutput>;
     editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
     correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;

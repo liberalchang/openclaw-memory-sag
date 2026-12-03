@@ -271,6 +271,43 @@ export class StorageHost {
         }
         return out;
     }
+    /** Move one section and refresh derived indexes after a published change. */
+    async extractSection(access, input) {
+        const out = await this.vault.extractSection(access, input);
+        if (out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "extractSection", `Extracted section "${out.report.heading}" from ${out.report.sourceId} to ${out.report.destinationId}`, {
+                sourceId: out.report.sourceId,
+                destinationId: out.report.destinationId,
+                relinkedClaims: out.report.relinkedClaims,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "extractSection", {
+                sourceId: out.report.sourceId,
+                destinationId: out.report.destinationId,
+            });
+        }
+        return out;
+    }
+    /** Replace or preview a page evidence set and refresh indexes after a published change. */
+    async reconcileEvidence(access, input) {
+        const out = await this.vault.reconcileEvidence(access, input);
+        if ("receipt" in out && out.receipt.state === "published") {
+            const scope = partitionKey(access.scope);
+            this.recordActivityRow(access, "reconcileEvidence", `Reconciled evidence for ${input.id}`, {
+                id: input.id,
+                representation: input.representation,
+                beforeEvidence: out.report.beforeEvidence,
+                afterEvidence: out.report.afterEvidence,
+            });
+            await this.syncIndex(access);
+            this.emitChanged(scope, "reconcileEvidence", {
+                id: input.id,
+                representation: input.representation,
+            });
+        }
+        return out;
+    }
     /** Plan or apply zero-model claim relinking and refresh indexes after published links. */
     async relink(access, input) {
         const out = await this.vault.relink(access, input);

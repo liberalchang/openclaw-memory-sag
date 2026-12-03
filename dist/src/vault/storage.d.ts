@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { type VaultAccess } from "../access.js";
 import { type GitStatusSnapshot } from "./git-history.js";
 import { computeLifecycleImpact } from "./lifecycle.js";
+import { type EvidencePreview, type ReconcileEvidenceInput } from "./evidence-reconcile.js";
 import { type AssertionOrigin, type ClaimKind, type LoadedRecord, type RecordKind, type VaultEvidence } from "./model.js";
 import { type MergeInput, type RecallInput, type SupersedeInput, type UnmergeInput, type VerifyInput, type VerifyOutput } from "./lifecycle-ops.js";
 export type { MergeInput, RecallInput, RecallSet, RecordFence, SupersedeInput, UnmergeInput, VerifyInput, VerifyOutput, VerifyRecordExpectation, } from "./lifecycle-ops.js";
@@ -38,7 +39,7 @@ export type VaultReceipt = {
     hash: string;
     at: string;
     message: string;
-    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall" | "createRelationship" | "annotate";
+    operation?: "savePage" | "remember" | "editBody" | "correct" | "withdraw" | "supersede" | "merge" | "unmerge" | "recall" | "createRelationship" | "annotate" | "extractSection" | "reconcileEvidence";
     items?: Array<{
         key: string;
         id: string;
@@ -175,6 +176,54 @@ export type EditBodyInput = {
     append?: string;
     prepend?: string;
 };
+export type ExtractSectionInput = {
+    requestId: string;
+    expectedVaultId: string;
+    expectedOntologyFingerprint: string;
+    source: {
+        id: string;
+        expectedRevision: number;
+        expectedHash: string;
+    };
+    sectionStart: number;
+    destination: {
+        id: string;
+        expectedRevision: number;
+        expectedHash: string;
+    } | {
+        title: string;
+        type: string;
+        aliases?: string[];
+    };
+    summary: string;
+    reason: string;
+    evidence?: VaultEvidence[];
+};
+export type ExtractSectionReport = {
+    sourceId: string;
+    destinationId: string;
+    heading: string;
+    movedChars: number;
+    carriedEvidence: number;
+    relinkedClaims: number;
+};
+export type ExtractSectionOutput = {
+    ok: boolean;
+    receipt: VaultReceipt;
+    report: ExtractSectionReport;
+};
+export type ReconcileEvidenceReport = {
+    id: string;
+    representation: "compact" | "expanded";
+    beforeEvidence: number;
+    afterEvidence: number;
+};
+export type ReconcileEvidenceOutput = EvidencePreview | {
+    ok: boolean;
+    receipt: VaultReceipt;
+    report: ReconcileEvidenceReport;
+};
+export type { EvidencePreview, ReconcileEvidenceInput };
 export type CorrectInput = {
     requestId: string;
     id: string;
@@ -375,6 +424,19 @@ export declare class VaultStorage {
     remember(access: VaultStorageAccess, input: RememberInput): Promise<RememberOutput>;
     /** Perform a targeted body edit on an existing active Page via optimistic lock and 5-stage publish. */
     editBody(access: VaultStorageAccess, input: EditBodyInput): Promise<VaultReceipt>;
+    /**
+     * Move one body section to a new or connected page in one publication: the destination gains
+     * the section verbatim (links carried, cited evidence copied), the source keeps its heading
+     * with a one-line summary and link, and claims the section cites move their primary subject
+     * to the destination. Every record is validated together before acceptance.
+     */
+    extractSection(access: VaultStorageAccess, input: ExtractSectionInput): Promise<ExtractSectionOutput>;
+    /**
+     * Preview or publish one explicit support-set/representation revision without source deletion.
+     * Annotation support evidence stays attached; body, title, lifecycle, and other metadata are
+     * unchanged.
+     */
+    reconcileEvidence(access: VaultStorageAccess, input: ReconcileEvidenceInput): Promise<ReconcileEvidenceOutput>;
     /** Atomically publish a replacement Claim or Relationship and mark the superseded original inactive. */
     correct(access: VaultStorageAccess, input: CorrectInput): Promise<VaultReceipt>;
     /**

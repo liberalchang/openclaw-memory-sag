@@ -12,8 +12,10 @@ import type {
   CreateRelationshipInput,
   EditBodyInput,
   EvidenceReadInput,
+  ExtractSectionInput,
   MergeInput,
   RecallInput,
+  ReconcileEvidenceInput,
   RecordsQueryInput,
   RelinkInput,
   RememberInput,
@@ -95,6 +97,10 @@ async function dispatchRpc(
       return activeHost.createRelationship(access!, args.input as CreateRelationshipInput);
     case "annotate":
       return activeHost.annotate(access!, args.input as AnnotateInput);
+    case "extractSection":
+      return activeHost.extractSection(access!, args.input as ExtractSectionInput);
+    case "reconcileEvidence":
+      return activeHost.reconcileEvidence(access!, args.input as ReconcileEvidenceInput);
     case "relink":
       return activeHost.relink(access!, args.input as RelinkInput);
     case "ontologyView":

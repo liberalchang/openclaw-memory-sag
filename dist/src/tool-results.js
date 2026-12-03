@@ -297,6 +297,39 @@ export function projectLeanToolResult(operation, fullResult) {
                 report: res.report,
             };
         }
+        case "extract_section": {
+            const res = fullResult;
+            return stripUndefined({
+                ok: res.ok,
+                requestId: res.receipt.requestId,
+                state: res.receipt.state,
+                id: res.receipt.id,
+                path: res.receipt.path,
+                revision: res.receipt.revision,
+                hash: res.receipt.hash,
+                message: res.receipt.message,
+                report: res.report,
+                ontologyFingerprint: res.receipt.ontologyFingerprint,
+            });
+        }
+        case "reconcile_evidence": {
+            const res = fullResult;
+            if ("state" in res) {
+                return res;
+            }
+            return stripUndefined({
+                ok: res.ok,
+                requestId: res.receipt.requestId,
+                state: res.receipt.state,
+                id: res.receipt.id,
+                path: res.receipt.path,
+                revision: res.receipt.revision,
+                hash: res.receipt.hash,
+                message: res.receipt.message,
+                report: res.report,
+                ontologyFingerprint: res.receipt.ontologyFingerprint,
+            });
+        }
         default:
             return fullResult;
     }

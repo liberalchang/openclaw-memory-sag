@@ -24,6 +24,8 @@ export const browserContract: FeatureClientContract<FullOutputContract> = {
     create_claim: { kind: "action" },
     create_relationship: { kind: "action" },
     annotate: { kind: "action" },
+    extract_section: { kind: "action" },
+    reconcile_evidence: { kind: "action" },
     ontology: { kind: "query" },
     relink: { kind: "action" },
     save_page: { kind: "action" },

@@ -146,6 +146,8 @@ const VaultReceiptSchema = Type.Object({
         Type.Literal("recall"),
         Type.Literal("createRelationship"),
         Type.Literal("annotate"),
+        Type.Literal("extractSection"),
+        Type.Literal("reconcileEvidence"),
     ])),
     items: Type.Optional(Type.Array(Type.Object({
         key: Type.String(),
@@ -507,6 +509,32 @@ const SupersedeLifecycleInputSchema = Type.Object({
     superseded: Type.Array(RecordFenceSchema, { minItems: 1, maxItems: 25 }),
     undo: Type.Optional(Type.Boolean()),
     reason: Type.String({ minLength: 1, maxLength: 2000 }),
+}, { additionalProperties: false });
+const ExtractSectionReportSchema = Type.Object({
+    sourceId: RecordIdSchema,
+    destinationId: RecordIdSchema,
+    heading: Type.String({ maxLength: 200 }),
+    movedChars: Type.Integer({ minimum: 0 }),
+    carriedEvidence: Type.Integer({ minimum: 0 }),
+    relinkedClaims: Type.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
+const EvidencePreviewSchema = Type.Object({
+    state: Type.Literal("preview"),
+    id: RecordIdSchema,
+    revision: Type.Integer(),
+    hash: Type.String(),
+    beforeBytes: Type.Integer({ minimum: 0 }),
+    afterBytes: Type.Integer({ minimum: 0 }),
+    descriptors: Type.Integer({ minimum: 0 }),
+    beforeEvidence: Type.Integer({ minimum: 0 }),
+    afterEvidence: Type.Integer({ minimum: 0 }),
+    representation: Type.Union([Type.Literal("compact"), Type.Literal("expanded")]),
+}, { additionalProperties: false });
+const ReconcileEvidenceReportSchema = Type.Object({
+    id: RecordIdSchema,
+    representation: Type.Union([Type.Literal("compact"), Type.Literal("expanded")]),
+    beforeEvidence: Type.Integer({ minimum: 0 }),
+    afterEvidence: Type.Integer({ minimum: 0 }),
 }, { additionalProperties: false });
 const MergeLifecycleInputSchema = Type.Object({
     action: Type.Literal("merge"),
@@ -1391,6 +1419,79 @@ export const contract = defineContract({
                 receipt: VaultReceiptSchema,
                 id: Type.String(),
             }),
+        },
+        extract_section: {
+            kind: "action",
+            description: "Move one heading section from an active Page to a new or connected Page, carrying links, citations, and claim subjects in one atomic publication.",
+            tool: {
+                name: "sag_extract_section",
+                description: "Extract a heading section to a new or connected Page, leaving a summary stub behind.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                requestId: LifecycleRequestIdSchema,
+                expectedVaultId: Type.String({ maxLength: 128 }),
+                expectedOntologyFingerprint: Sha256Schema,
+                source: RecordFenceSchema,
+                sectionStart: Type.Integer({
+                    minimum: 0,
+                    description: "UTF-16 offset of the section heading line in the source body, from a fresh full read or a page-budget rejection.",
+                }),
+                destination: Type.Union([
+                    RecordFenceSchema,
+                    Type.Object({
+                        title: Type.String({ minLength: 1, maxLength: 200 }),
+                        type: Type.String({ minLength: 1, maxLength: 64 }),
+                        aliases: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: 100 })),
+                    }, { additionalProperties: false }),
+                ]),
+                summary: Type.String({
+                    minLength: 1,
+                    maxLength: 500,
+                    pattern: "^(?=.*\\S)[^\\r\\n]+$",
+                }),
+                reason: Type.String({ minLength: 1, maxLength: 2000 }),
+                evidence: Type.Optional(Type.Array(VaultEvidenceInputSchema, { minItems: 1, maxItems: 100 })),
+            }, { additionalProperties: false }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                receipt: VaultReceiptSchema,
+                report: ExtractSectionReportSchema,
+            }),
+        },
+        reconcile_evidence: {
+            kind: "action",
+            description: "Preview or publish one explicit evidence-set/representation revision of an active Page without changing its body, title, or lifecycle.",
+            tool: {
+                name: "sag_reconcile_evidence",
+                description: "Preview or replace a Page's cited evidence set under revision/hash/ontology fences.",
+                sideEffecting: true,
+                profiles: ["coding"],
+            },
+            input: Type.Object({
+                requestId: LifecycleRequestIdSchema,
+                id: RecordIdSchema,
+                expectedRevision: Type.Integer({ minimum: 1 }),
+                expectedHash: Type.String({ pattern: "^[a-f0-9]{16,64}$" }),
+                expectedVaultId: Type.String({ maxLength: 128 }),
+                expectedOntologyFingerprint: Sha256Schema,
+                reason: Type.String({ minLength: 1, maxLength: 2000 }),
+                dryRun: Type.Boolean(),
+                representation: Type.Union([Type.Literal("compact"), Type.Literal("expanded")]),
+                evidence: Type.Optional(Type.Array(VaultEvidenceInputSchema, {
+                    maxItems: 100,
+                    description: "Reviewed replacement current evidence set, only for active pages. Omit for representation-only migration. Annotation support remains attached.",
+                })),
+            }, { additionalProperties: false }),
+            output: Type.Union([
+                EvidencePreviewSchema,
+                Type.Object({
+                    ok: Type.Boolean(),
+                    receipt: VaultReceiptSchema,
+                    report: ReconcileEvidenceReportSchema,
+                }),
+            ]),
         },
         ontology: {
             kind: "query",

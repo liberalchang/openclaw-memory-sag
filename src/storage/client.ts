@@ -13,10 +13,14 @@ import type {
   CreateRelationshipOutput,
   EditBodyInput,
   EvidenceReadInput,
+  ExtractSectionInput,
+  ExtractSectionOutput,
   MergeInput,
   MergeOutput,
   RecallInput,
   RecallOutput,
+  ReconcileEvidenceInput,
+  ReconcileEvidenceOutput,
   RecordsQueryInput,
   RelinkInput,
   RelinkOutput,
@@ -155,6 +159,20 @@ export class StorageClient implements StoreClientLike {
 
   relink(access: VaultStorageAccess, input: RelinkInput): Promise<RelinkOutput> {
     return this.callWithAccess("relink", access, { input });
+  }
+
+  extractSection(
+    access: VaultStorageAccess,
+    input: ExtractSectionInput,
+  ): Promise<ExtractSectionOutput> {
+    return this.callWithAccess("extractSection", access, { input });
+  }
+
+  reconcileEvidence(
+    access: VaultStorageAccess,
+    input: ReconcileEvidenceInput,
+  ): Promise<ReconcileEvidenceOutput> {
+    return this.callWithAccess("reconcileEvidence", access, { input });
   }
 
   ontologyView(

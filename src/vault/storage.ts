@@ -13,16 +13,32 @@ import { GitHistory, buildGitCheckpointToken, type GitBatch, type GitChange, typ
 import {
   applyLifecycleGuards,
   buildLifecycleRevision,
+  buildPageLinkGraph,
   checkPageBodyBudget,
   computeEligibleVaultRecords,
   computeLifecycleImpact,
   mergeRedirects,
   observeWithdrawalsAndGuards,
+  pageSections,
   readWithdrawnIds,
   referenceIds,
   releaseSupersessionGuards,
   resolveBodyLinkIds,
 } from "./lifecycle.js";
+import {
+  buildEvidenceRevision,
+  descriptorCount,
+  type EvidencePreview,
+  type ReconcileEvidenceInput,
+} from "./evidence-reconcile.js";
+import {
+  carryLinks,
+  linkTargets,
+  relinkClaim,
+  sameCitation,
+  sectionEvidence,
+  verifyMovedLinks,
+} from "./page-extract.js";
 import {
   RECORD_FORMAT,
   RECORD_MAX_BYTES,
@@ -80,6 +96,7 @@ import {
   buildAnnotationRevision,
   hasEffectiveAnnotationChanges,
   isIdentityAlias,
+  mergeEvidence,
   planRelink,
   relinkRequestId,
   type AnnotationChanges,
@@ -160,7 +177,9 @@ export type VaultReceipt = {
     | "unmerge"
     | "recall"
     | "createRelationship"
-    | "annotate";
+    | "annotate"
+    | "extractSection"
+    | "reconcileEvidence";
   items?: Array<{ key: string; id: string; path: string; revision: number; hash: string }>;
   targetId?: string;
   replacementId?: string;
@@ -293,6 +312,48 @@ export type EditBodyInput = {
   append?: string;
   prepend?: string;
 };
+
+export type ExtractSectionInput = {
+  requestId: string;
+  expectedVaultId: string;
+  expectedOntologyFingerprint: string;
+  source: { id: string; expectedRevision: number; expectedHash: string };
+  sectionStart: number;
+  destination:
+    | { id: string; expectedRevision: number; expectedHash: string }
+    | { title: string; type: string; aliases?: string[] };
+  summary: string;
+  reason: string;
+  evidence?: VaultEvidence[];
+};
+
+export type ExtractSectionReport = {
+  sourceId: string;
+  destinationId: string;
+  heading: string;
+  movedChars: number;
+  carriedEvidence: number;
+  relinkedClaims: number;
+};
+
+export type ExtractSectionOutput = {
+  ok: boolean;
+  receipt: VaultReceipt;
+  report: ExtractSectionReport;
+};
+
+export type ReconcileEvidenceReport = {
+  id: string;
+  representation: "compact" | "expanded";
+  beforeEvidence: number;
+  afterEvidence: number;
+};
+
+export type ReconcileEvidenceOutput =
+  | EvidencePreview
+  | { ok: boolean; receipt: VaultReceipt; report: ReconcileEvidenceReport };
+
+export type { EvidencePreview, ReconcileEvidenceInput };
 
 export type CorrectInput = {
   requestId: string;
@@ -1966,6 +2027,455 @@ export class VaultStorage {
       ],
       ontologyFingerprint: scan.ontologyFingerprint,
     });
+  }
+
+  /**
+   * Move one body section to a new or connected page in one publication: the destination gains
+   * the section verbatim (links carried, cited evidence copied), the source keeps its heading
+   * with a one-line summary and link, and claims the section cites move their primary subject
+   * to the destination. Every record is validated together before acceptance.
+   */
+  async extractSection(
+    access: VaultStorageAccess,
+    input: ExtractSectionInput,
+  ): Promise<ExtractSectionOutput> {
+    this.assertWritable(access);
+    if (!input.reason?.trim()) {
+      throw new Error("extractSection requires a non-empty reason.");
+    }
+    if (input.expectedVaultId !== this.vaultId) {
+      throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+    }
+    const scope = partitionKey(access.scope);
+    const intent = digest(canonicalJson({ operation: "extractSection", input }));
+    const replay = await this.replayIfExisting(access, input.requestId, intent);
+    if (replay) {
+      const report = replay.report as ExtractSectionReport | undefined;
+      if (!report) {
+        throw new Error("Section extraction replay is missing its stored report.");
+      }
+      return { ok: replay.state === "published", receipt: replay, report };
+    }
+
+    const scan = await this.scanPartition(access);
+    if (scan.ontologyFingerprint !== input.expectedOntologyFingerprint) {
+      throw new Error("Ontology changed; inspect the current definitions before extracting.");
+    }
+    const withdrawn = readWithdrawnIds(this.db, this.bindingKey(access.scope));
+    const current = computeEligibleVaultRecords(scan.records, withdrawn, false);
+    const page = (fence: { id: string; expectedRevision: number; expectedHash: string }) => {
+      const matches = scan.records.filter((record) => record.id === fence.id);
+      const found = matches.length === 1 ? matches[0] : undefined;
+      if (
+        !found ||
+        !found.valid ||
+        found.kind !== "page" ||
+        found.lifecycle !== "active" ||
+        !hashMatches(found.hash, fence.expectedHash) ||
+        found.revision !== fence.expectedRevision ||
+        !current.some((record) => record.id === found.id)
+      ) {
+        throw new Error(
+          `Extraction conflict: page ${fence.id} is unavailable, inactive or changed. Reread it and retry with a new request. No publication accepted.`,
+        );
+      }
+      return found;
+    };
+    const source = page(input.source);
+    const section = pageSections(source.body).find(
+      (candidate) => candidate.start === input.sectionStart,
+    );
+    if (!section) {
+      throw new Error(
+        `No section heading starts at offset ${input.sectionStart} of ${source.title}. Use a section start from a fresh full read or a page-budget rejection. No publication accepted.`,
+      );
+    }
+    const graph = buildPageLinkGraph(scan.records);
+    const targets = linkTargets(scan.records, current);
+    const target = "id" in input.destination ? page(input.destination) : undefined;
+    if (target && target.id === source.id) {
+      throw new Error("A section cannot be extracted to its own page.");
+    }
+    const connected = new Set(graph.neighbours.get(source.id) ?? []);
+    for (const record of current) {
+      if (record.kind !== "relationship" || !record.valid || record.lifecycle !== "active") {
+        continue;
+      }
+      if (record.metadata.from === source.id && record.metadata.to) {
+        connected.add(record.metadata.to);
+      }
+      if (record.metadata.to === source.id && record.metadata.from) {
+        connected.add(record.metadata.from);
+      }
+    }
+    if (target && !connected.has(target.id)) {
+      throw new Error(
+        `${target.title} is not connected to ${source.title} by a body link or typed relationship. Extract to a new page, or to a connected page the section is about. No publication accepted.`,
+      );
+    }
+    const create = "id" in input.destination ? undefined : input.destination;
+    const definition = create
+      ? scan.ontology.definitions.find(
+          (candidate) => candidate.name === create.type && candidate.kind === "page",
+        )
+      : undefined;
+    if (create && !definition) {
+      throw new Error("Choose a valid page type from the current ontology.");
+    }
+    const destinationId = target?.id ?? randomUUID();
+    const destinationTitle = target?.title ?? create!.title;
+    const destinationPath =
+      target?.path ??
+      buildSlugPath(definition!.directory, create!.title, destinationId, (candidate) =>
+        fs.existsSync(path.join(this.scopeDir(access.scope), candidate)),
+      );
+    const original = source.body.slice(section.start, section.end);
+    const moved = carryLinks(source.body, section, source.path, destinationPath, targets);
+    const text = moved.text.endsWith("\n") ? moved.text : moved.text + "\n";
+    const join = (body: string) =>
+      body + (!body || body.endsWith("\n\n") ? "" : body.endsWith("\n") ? "\n" : "\n\n") + text;
+    const carried = mergeEvidence([], [
+      ...sectionEvidence(source, original),
+      ...(input.evidence ?? []),
+    ]);
+    const heading = section.heading || "section";
+    const now = new Date().toISOString();
+
+    let destinationRecord: LoadedRecord;
+    let destinationBefore: string | null;
+    if (target) {
+      const evidence = mergeEvidence(target.metadata.evidence ?? [], carried);
+      const raw = updateFrontmatterYaml(
+        target.raw,
+        {
+          revision: target.revision + 1,
+          updated_at: now,
+          ...(carried.length ? { evidence } : {}),
+          body_change: {
+            reason: `Received section "${heading}" from ${source.title} (${source.id}): ${input.reason}`.slice(
+              0,
+              2000,
+            ),
+            request_id: input.requestId,
+            at: now,
+          },
+        },
+        [],
+        join(target.body),
+      );
+      destinationRecord = parseMarkdownRecord(raw, target.path);
+      destinationBefore = target.raw;
+    } else {
+      const envelope: RecordEnvelope = {
+        format: RECORD_FORMAT,
+        id: destinationId,
+        revision: 1,
+        kind: "page",
+        type: create!.type,
+        title: create!.title,
+        scope: access.scope,
+        recorded_at: now,
+        updated_at: now,
+        lifecycle: "active",
+        ...(create!.aliases?.length ? { aliases: create!.aliases } : {}),
+        ...(carried.length ? { evidence: carried } : {}),
+        body: text,
+      };
+      const raw = serializeMarkdownRecord(envelope);
+      destinationRecord = parseMarkdownRecord(raw, destinationPath);
+      destinationBefore = null;
+    }
+
+    // The heading stays so the outline survives; one summary line links the new home.
+    const headingEnd = source.body.indexOf("\n", section.start);
+    const headingLine = source.body.slice(
+      section.start,
+      headingEnd === -1 || headingEnd > section.end ? section.end : headingEnd,
+    );
+    const label = destinationTitle.replace(/[[\]|\r\n]+/g, " ").trim();
+    const stub = `${headingLine}\n\n${input.summary.trim()} See [[${destinationId}|${label}]].${/\n\s*\n$/.test(original) ? "\n\n" : "\n"}`;
+    const shrunkRaw = updateFrontmatterYaml(
+      source.raw,
+      {
+        revision: source.revision + 1,
+        updated_at: now,
+        body_change: {
+          reason: `Extracted section "${heading}" to ${destinationTitle} (${destinationId}): ${input.reason}`.slice(
+            0,
+            2000,
+          ),
+          request_id: input.requestId,
+          at: now,
+        },
+      },
+      [],
+      source.body.slice(0, section.start) + stub + source.body.slice(section.end),
+    );
+    const shrunk = parseMarkdownRecord(shrunkRaw, source.path);
+
+    const destinationBudget = checkPageBodyBudget(
+      current,
+      destinationId,
+      destinationRecord.body,
+      this.hubPercentile,
+    );
+    if (!destinationBudget.ok) {
+      throw new Error(
+        `Destination page body (${destinationBudget.actual} chars) exceeds budget (${destinationBudget.limit} chars). Extract a smaller section first.`,
+      );
+    }
+    const sourceBudget = checkPageBodyBudget(
+      current,
+      source.id,
+      shrunk.body,
+      this.hubPercentile,
+    );
+    if (!sourceBudget.ok) {
+      throw new Error(
+        `Source page body (${sourceBudget.actual} chars) exceeds budget (${sourceBudget.limit} chars).`,
+      );
+    }
+
+    // Claims the section cites that name the source as a subject also belong to the destination.
+    const claims = current
+      .filter(
+        (record) =>
+          record.kind === "claim" &&
+          moved.linked.has(record.id) &&
+          record.metadata.entities?.includes(source.id) &&
+          record.metadata.entities[0] !== destinationId,
+      )
+      .map((before) => ({
+        before,
+        after: relinkClaim(before, destinationId, {
+          reason: `Section "${heading}" moved from ${source.title} to ${destinationTitle}.`,
+          actor: "agent",
+          requestId: input.requestId,
+          at: now,
+        }),
+      }));
+
+    const records: LoadedRecord[] = [destinationRecord, shrunk, ...claims.map((claim) => claim.after)];
+    const preview = await this.scanPartition(access, {
+      overlayRecords: records,
+      skipObserve: true,
+    });
+    const active = computeEligibleVaultRecords(preview.records, withdrawn, false);
+    for (const record of records) {
+      const checked = preview.records.find(
+        (candidate) => candidate.id === record.id && candidate.path === record.path,
+      );
+      const metadata = record.metadata;
+      const refs = [
+        ...(metadata.dependencies ?? []),
+        ...(metadata.entities ?? []),
+        ...[metadata.owner, metadata.source_page].filter((value): value is string => Boolean(value)),
+      ];
+      if (!checked || !checked.valid || refs.some((id) => !active.some((r) => r.id === id))) {
+        const issues = preview.issues
+          .filter((issue) => issue.path === record.path)
+          .map((issue) => issue.code)
+          .join(", ");
+        throw new Error(
+          `Extraction validation failed for ${record.title}: ${
+            issues || "inactive or missing references"
+          }`,
+        );
+      }
+    }
+    const afterLinks = linkTargets(preview.records, active);
+    const landed = preview.records.find((record) => record.id === destinationId)!;
+    if (
+      !landed.body.endsWith(text) ||
+      carried.some(
+        (citation) =>
+          !(landed.metadata.evidence ?? []).some((candidate) => sameCitation(candidate, citation)),
+      )
+    ) {
+      throw new Error("Extraction verification failed; no publication accepted.");
+    }
+    verifyMovedLinks(
+      moved,
+      {
+        source,
+        shrunk,
+        ...(target ? { target } : {}),
+        landed,
+      },
+      afterLinks,
+      {
+        section,
+        stubEnd: section.start + stub.length,
+        appended: landed.body.length - text.length,
+        destinationId,
+      },
+    );
+
+    const report: ExtractSectionReport = {
+      sourceId: source.id,
+      destinationId,
+      heading,
+      movedChars: section.end - section.start,
+      carriedEvidence: carried.length,
+      relinkedClaims: claims.length,
+    };
+    const ops: FileWriteOp[] = [
+      {
+        path: `${scope}/${destinationPath}`,
+        before: destinationBefore,
+        after: destinationRecord.raw,
+        role: "record",
+      },
+      {
+        path: `${scope}/${source.path}`,
+        before: source.raw,
+        after: shrunk.raw,
+        role: "record",
+      },
+      ...claims.map((claim) => ({
+        path: `${scope}/${claim.before.path}`,
+        before: claim.before.raw,
+        after: claim.after.raw,
+        role: "record" as const,
+      })),
+    ];
+    const receipt = await this.acceptAndSettle({
+      access,
+      requestId: input.requestId,
+      intent,
+      operation: "extractSection",
+      primaryRecord: destinationRecord,
+      allRecords: records,
+      ops,
+      ontologyFingerprint: scan.ontologyFingerprint,
+      targetId: source.id,
+      replacementId: destinationId,
+      reason: input.reason,
+      report,
+    });
+    return { ok: receipt.state === "published", receipt, report };
+  }
+
+  /**
+   * Preview or publish one explicit support-set/representation revision without source deletion.
+   * Annotation support evidence stays attached; body, title, lifecycle, and other metadata are
+   * unchanged.
+   */
+  async reconcileEvidence(
+    access: VaultStorageAccess,
+    input: ReconcileEvidenceInput,
+  ): Promise<ReconcileEvidenceOutput> {
+    this.assertWritable(access);
+    if (!input.reason?.trim()) {
+      throw new Error("reconcileEvidence requires a non-empty reason.");
+    }
+    if (input.expectedVaultId !== this.vaultId) {
+      throw new Error(`Connected vault changed (${this.vaultId} !== ${input.expectedVaultId}).`);
+    }
+    const scope = partitionKey(access.scope);
+    const intent = digest(canonicalJson({ operation: "reconcileEvidence", input }));
+    const replay = await this.replayIfExisting(access, input.requestId, intent);
+    if (replay) {
+      const report = replay.report as ReconcileEvidenceReport | undefined;
+      return {
+        ok: replay.state === "published",
+        receipt: replay,
+        report: report ?? {
+          id: input.id,
+          representation: input.representation,
+          beforeEvidence: 0,
+          afterEvidence: 0,
+        },
+      };
+    }
+
+    const scan = await this.scanPartition(access);
+    if (scan.ontologyFingerprint !== input.expectedOntologyFingerprint) {
+      throw new Error("Ontology changed; inspect before reconciling evidence.");
+    }
+    const matches = scan.records.filter((record) => record.id === input.id);
+    if (matches.length !== 1) {
+      throw new Error("Evidence reconciliation target unavailable or ambiguous.");
+    }
+    const previous = matches[0]!;
+    if (
+      !previous.valid ||
+      !hashMatches(previous.hash, input.expectedHash) ||
+      previous.revision !== input.expectedRevision
+    ) {
+      throw new Error("Evidence reconciliation conflict: target invalid or changed.");
+    }
+    if (
+      input.evidence !== undefined &&
+      (previous.kind !== "page" || previous.lifecycle !== "active")
+    ) {
+      throw new Error("Current evidence replacement requires an active page.");
+    }
+
+    const built = buildEvidenceRevision(previous, input);
+    const beforeEvidence = previous.metadata.evidence?.length ?? 0;
+    const afterEvidence = built.metadata.evidence?.length ?? 0;
+
+    const preview = await this.scanPartition(access, {
+      overlayRecords: [built.record],
+      skipObserve: true,
+    });
+    const checked = preview.records.find(
+      (record) => record.id === built.record.id && record.path === built.record.path,
+    );
+    if (!checked || !checked.valid) {
+      const issues = preview.issues
+        .filter((issue) => issue.path === previous.path)
+        .map((issue) => issue.code)
+        .join(", ");
+      throw new Error(
+        `Evidence reconciliation validation failed: ${issues || "invalid evidence"}`,
+      );
+    }
+
+    access.assertCurrent();
+    if (input.dryRun) {
+      return {
+        state: "preview",
+        id: input.id,
+        revision: previous.revision,
+        hash: previous.hash,
+        beforeBytes: Buffer.byteLength(previous.raw, "utf8"),
+        afterBytes: Buffer.byteLength(built.record.raw, "utf8"),
+        descriptors: descriptorCount(built.metadata.evidence ?? []),
+        beforeEvidence,
+        afterEvidence,
+        representation: input.representation,
+      };
+    }
+
+    const report: ReconcileEvidenceReport = {
+      id: input.id,
+      representation: input.representation,
+      beforeEvidence,
+      afterEvidence,
+    };
+    const receipt = await this.acceptAndSettle({
+      access,
+      requestId: input.requestId,
+      intent,
+      operation: "reconcileEvidence",
+      primaryRecord: built.record,
+      allRecords: [built.record],
+      ops: [
+        {
+          path: `${scope}/${previous.path}`,
+          before: previous.raw,
+          after: built.record.raw,
+          role: "record",
+        },
+      ],
+      ontologyFingerprint: scan.ontologyFingerprint,
+      targetId: previous.id,
+      reason: input.reason,
+      report,
+    });
+    return { ok: receipt.state === "published", receipt, report };
   }
 
   /** Atomically publish a replacement Claim or Relationship and mark the superseded original inactive. */

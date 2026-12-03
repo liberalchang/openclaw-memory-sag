@@ -749,7 +749,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -872,7 +872,7 @@ export declare const contract: {
                 hash: Type.TString;
                 at: Type.TString;
                 message: Type.TString;
-                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                 items: Type.TOptional<Type.TArray<Type.TObject<{
                     key: Type.TString;
                     id: Type.TString;
@@ -947,7 +947,7 @@ export declare const contract: {
                 hash: Type.TString;
                 at: Type.TString;
                 message: Type.TString;
-                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                 items: Type.TOptional<Type.TArray<Type.TObject<{
                     key: Type.TString;
                     id: Type.TString;
@@ -1191,7 +1191,7 @@ export declare const contract: {
                 hash: Type.TString;
                 at: Type.TString;
                 message: Type.TString;
-                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                 items: Type.TOptional<Type.TArray<Type.TObject<{
                     key: Type.TString;
                     id: Type.TString;
@@ -1256,7 +1256,7 @@ export declare const contract: {
                 hash: Type.TString;
                 at: Type.TString;
                 message: Type.TString;
-                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                 items: Type.TOptional<Type.TArray<Type.TObject<{
                     key: Type.TString;
                     id: Type.TString;
@@ -1360,7 +1360,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -1467,7 +1467,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -1652,7 +1652,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -1692,6 +1692,228 @@ export declare const contract: {
                 }>;
                 id: Type.TString;
             }>;
+        };
+        extract_section: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                expectedVaultId: Type.TString;
+                expectedOntologyFingerprint: Type.TString;
+                source: Type.TObject<{
+                    id: Type.TString;
+                    expectedRevision: Type.TInteger;
+                    expectedHash: Type.TString;
+                }>;
+                sectionStart: Type.TInteger;
+                destination: Type.TUnion<[Type.TObject<{
+                    id: Type.TString;
+                    expectedRevision: Type.TInteger;
+                    expectedHash: Type.TString;
+                }>, Type.TObject<{
+                    title: Type.TString;
+                    type: Type.TString;
+                    aliases: Type.TOptional<Type.TArray<Type.TString>>;
+                }>]>;
+                summary: Type.TString;
+                reason: Type.TString;
+                evidence: Type.TOptional<Type.TArray<Type.TObject<{
+                    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    fileId: Type.TOptional<Type.TString>;
+                    file_id: Type.TOptional<Type.TString>;
+                    source: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    start_line: Type.TOptional<Type.TInteger>;
+                    end_line: Type.TOptional<Type.TInteger>;
+                    startLine: Type.TOptional<Type.TInteger>;
+                    endLine: Type.TOptional<Type.TInteger>;
+                    start_byte: Type.TOptional<Type.TInteger>;
+                    end_byte: Type.TOptional<Type.TInteger>;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    filename: Type.TOptional<Type.TString>;
+                    mediaType: Type.TOptional<Type.TString>;
+                    size: Type.TOptional<Type.TInteger>;
+                    attribution: Type.TOptional<Type.TString>;
+                    quote: Type.TOptional<Type.TString>;
+                }>>>;
+            }>;
+            output: Type.TObject<{
+                ok: Type.TBoolean;
+                receipt: Type.TObject<{
+                    requestId: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    at: Type.TString;
+                    message: Type.TString;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
+                    items: Type.TOptional<Type.TArray<Type.TObject<{
+                        key: Type.TString;
+                        id: Type.TString;
+                        path: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                    }>>>;
+                    targetId: Type.TOptional<Type.TString>;
+                    replacementId: Type.TOptional<Type.TString>;
+                    reason: Type.TOptional<Type.TString>;
+                    impact: Type.TOptional<Type.TObject<{
+                        items: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            title: Type.TString;
+                            kind: Type.TString;
+                            direct: Type.TBoolean;
+                        }>>;
+                        total: Type.TInteger;
+                        message: Type.TString;
+                    }>>;
+                    ontologyFingerprint: Type.TOptional<Type.TString>;
+                    indexed: Type.TLiteral<false>;
+                    git: Type.TOptional<Type.TObject<{
+                        state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                        commit: Type.TOptional<Type.TString>;
+                        message: Type.TString;
+                    }>>;
+                    gitToken: Type.TOptional<Type.TString>;
+                    budget: Type.TOptional<Type.TObject<{
+                        limit: Type.TInteger;
+                        actual: Type.TInteger;
+                        largestSections: Type.TArray<Type.TObject<{
+                            heading: Type.TString;
+                            chars: Type.TInteger;
+                        }>>;
+                    }>>;
+                }>;
+                report: Type.TObject<{
+                    sourceId: Type.TString;
+                    destinationId: Type.TString;
+                    heading: Type.TString;
+                    movedChars: Type.TInteger;
+                    carriedEvidence: Type.TInteger;
+                    relinkedClaims: Type.TInteger;
+                }>;
+            }>;
+        };
+        reconcile_evidence: {
+            kind: "action";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: true;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                requestId: Type.TString;
+                id: Type.TString;
+                expectedRevision: Type.TInteger;
+                expectedHash: Type.TString;
+                expectedVaultId: Type.TString;
+                expectedOntologyFingerprint: Type.TString;
+                reason: Type.TString;
+                dryRun: Type.TBoolean;
+                representation: Type.TUnion<[Type.TLiteral<"compact">, Type.TLiteral<"expanded">]>;
+                evidence: Type.TOptional<Type.TArray<Type.TObject<{
+                    sourceKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    source_kind: Type.TOptional<Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>>;
+                    fileId: Type.TOptional<Type.TString>;
+                    file_id: Type.TOptional<Type.TString>;
+                    source: Type.TOptional<Type.TString>;
+                    path: Type.TString;
+                    sha256: Type.TString;
+                    start_line: Type.TOptional<Type.TInteger>;
+                    end_line: Type.TOptional<Type.TInteger>;
+                    startLine: Type.TOptional<Type.TInteger>;
+                    endLine: Type.TOptional<Type.TInteger>;
+                    start_byte: Type.TOptional<Type.TInteger>;
+                    end_byte: Type.TOptional<Type.TInteger>;
+                    startByte: Type.TOptional<Type.TInteger>;
+                    endByte: Type.TOptional<Type.TInteger>;
+                    filename: Type.TOptional<Type.TString>;
+                    mediaType: Type.TOptional<Type.TString>;
+                    size: Type.TOptional<Type.TInteger>;
+                    attribution: Type.TOptional<Type.TString>;
+                    quote: Type.TOptional<Type.TString>;
+                }>>>;
+            }>;
+            output: Type.TUnion<[Type.TObject<{
+                state: Type.TLiteral<"preview">;
+                id: Type.TString;
+                revision: Type.TInteger;
+                hash: Type.TString;
+                beforeBytes: Type.TInteger;
+                afterBytes: Type.TInteger;
+                descriptors: Type.TInteger;
+                beforeEvidence: Type.TInteger;
+                afterEvidence: Type.TInteger;
+                representation: Type.TUnion<[Type.TLiteral<"compact">, Type.TLiteral<"expanded">]>;
+            }>, Type.TObject<{
+                ok: Type.TBoolean;
+                receipt: Type.TObject<{
+                    requestId: Type.TString;
+                    state: Type.TUnion<[Type.TLiteral<"accepted">, Type.TLiteral<"published">, Type.TLiteral<"conflict">, Type.TLiteral<"rejected">]>;
+                    id: Type.TString;
+                    path: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    at: Type.TString;
+                    message: Type.TString;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
+                    items: Type.TOptional<Type.TArray<Type.TObject<{
+                        key: Type.TString;
+                        id: Type.TString;
+                        path: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                    }>>>;
+                    targetId: Type.TOptional<Type.TString>;
+                    replacementId: Type.TOptional<Type.TString>;
+                    reason: Type.TOptional<Type.TString>;
+                    impact: Type.TOptional<Type.TObject<{
+                        items: Type.TArray<Type.TObject<{
+                            id: Type.TString;
+                            title: Type.TString;
+                            kind: Type.TString;
+                            direct: Type.TBoolean;
+                        }>>;
+                        total: Type.TInteger;
+                        message: Type.TString;
+                    }>>;
+                    ontologyFingerprint: Type.TOptional<Type.TString>;
+                    indexed: Type.TLiteral<false>;
+                    git: Type.TOptional<Type.TObject<{
+                        state: Type.TUnion<[Type.TLiteral<"pending">, Type.TLiteral<"unavailable">, Type.TLiteral<"committed">]>;
+                        commit: Type.TOptional<Type.TString>;
+                        message: Type.TString;
+                    }>>;
+                    gitToken: Type.TOptional<Type.TString>;
+                    budget: Type.TOptional<Type.TObject<{
+                        limit: Type.TInteger;
+                        actual: Type.TInteger;
+                        largestSections: Type.TArray<Type.TObject<{
+                            heading: Type.TString;
+                            chars: Type.TInteger;
+                        }>>;
+                    }>>;
+                }>;
+                report: Type.TObject<{
+                    id: Type.TString;
+                    representation: Type.TUnion<[Type.TLiteral<"compact">, Type.TLiteral<"expanded">]>;
+                    beforeEvidence: Type.TInteger;
+                    afterEvidence: Type.TInteger;
+                }>;
+            }>]>;
         };
         ontology: {
             kind: "query";
@@ -1853,7 +2075,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -1916,7 +2138,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -2368,7 +2590,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -2433,7 +2655,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;
@@ -2490,7 +2712,7 @@ export declare const contract: {
                     hash: Type.TString;
                     at: Type.TString;
                     message: Type.TString;
-                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">]>>;
+                    operation: Type.TOptional<Type.TUnion<[Type.TLiteral<"savePage">, Type.TLiteral<"remember">, Type.TLiteral<"editBody">, Type.TLiteral<"correct">, Type.TLiteral<"withdraw">, Type.TLiteral<"supersede">, Type.TLiteral<"merge">, Type.TLiteral<"unmerge">, Type.TLiteral<"recall">, Type.TLiteral<"createRelationship">, Type.TLiteral<"annotate">, Type.TLiteral<"extractSection">, Type.TLiteral<"reconcileEvidence">]>>;
                     items: Type.TOptional<Type.TArray<Type.TObject<{
                         key: Type.TString;
                         id: Type.TString;

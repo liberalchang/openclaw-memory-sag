@@ -57,6 +57,12 @@ export class StorageClient {
     relink(access, input) {
         return this.callWithAccess("relink", access, { input });
     }
+    extractSection(access, input) {
+        return this.callWithAccess("extractSection", access, { input });
+    }
+    reconcileEvidence(access, input) {
+        return this.callWithAccess("reconcileEvidence", access, { input });
+    }
     ontologyView(access, input) {
         return this.callWithAccess("ontologyView", access, { input });
     }
