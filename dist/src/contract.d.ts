@@ -1399,6 +1399,276 @@ export declare const contract: {
                 }>>;
             }>;
         };
+        timeline: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                timeField: Type.TOptional<Type.TUnion<[Type.TLiteral<"occurred_at">, Type.TLiteral<"recorded_at">, Type.TLiteral<"updated_at">, Type.TLiteral<"due_at">]>>;
+                since: Type.TOptional<Type.TString>;
+                until: Type.TOptional<Type.TString>;
+                order: Type.TOptional<Type.TUnion<[Type.TLiteral<"asc">, Type.TLiteral<"desc">]>>;
+                entity: Type.TOptional<Type.TString>;
+                kind: Type.TOptional<Type.TString>;
+                eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+                includeSources: Type.TOptional<Type.TBoolean>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                snapshot: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                items: Type.TArray<Type.TObject<{
+                    record: Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        path: Type.TString;
+                        kind: Type.TString;
+                        type: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                        lifecycle: Type.TString;
+                        supersededBy: Type.TOptional<Type.TString>;
+                        expiresAt: Type.TOptional<Type.TString>;
+                    }>;
+                    date: Type.TString;
+                    dateField: Type.TUnion<[Type.TLiteral<"occurred_at">, Type.TLiteral<"recorded_at">, Type.TLiteral<"updated_at">, Type.TLiteral<"due_at">]>;
+                    precision: Type.TUnion<[Type.TLiteral<"day">, Type.TLiteral<"instant">]>;
+                    summary: Type.TString;
+                    entities: Type.TArray<Type.TString>;
+                    sourcePage: Type.TOptional<Type.TString>;
+                    evidenceCount: Type.TInteger;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                snapshot: Type.TString;
+                freshness: Type.TObject<{
+                    state: Type.TLiteral<"fresh">;
+                    checkedAt: Type.TString;
+                }>;
+                sources: Type.TOptional<Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    path: Type.TString;
+                    kind: Type.TString;
+                    type: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    lifecycle: Type.TString;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    expiresAt: Type.TOptional<Type.TString>;
+                }>>>;
+                coverage: Type.TObject<{
+                    complete: Type.TBoolean;
+                    message: Type.TString;
+                }>;
+            }>;
+        };
+        chronicle_day: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                date: Type.TString;
+                week: Type.TOptional<Type.TBoolean>;
+                timezone: Type.TOptional<Type.TString>;
+                entity: Type.TOptional<Type.TString>;
+                kind: Type.TOptional<Type.TString>;
+                eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+                includeSources: Type.TOptional<Type.TBoolean>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                snapshot: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                items: Type.TArray<Type.TObject<{
+                    record: Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        path: Type.TString;
+                        kind: Type.TString;
+                        type: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                        lifecycle: Type.TString;
+                        supersededBy: Type.TOptional<Type.TString>;
+                        expiresAt: Type.TOptional<Type.TString>;
+                    }>;
+                    date: Type.TString;
+                    dateField: Type.TUnion<[Type.TLiteral<"occurred_at">, Type.TLiteral<"recorded_at">, Type.TLiteral<"updated_at">, Type.TLiteral<"due_at">]>;
+                    precision: Type.TUnion<[Type.TLiteral<"day">, Type.TLiteral<"instant">]>;
+                    summary: Type.TString;
+                    entities: Type.TArray<Type.TString>;
+                    sourcePage: Type.TOptional<Type.TString>;
+                    evidenceCount: Type.TInteger;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                snapshot: Type.TString;
+                freshness: Type.TObject<{
+                    state: Type.TLiteral<"fresh">;
+                    checkedAt: Type.TString;
+                }>;
+                sources: Type.TOptional<Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    path: Type.TString;
+                    kind: Type.TString;
+                    type: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    lifecycle: Type.TString;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    expiresAt: Type.TOptional<Type.TString>;
+                }>>>;
+                coverage: Type.TObject<{
+                    complete: Type.TBoolean;
+                    message: Type.TString;
+                }>;
+            }>;
+        };
+        chronicle_since: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                since: Type.TString;
+                until: Type.TOptional<Type.TString>;
+                entity: Type.TOptional<Type.TString>;
+                kind: Type.TOptional<Type.TString>;
+                eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+                includeSources: Type.TOptional<Type.TBoolean>;
+                offset: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                snapshot: Type.TOptional<Type.TString>;
+            }>;
+            output: Type.TObject<{
+                items: Type.TArray<Type.TObject<{
+                    record: Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        path: Type.TString;
+                        kind: Type.TString;
+                        type: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                        lifecycle: Type.TString;
+                        supersededBy: Type.TOptional<Type.TString>;
+                        expiresAt: Type.TOptional<Type.TString>;
+                    }>;
+                    date: Type.TString;
+                    dateField: Type.TUnion<[Type.TLiteral<"occurred_at">, Type.TLiteral<"recorded_at">, Type.TLiteral<"updated_at">, Type.TLiteral<"due_at">]>;
+                    precision: Type.TUnion<[Type.TLiteral<"day">, Type.TLiteral<"instant">]>;
+                    summary: Type.TString;
+                    entities: Type.TArray<Type.TString>;
+                    sourcePage: Type.TOptional<Type.TString>;
+                    evidenceCount: Type.TInteger;
+                }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                snapshot: Type.TString;
+                freshness: Type.TObject<{
+                    state: Type.TLiteral<"fresh">;
+                    checkedAt: Type.TString;
+                }>;
+                sources: Type.TOptional<Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    path: Type.TString;
+                    kind: Type.TString;
+                    type: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    lifecycle: Type.TString;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    expiresAt: Type.TOptional<Type.TString>;
+                }>>>;
+                coverage: Type.TObject<{
+                    complete: Type.TBoolean;
+                    message: Type.TString;
+                }>;
+            }>;
+        };
+        chronicle_last_seen: {
+            kind: "query";
+            description: string;
+            tool: {
+                name: string;
+                description: string;
+                sideEffecting: false;
+                profiles: string[];
+            };
+            input: Type.TObject<{
+                entity: Type.TString;
+                occurredOnOrBefore: Type.TOptional<Type.TString>;
+                eligibility: Type.TOptional<Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>>;
+                includeSources: Type.TOptional<Type.TBoolean>;
+            }>;
+            output: Type.TObject<{
+                entity: Type.TString;
+                selection: Type.TObject<{
+                    timeField: Type.TLiteral<"occurred_at">;
+                    onOrBefore: Type.TString;
+                    eligibility: Type.TUnion<[Type.TLiteral<"current">, Type.TLiteral<"include_inactive">]>;
+                }>;
+                last: Type.TUnion<[Type.TObject<{
+                    record: Type.TObject<{
+                        id: Type.TString;
+                        title: Type.TString;
+                        path: Type.TString;
+                        kind: Type.TString;
+                        type: Type.TString;
+                        revision: Type.TInteger;
+                        hash: Type.TString;
+                        lifecycle: Type.TString;
+                        supersededBy: Type.TOptional<Type.TString>;
+                        expiresAt: Type.TOptional<Type.TString>;
+                    }>;
+                    date: Type.TString;
+                    dateField: Type.TUnion<[Type.TLiteral<"occurred_at">, Type.TLiteral<"recorded_at">, Type.TLiteral<"updated_at">, Type.TLiteral<"due_at">]>;
+                    precision: Type.TUnion<[Type.TLiteral<"day">, Type.TLiteral<"instant">]>;
+                    summary: Type.TString;
+                    entities: Type.TArray<Type.TString>;
+                    sourcePage: Type.TOptional<Type.TString>;
+                    evidenceCount: Type.TInteger;
+                }>, Type.TNull]>;
+                message: Type.TString;
+                snapshot: Type.TString;
+                freshness: Type.TObject<{
+                    state: Type.TLiteral<"fresh">;
+                    checkedAt: Type.TString;
+                }>;
+                sources: Type.TOptional<Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    path: Type.TString;
+                    kind: Type.TString;
+                    type: Type.TString;
+                    revision: Type.TInteger;
+                    hash: Type.TString;
+                    lifecycle: Type.TString;
+                    supersededBy: Type.TOptional<Type.TString>;
+                    expiresAt: Type.TOptional<Type.TString>;
+                }>>>;
+            }>;
+        };
         recent: {
             kind: "query";
             description: string;

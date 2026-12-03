@@ -36,6 +36,35 @@ function trimSearchHit(hit) {
         anchorWarnings: hit.anchorWarnings,
     });
 }
+function trimTemporalReference(ref) {
+    return {
+        id: ref.id,
+        title: ref.title,
+        kind: ref.kind,
+        type: ref.type,
+        lifecycle: ref.lifecycle,
+    };
+}
+function trimChronicleItem(item) {
+    return {
+        record: trimTemporalReference(item.record),
+        date: item.date,
+        dateField: item.dateField,
+        summary: item.summary,
+        entities: item.entities,
+    };
+}
+function trimChronicleOutput(res) {
+    return {
+        items: res.items.map(trimChronicleItem),
+        total: res.total,
+        offset: res.offset,
+        nextOffset: res.nextOffset,
+        snapshot: res.snapshot,
+        freshness: res.freshness,
+        ...(res.sources ? { sources: res.sources.map(trimTemporalReference) } : {}),
+    };
+}
 /**
  * Project full operation outputs to concise agent-friendly payloads (`leanToolResults`),
  * stripping verbose UI-only trace/byte/raw fields while preserving citations, anchor warnings,
@@ -188,6 +217,23 @@ export function projectLeanToolResult(operation, fullResult) {
                 budget: res.budget,
                 ontologyFingerprint: res.ontologyFingerprint,
             });
+        }
+        case "timeline":
+        case "chronicle_day":
+        case "chronicle_since": {
+            return trimChronicleOutput(fullResult);
+        }
+        case "chronicle_last_seen": {
+            const res = fullResult;
+            return {
+                entity: res.entity,
+                selection: res.selection,
+                last: res.last ? trimChronicleItem(res.last) : null,
+                message: res.message,
+                snapshot: res.snapshot,
+                freshness: res.freshness,
+                ...(res.sources ? { sources: res.sources.map(trimTemporalReference) } : {}),
+            };
         }
         default:
             return fullResult;

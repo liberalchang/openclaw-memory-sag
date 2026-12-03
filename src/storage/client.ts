@@ -23,6 +23,11 @@ import type {
   VaultFtsSearchInput,
   VaultHydratedChunk,
 } from "./host.js";
+import type {
+  ChronicleOutput,
+  DayQueryInput,
+  TimelineQueryInput,
+} from "../chronicle/contract-types.js";
 import { serializeVaultAccess, WorkerRpcTransport } from "./rpc.js";
 
 const STORAGE_WORKER_ENTRY = "./dist/src/storage/worker.js";
@@ -196,6 +201,17 @@ export class StorageClient implements StoreClientLike {
     input: VaultFtsSearchInput,
   ): Promise<VaultHydratedChunk[]> {
     return this.callWithAccess("searchFts", access, { input });
+  }
+
+  chronicle(
+    access: VaultStorageAccess,
+    input: TimelineQueryInput,
+    day?: DayQueryInput,
+  ): Promise<ChronicleOutput> {
+    return this.callWithAccess("chronicle", access, {
+      input,
+      ...(day ? { day } : {}),
+    });
   }
 
   hydrateChunks(

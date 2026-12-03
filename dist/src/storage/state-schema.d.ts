@@ -24,6 +24,12 @@ export declare function ensureVaultPartitionFts(db: DatabaseSync, partition: str
  * - `v2`: chunks, per-partition Contentless FTS5 tables, vocabulary, DF, explore, anchors, activity, metadata.
  */
 export declare const STATE_SCHEMA: SchemaDefinition;
-/** Ensure `state.sqlite` is migrated to the latest schema version (`v2`). */
+/**
+ * Idempotently create the rebuildable temporal chronicle projection tables and indexes.
+ * These are derived projections, not a schema version: any missing table is created in
+ * place without bumping `sag_schema` or replaying prior migration steps.
+ */
+export declare function ensureChronicleSchema(db: DatabaseSync): void;
+/** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export declare function ensureStateSchema(db: DatabaseSync): void;
 //# sourceMappingURL=state-schema.d.ts.map

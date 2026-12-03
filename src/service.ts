@@ -11,6 +11,7 @@ import {
   type VaultAccess,
 } from "./access.js";
 import { validateOutboundUrl, type HostLookup } from "./client/network-policy.js";
+import { emptyChronicle, emptyLastSeen, lastSeenOutput } from "./chronicle/chronicle.js";
 import { PLUGIN_ID } from "./config/defaults.js";
 import {
   parsePluginConfig,
@@ -1093,6 +1094,74 @@ export function createMemorySagService(
     async mutation(input, context) {
       const access = await resolveContextAccess(context, { write: false });
       return runOnStore(access, (client, pinned) => client.mutation(pinned, input.requestId));
+    },
+
+    // =========================================================================
+    // 4 Phase 2 Temporal Chronicle Tools
+    // =========================================================================
+
+    async timeline(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return maybeProject(context, "timeline", emptyChronicle(input));
+      }
+      const full = await runOnStore(access, (client, pinned) => client.chronicle(pinned, input));
+      return maybeProject(context, "timeline", full);
+    },
+
+    async chronicle_day(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const { date, week, timezone, ...filters } = input;
+      const day = { date, ...(week !== undefined ? { week } : {}), ...(timezone ? { timezone } : {}) };
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return maybeProject(
+          context,
+          "chronicle_day",
+          emptyChronicle({ ...filters, order: "asc" }, day),
+        );
+      }
+      const full = await runOnStore(access, (client, pinned) =>
+        client.chronicle(pinned, { ...filters, order: "asc" }, day),
+      );
+      return maybeProject(context, "chronicle_day", full);
+    },
+
+    async chronicle_since(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      if (!input.since) {
+        throw new Error("Invalid since query input.");
+      }
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return maybeProject(context, "chronicle_since", emptyChronicle({ ...input, order: "asc" }));
+      }
+      const full = await runOnStore(access, (client, pinned) =>
+        client.chronicle(pinned, { ...input, order: "asc" }),
+      );
+      return maybeProject(context, "chronicle_since", full);
+    },
+
+    async chronicle_last_seen(input, context) {
+      const access = await resolveContextAccess(context, { write: false });
+      const cutoff = input.occurredOnOrBefore ?? new Date().toISOString();
+      const initialized = await checkStoreExists(access.storeKey);
+      if (!initialized) {
+        return maybeProject(context, "chronicle_last_seen", emptyLastSeen(input));
+      }
+      const full = await runOnStore(access, async (client, pinned) => {
+        const result = await client.chronicle(pinned, {
+          entity: input.entity,
+          until: cutoff,
+          ...(input.eligibility !== undefined ? { eligibility: input.eligibility } : {}),
+          ...(input.includeSources !== undefined ? { includeSources: input.includeSources } : {}),
+          order: "desc",
+          limit: 1,
+        });
+        return lastSeenOutput(input, cutoff, result);
+      });
+      return maybeProject(context, "chronicle_last_seen", full);
     },
 
     // =========================================================================

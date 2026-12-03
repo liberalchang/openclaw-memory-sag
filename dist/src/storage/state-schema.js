@@ -321,8 +321,47 @@ export const STATE_SCHEMA = {
         },
     ],
 };
-/** Ensure `state.sqlite` is migrated to the latest schema version (`v2`). */
+/**
+ * Idempotently create the rebuildable temporal chronicle projection tables and indexes.
+ * These are derived projections, not a schema version: any missing table is created in
+ * place without bumping `sag_schema` or replaying prior migration steps.
+ */
+export function ensureChronicleSchema(db) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS temporal_records_v1 (
+      binding TEXT NOT NULL,
+      id TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      PRIMARY KEY(binding, id)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS temporal_dates_v1 (
+      binding TEXT NOT NULL,
+      id TEXT NOT NULL,
+      field TEXT NOT NULL,
+      value TEXT NOT NULL,
+      start_ms INTEGER NOT NULL,
+      end_ms INTEGER NOT NULL,
+      PRIMARY KEY(binding, id, field)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS temporal_range_v1
+      ON temporal_dates_v1(binding, field, start_ms, id);
+
+    CREATE TABLE IF NOT EXISTS temporal_entities_v1 (
+      binding TEXT NOT NULL,
+      id TEXT NOT NULL,
+      entity TEXT NOT NULL,
+      PRIMARY KEY(binding, id, entity)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS temporal_entity_v1
+      ON temporal_entities_v1(binding, entity, id);
+  `);
+}
+/** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export function ensureStateSchema(db) {
     ensureDatabaseSchema(db, STATE_SCHEMA);
+    ensureChronicleSchema(db);
 }
 //# sourceMappingURL=state-schema.js.map

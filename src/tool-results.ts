@@ -41,6 +41,40 @@ function trimSearchHit(hit: ContractOutput<"search">["hits"][number]) {
   });
 }
 
+function trimTemporalReference(
+  ref: ContractOutput<"timeline">["items"][number]["record"],
+) {
+  return {
+    id: ref.id,
+    title: ref.title,
+    kind: ref.kind,
+    type: ref.type,
+    lifecycle: ref.lifecycle,
+  };
+}
+
+function trimChronicleItem(item: ContractOutput<"timeline">["items"][number]) {
+  return {
+    record: trimTemporalReference(item.record),
+    date: item.date,
+    dateField: item.dateField,
+    summary: item.summary,
+    entities: item.entities,
+  };
+}
+
+function trimChronicleOutput(res: ContractOutput<"timeline">) {
+  return {
+    items: res.items.map(trimChronicleItem),
+    total: res.total,
+    offset: res.offset,
+    nextOffset: res.nextOffset,
+    snapshot: res.snapshot,
+    freshness: res.freshness,
+    ...(res.sources ? { sources: res.sources.map(trimTemporalReference) } : {}),
+  };
+}
+
 /**
  * Project full operation outputs to concise agent-friendly payloads (`leanToolResults`),
  * stripping verbose UI-only trace/byte/raw fields while preserving citations, anchor warnings,
@@ -207,6 +241,25 @@ export function projectLeanToolResult<K extends ContractOperationName>(
         budget: res.budget,
         ontologyFingerprint: res.ontologyFingerprint,
       });
+    }
+
+    case "timeline":
+    case "chronicle_day":
+    case "chronicle_since": {
+      return trimChronicleOutput(fullResult as ContractOutput<"timeline">);
+    }
+
+    case "chronicle_last_seen": {
+      const res = fullResult as ContractOutput<"chronicle_last_seen">;
+      return {
+        entity: res.entity,
+        selection: res.selection,
+        last: res.last ? trimChronicleItem(res.last) : null,
+        message: res.message,
+        snapshot: res.snapshot,
+        freshness: res.freshness,
+        ...(res.sources ? { sources: res.sources.map(trimTemporalReference) } : {}),
+      };
     }
 
     default:

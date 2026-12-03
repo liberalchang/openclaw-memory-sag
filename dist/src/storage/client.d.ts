@@ -3,6 +3,7 @@ import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
 import type { AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, CorrectInput, EditBodyInput, EvidenceReadInput, RecordsQueryInput, RememberInput, RememberOutput, SavePageInput, VaultReceipt, VaultStorageAccess, WithdrawInput } from "../vault/storage.js";
 import type { SessionActivityRow, StorageHost, VaultFtsSearchInput, VaultHydratedChunk } from "./host.js";
+import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 export type StorageClientOptions = {
     storeKey: string;
     vaultId: string;
@@ -65,6 +66,7 @@ export declare class StorageClient implements StoreClientLike {
     readRawFile(access: VaultStorageAccess, relPath: string): Promise<string>;
     syncIndex(access: VaultStorageAccess): ReturnType<StorageHost["syncIndex"]>;
     searchFts(access: VaultStorageAccess, input: VaultFtsSearchInput): Promise<VaultHydratedChunk[]>;
+    chronicle(access: VaultStorageAccess, input: TimelineQueryInput, day?: DayQueryInput): Promise<ChronicleOutput>;
     hydrateChunks(access: VaultStorageAccess, items: ReadonlyArray<{
         chunkId: string;
         expectedHash?: string;

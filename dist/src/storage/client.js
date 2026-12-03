@@ -90,6 +90,12 @@ export class StorageClient {
     searchFts(access, input) {
         return this.callWithAccess("searchFts", access, { input });
     }
+    chronicle(access, input, day) {
+        return this.callWithAccess("chronicle", access, {
+            input,
+            ...(day ? { day } : {}),
+        });
+    }
     hydrateChunks(access, items) {
         return this.callWithAccess("hydrateChunks", access, { items });
     }

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { type AnchorTargetInfo, type EvidenceAnchorRow } from "../evidence/anchor.js";
 import { buildExploreSummary } from "../text/tokenizer.js";
+import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
 import { VaultStorage, type AttachFileInput, type AttachInput, type ConnectionsQueryInput, type CorrectInput, type EditBodyInput, type EvidenceReadInput, type RecordsQueryInput, type RememberInput, type SavePageInput, type VaultStorageAccess, type WithdrawInput } from "../vault/storage.js";
 import { type FtsMatchMode } from "./fts-utils.js";
@@ -96,6 +97,12 @@ export declare class StorageHost {
         indexedRecords: number;
         removedRecords: number;
     }>;
+    /**
+     * Read the temporal chronicle for `access.scope`: sync the derived index, rescan so
+     * externally written records are visible, then reconcile and query inside one transaction.
+     * Read-only: never triggers Git or writes Markdown.
+     */
+    chronicle(access: VaultStorageAccess, input: TimelineQueryInput, day?: DayQueryInput): Promise<ChronicleOutput>;
     /** Forward `VaultStorage.status()`. */
     status(access: VaultStorageAccess): Promise<{
         vaultId: string;

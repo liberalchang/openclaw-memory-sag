@@ -352,6 +352,116 @@ const RedactedConfigSchema = Type.Object({
   }),
 });
 
+const TimeFieldSchema = Type.Union([
+  Type.Literal("occurred_at"),
+  Type.Literal("recorded_at"),
+  Type.Literal("updated_at"),
+  Type.Literal("due_at"),
+]);
+
+const EligibilitySchema = Type.Union(
+  [Type.Literal("current"), Type.Literal("include_inactive")],
+  {
+    description:
+      "Default current. include_inactive includes superseded/expired assertions, never withdrawn. Does not reconstruct past vault state.",
+  },
+);
+
+const TemporalReferenceSchema = Type.Object({
+  id: Type.String(),
+  title: Type.String(),
+  path: Type.String(),
+  kind: Type.String(),
+  type: Type.String(),
+  revision: Type.Integer(),
+  hash: Type.String(),
+  lifecycle: Type.String(),
+  supersededBy: Type.Optional(Type.String()),
+  expiresAt: Type.Optional(Type.String()),
+});
+
+const ChronicleItemSchema = Type.Object({
+  record: TemporalReferenceSchema,
+  date: Type.String(),
+  dateField: TimeFieldSchema,
+  precision: Type.Union([Type.Literal("day"), Type.Literal("instant")]),
+  summary: Type.String({ maxLength: 1000 }),
+  entities: Type.Array(Type.String({ maxLength: 96 }), { maxItems: 100 }),
+  sourcePage: Type.Optional(Type.String({ maxLength: 96 })),
+  evidenceCount: Type.Integer(),
+});
+
+const ChronicleFreshnessSchema = Type.Object({
+  state: Type.Literal("fresh"),
+  checkedAt: Type.String(),
+});
+
+const ChronicleCoverageSchema = Type.Object({
+  complete: Type.Boolean(),
+  message: Type.String({ maxLength: 1500 }),
+});
+
+const PagingProps = {
+  offset: Type.Optional(Type.Integer({ minimum: 0 })),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+  snapshot: Type.Optional(Type.String({ maxLength: 64 })),
+};
+
+const TemporalFilterProps = {
+  entity: Type.Optional(Type.String({ maxLength: 96 })),
+  kind: Type.Optional(
+    Type.String({
+      maxLength: 64,
+      description:
+        "Exact record.type filter, such as decision, event, or meeting; unlike the search/lookup kind (page, claim, relationship). Omit to include all eligible dated types.",
+    }),
+  ),
+  eligibility: Type.Optional(EligibilitySchema),
+  includeSources: Type.Optional(Type.Boolean()),
+};
+
+const SinceProps = {
+  since: Type.String({
+    minLength: 10,
+    maxLength: 40,
+    description:
+      "Inclusive lower date/time. YYYY-MM-DD or ISO timestamp with explicit timezone. Default timeField is occurred_at; no ingestion-time fallback.",
+  }),
+  until: Type.Optional(
+    Type.String({
+      minLength: 10,
+      maxLength: 40,
+      description:
+        "Inclusive upper date/time; a date includes its whole UTC day. Date-only records match overlapping query days, without asserting an exact time.",
+    }),
+  ),
+};
+
+const ChronicleOutputSchema = Type.Object({
+  items: Type.Array(ChronicleItemSchema, { maxItems: 100 }),
+  total: Type.Integer(),
+  offset: Type.Integer(),
+  nextOffset: Type.Union([Type.Integer(), Type.Null()]),
+  snapshot: Type.String(),
+  freshness: ChronicleFreshnessSchema,
+  sources: Type.Optional(Type.Array(TemporalReferenceSchema, { maxItems: 100 })),
+  coverage: ChronicleCoverageSchema,
+});
+
+const LastSeenOutputSchema = Type.Object({
+  entity: Type.String(),
+  selection: Type.Object({
+    timeField: Type.Literal("occurred_at"),
+    onOrBefore: Type.String(),
+    eligibility: EligibilitySchema,
+  }),
+  last: Type.Union([ChronicleItemSchema, Type.Null()]),
+  message: Type.String({ maxLength: 500 }),
+  snapshot: Type.String(),
+  freshness: ChronicleFreshnessSchema,
+  sources: Type.Optional(Type.Array(TemporalReferenceSchema, { maxItems: 100 })),
+});
+
 /**
  * Full TypeBox feature contract for `memory-sag` covering all 20 Phase 1 `sag_*`
  * agent tools, all 15 Control UI operator actions, and the `changed` live-state event.
@@ -1210,6 +1320,111 @@ export const contract = defineContract({
           }),
         ),
       }),
+    },
+
+    // =========================================================================
+    // 4 Phase 2 Temporal Chronicle Tools
+    // =========================================================================
+
+    timeline: {
+      kind: "query",
+      description:
+        "Query structured dated records in occurrence, recording, update, or due order without inferring Markdown-only dates.",
+      tool: {
+        name: "sag_timeline",
+        description:
+          "Query the temporal timeline of structured Vault records by occurred_at, recorded_at, updated_at, or due_at.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          ...PagingProps,
+          ...TemporalFilterProps,
+          timeField: Type.Optional(TimeFieldSchema),
+          since: Type.Optional(SinceProps.since),
+          until: SinceProps.until,
+          order: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])),
+        },
+        { additionalProperties: false },
+      ),
+      output: ChronicleOutputSchema,
+    },
+
+    chronicle_day: {
+      kind: "query",
+      description:
+        "Return dated records that fall on one IANA calendar day, or on the Monday-starting week containing it.",
+      tool: {
+        name: "sag_chronicle_day",
+        description:
+          "List what happened on a specific date (or week) in the caller's timezone.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          ...PagingProps,
+          ...TemporalFilterProps,
+          date: Type.String({ minLength: 10, maxLength: 10 }),
+          week: Type.Optional(Type.Boolean()),
+          timezone: Type.Optional(Type.String({ maxLength: 100 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: ChronicleOutputSchema,
+    },
+
+    chronicle_since: {
+      kind: "query",
+      description:
+        "Return dated records occurring on or after an inclusive lower bound, optionally capped by an inclusive upper bound.",
+      tool: {
+        name: "sag_chronicle_since",
+        description: "List dated records since a date or instant, oldest first.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          ...PagingProps,
+          ...TemporalFilterProps,
+          since: SinceProps.since,
+          until: SinceProps.until,
+        },
+        { additionalProperties: false },
+      ),
+      output: ChronicleOutputSchema,
+    },
+
+    chronicle_last_seen: {
+      kind: "query",
+      description:
+        "Return the latest eligible occurrence of an entity at or before a cutoff; absence never proves no interaction.",
+      tool: {
+        name: "sag_chronicle_last_seen",
+        description:
+          "Return the most recent dated context for an entity at or before a cutoff.",
+        sideEffecting: false,
+        profiles: ["coding"],
+      },
+      input: Type.Object(
+        {
+          entity: Type.String({ maxLength: 96 }),
+          occurredOnOrBefore: Type.Optional(
+            Type.String({
+              minLength: 10,
+              maxLength: 40,
+              description:
+                "Inclusive cutoff; YYYY-MM-DD or ISO timestamp with explicit timezone. Defaults to now.",
+            }),
+          ),
+          eligibility: Type.Optional(EligibilitySchema),
+          includeSources: Type.Optional(Type.Boolean()),
+        },
+        { additionalProperties: false },
+      ),
+      output: LastSeenOutputSchema,
     },
 
     // =========================================================================

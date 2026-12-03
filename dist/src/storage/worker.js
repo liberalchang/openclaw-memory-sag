@@ -64,6 +64,8 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.syncIndex(access);
         case "searchFts":
             return activeHost.searchFts(access, args.input);
+        case "chronicle":
+            return activeHost.chronicle(access, args.input, args.day);
         case "hydrateChunks":
             return activeHost.hydrateChunks(access, args.items);
         case "getVocabulary":

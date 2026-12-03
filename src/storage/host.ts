@@ -8,6 +8,12 @@ import {
 } from "../evidence/anchor.js";
 import { openVerifiedDatabase, runImmediateTx } from "../host-compat/sqlite.js";
 import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
+import { chronicleQuery } from "../chronicle/chronicle.js";
+import type {
+  ChronicleOutput,
+  DayQueryInput,
+  TimelineQueryInput,
+} from "../chronicle/contract-types.js";
 import {
   applyLifecycleGuards,
   computeEligibleVaultRecords,
@@ -341,6 +347,28 @@ export class StorageHost {
     this.dirtyPartitions.delete(partition);
     this.syncedPartitions.add(partition);
     return res;
+  }
+
+  /**
+   * Read the temporal chronicle for `access.scope`: sync the derived index, rescan so
+   * externally written records are visible, then reconcile and query inside one transaction.
+   * Read-only: never triggers Git or writes Markdown.
+   */
+  async chronicle(
+    access: VaultStorageAccess,
+    input: TimelineQueryInput,
+    day?: DayQueryInput,
+  ): Promise<ChronicleOutput> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    const partition = partitionKey(access.scope);
+    const binding = `${this.vault.vaultId}:${partition}`;
+    const partDir = path.join(this.vaultDir, partition);
+    const scan = await this.scanner.scan(partDir, { expectedScope: access.scope });
+    applyLifecycleGuards(this.db, scan.records, binding);
+    const withdrawn = readWithdrawnIds(this.db, binding);
+    access.assertCurrent();
+    return chronicleQuery(this.db, scan, binding, withdrawn, input, day);
   }
 
   /** Forward `VaultStorage.status()`. */

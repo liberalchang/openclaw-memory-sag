@@ -16,6 +16,7 @@ import type {
   WithdrawInput,
 } from "../vault/storage.js";
 import type { StorageHost, VaultFtsSearchInput } from "./host.js";
+import type { DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import type { SerializableVaultAccess } from "./rpc.js";
 
 type StorageWorkerData = {
@@ -112,6 +113,12 @@ async function dispatchRpc(
       return activeHost.syncIndex(access!);
     case "searchFts":
       return activeHost.searchFts(access!, args.input as VaultFtsSearchInput);
+    case "chronicle":
+      return activeHost.chronicle(
+        access!,
+        args.input as TimelineQueryInput,
+        args.day as DayQueryInput | undefined,
+      );
     case "hydrateChunks":
       return activeHost.hydrateChunks(
         access!,
