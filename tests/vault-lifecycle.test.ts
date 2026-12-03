@@ -300,4 +300,54 @@ describe("Vault lifecycle: withdrawal tombstone, transitive pruning, and correct
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("computes inbound backlinks in VaultStorage.connections() for wikilinks and relative markdown links", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-vbacklinks-"));
+    const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
+    const vault = new VaultStorage({ vaultRoot: path.join(dir, "vault"), db });
+    const access = {
+      agentId: "main",
+      storeKey: "default",
+      scope: { visibility: "private" as const },
+      canReadLibrary: true,
+      assertCurrent: () => {},
+    };
+    try {
+      const target = await vault.savePage(access, {
+        requestId: "00000000-0000-4000-8000-000000000091",
+        type: "project",
+        title: "目标项目",
+        body: "主项目正文",
+      });
+      const wikiLinker = await vault.savePage(access, {
+        requestId: "00000000-0000-4000-8000-000000000092",
+        type: "note",
+        title: "Wikilink 引用页",
+        body: `参考 [[${target.id}|目标项目]] 的设计。`,
+      });
+      const mdLinker = await vault.savePage(access, {
+        requestId: "00000000-0000-4000-8000-000000000093",
+        type: "person",
+        title: "李四",
+        body: `负责 [项目文档](../${target.path}) 的维护。`,
+      });
+
+      const backlinks = await vault.connections(access, {
+        id: target.id,
+        direction: "backlinks",
+      });
+      expect(backlinks.connections.map((c) => c.id).sort()).toEqual(
+        [wikiLinker.id, mdLinker.id].sort(),
+      );
+
+      const outbound = await vault.connections(access, {
+        id: mdLinker.id,
+        direction: "links",
+      });
+      expect(outbound.connections.map((c) => c.id)).toEqual([target.id]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

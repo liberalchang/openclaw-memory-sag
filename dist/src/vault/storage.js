@@ -9,10 +9,10 @@ import { runImmediateTx } from "../host-compat/sqlite.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { ensureStateSchema } from "../storage/state-schema.js";
 import { GitHistory, buildGitCheckpointToken } from "./git-history.js";
-import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, extractBodyLinkTargets, mergeRedirects, observeWithdrawalsAndGuards, readWithdrawnIds, } from "./lifecycle.js";
+import { applyLifecycleGuards, buildLifecycleRevision, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, mergeRedirects, observeWithdrawalsAndGuards, readWithdrawnIds, resolveBodyLinkIds, } from "./lifecycle.js";
 import { RECORD_FORMAT, canonicalJson, digest, hashMatches, parseMarkdownRecord, serializeMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
 import { expandTypes } from "./ontology.js";
-import { PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
+import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
 const VAULT_MANIFEST_FORMAT = "memory-sag-vault-v1";
 const ATTACHMENT_CHUNK_BYTES = 48 * 1024;
@@ -1059,15 +1059,40 @@ export class VaultStorage {
         if (!existing || existing.kind !== "page" || existing.lifecycle !== "active") {
             throw new Error(`Active page "${input.id}" unavailable for body edit.`);
         }
-        const nextBody = applyBodyEdit(existing.body, input);
         const now = new Date().toISOString();
         if (existing.revision !== input.expectedRevision ||
             !hashMatches(existing.hash, input.expectedHash)) {
-            const proposedRaw = updateFrontmatterYaml(existing.raw, {
+            const priorObs = this.db
+                .prepare("SELECT raw FROM history WHERE scope = ? AND id = ? AND hash = ? ORDER BY sequence DESC LIMIT 1")
+                .get(scope, existing.id, input.expectedHash);
+            const baseRaw = priorObs?.raw ?? existing.raw;
+            let baseBody = existing.body;
+            if (priorObs?.raw) {
+                try {
+                    baseBody = parseMarkdownRecord(priorObs.raw, existing.path).body;
+                }
+                catch {
+                    baseBody = existing.body;
+                }
+            }
+            let proposedBody;
+            try {
+                proposedBody = applyBodyEdit(baseBody, input);
+            }
+            catch {
+                proposedBody =
+                    input.body ??
+                        input.newText ??
+                        input.replacements?.map((r) => r.newText).join("\n") ??
+                        input.append ??
+                        input.prepend ??
+                        baseBody;
+            }
+            const proposedRaw = updateFrontmatterYaml(baseRaw, {
                 revision: input.expectedRevision + 1,
                 updated_at: now,
                 body_change: { reason: input.reason, request_id: input.requestId, at: now },
-            }, [], nextBody);
+            }, [], proposedBody);
             return this.recordConflictMutation({
                 scope,
                 requestId: input.requestId,
@@ -1082,6 +1107,7 @@ export class VaultStorage {
                 reason: "Stale expectedRevision/expectedHash in editBody.",
             });
         }
+        const nextBody = applyBodyEdit(existing.body, input);
         const eligibleRecords = computeEligibleVaultRecords(scan.records, readWithdrawnIds(this.db, this.bindingKey(access.scope)), false);
         const budget = checkPageBodyBudget(eligibleRecords, existing.id, nextBody, this.hubPercentile);
         if (!budget.ok) {
@@ -1528,17 +1554,19 @@ export class VaultStorage {
                     rows.push({ direction: "claims", id: r.id, kind: r.kind, type: r.type, title: r.title });
                 }
             }
-            const byId = new Set(eligible.map((r) => r.id));
-            for (const href of extractBodyLinkTargets(targetRecord.body)) {
-                if (href.startsWith("#wiki=")) {
-                    const linked = decodeURIComponent(href.slice("#wiki=".length));
-                    const resolved = redirects.get(linked) ?? linked;
-                    const match = byId.has(resolved)
-                        ? eligible.find((r) => r.id === resolved)
-                        : eligible.find((r) => normalizeQueryText(r.title) === normalizeQueryText(linked));
-                    if (match && match.id !== targetId) {
-                        rows.push({ direction: "links", id: match.id, kind: match.kind, type: match.type, title: match.title });
-                    }
+            const eligibleById = new Map(eligible.map((r) => [r.id, r]));
+            for (const linkedId of resolveBodyLinkIds(targetRecord, eligible, redirects)) {
+                const match = eligibleById.get(linkedId);
+                if (match && match.id !== targetId) {
+                    rows.push({ direction: "links", id: match.id, kind: match.kind, type: match.type, title: match.title });
+                }
+            }
+            for (const other of eligible) {
+                if (other.id === targetId) {
+                    continue;
+                }
+                if (resolveBodyLinkIds(other, eligible, redirects).includes(targetId)) {
+                    rows.push({ direction: "backlinks", id: other.id, kind: other.kind, type: other.type, title: other.title });
                 }
             }
         }
@@ -1611,6 +1639,9 @@ export class VaultStorage {
             else {
                 if (upload.receipt || input.offset !== upload.received) {
                     throw new Error(`Attachment offset mismatch: expected ${upload.received}, got ${input.offset}.`);
+                }
+                if (upload.received + bytes.length > ARTIFACT_MAX_BYTES) {
+                    throw new Error(`Attachment exceeds maximum size (${ARTIFACT_MAX_BYTES} bytes).`);
                 }
                 this.db
                     .prepare("INSERT INTO attachment_chunks (scope, request, offset, hash, size, final, data) VALUES (?, ?, ?, ?, ?, ?, ?)")

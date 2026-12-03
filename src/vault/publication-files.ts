@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_MAX_UPLOAD_BYTES } from "../config/defaults.js";
 import { AUXILIARY_MAX_BYTES, RECORD_MAX_BYTES, digest } from "./model.js";
 
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 const MAX_SNAPSHOT_ENTRIES = 50_000;
 const SOURCE_DESCRIPTOR_MAX_BYTES = 262_144;
+export const ARTIFACT_MAX_BYTES = DEFAULT_MAX_UPLOAD_BYTES;
 const O_NOFOLLOW_SAFE = (fs.constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
 const O_NONBLOCK_SAFE = (fs.constants as { O_NONBLOCK?: number }).O_NONBLOCK ?? 0;
 
@@ -56,6 +58,9 @@ function byteLimitForRole(role: PublicationRole): number {
   }
   if (role === "source-descriptor") {
     return SOURCE_DESCRIPTOR_MAX_BYTES;
+  }
+  if (role === "artifact") {
+    return ARTIFACT_MAX_BYTES;
   }
   return AUXILIARY_MAX_BYTES;
 }

@@ -1,3 +1,4 @@
+export declare const ARTIFACT_MAX_BYTES = 52428800;
 export type PublicationRole = "record" | "auxiliary" | "source-descriptor" | "artifact";
 export type FileWriteOp = {
     path: string;

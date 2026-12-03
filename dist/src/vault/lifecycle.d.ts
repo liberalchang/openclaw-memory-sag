@@ -27,6 +27,8 @@ export type Section = {
 };
 /** Parse ATX Markdown headings outside fenced code blocks into contiguous section offsets. */
 export declare function pageSections(body: string): Section[];
+/** Resolve all target record IDs referenced by wikilinks or relative Markdown links in `source.body`. */
+export declare function resolveBodyLinkIds(source: Pick<LoadedRecord, "id" | "path" | "body">, candidates: readonly LoadedRecord[], redirects: Map<string, string>): string[];
 /** Build an undirected authored-link degree graph across active pages. */
 export declare function buildPageLinkGraph(records: readonly LoadedRecord[]): {
     pages: Map<string, LoadedRecord>;

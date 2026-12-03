@@ -450,4 +450,129 @@ definitions:
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("halts editBody in state='conflict' when concurrent disk edit overwrote oldText before lock check", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-veditconflict-"));
+    const vaultRoot = path.join(dir, "vault");
+    const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
+    const vault = new VaultStorage({ vaultRoot, db });
+    const access = {
+      agentId: "main",
+      storeKey: "default",
+      scope: { visibility: "private" as const },
+      canReadLibrary: true,
+      assertCurrent: () => {},
+    };
+    try {
+      const created = await vault.savePage(access, {
+        requestId: "00000000-0000-4000-8000-000000000081",
+        type: "project",
+        title: "并行编辑保护",
+        body: "原始段落：默认超时 100ms\n",
+      });
+      expect(created.state).toBe("published");
+
+      // Concurrent external edit removes/overwrites the target oldText substring
+      const pagePath = path.join(vaultRoot, "private", created.path!);
+      writeFileSync(
+        pagePath,
+        readFileSync(pagePath, "utf8").replace("默认超时 100ms", "人工改写为 250ms"),
+      );
+
+      const res = await vault.editBody(access, {
+        requestId: "00000000-0000-4000-8000-000000000082",
+        id: created.id,
+        expectedRevision: created.revision,
+        expectedHash: created.hash,
+        reason: "尝试修改超时",
+        oldText: "默认超时 100ms",
+        newText: "AI 修改为 50ms",
+      });
+      expect(res.state).toBe("conflict");
+      expect(readFileSync(pagePath, "utf8")).toContain("人工改写为 250ms");
+
+      const mut = vault.mutation(access, res.requestId);
+      expect(mut.receipt?.state).toBe("conflict");
+      expect(mut.files[0]?.before).toContain("默认超时 100ms");
+      expect(mut.files[0]?.proposed).toContain("AI 修改为 50ms");
+      expect(mut.files[0]?.displaced).toContain("人工改写为 250ms");
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports attach and evidenceRead on text artifacts larger than 64 KiB (>70 KiB)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-vbigart-"));
+    const vaultRoot = path.join(dir, "vault");
+    const db = openVerifiedDatabase(path.join(dir, "state.sqlite"));
+    const vault = new VaultStorage({ vaultRoot, db });
+    const access = {
+      agentId: "main",
+      storeKey: "default",
+      scope: { visibility: "private" as const },
+      canReadLibrary: true,
+      assertCurrent: () => {},
+    };
+    try {
+      const filler = "A".repeat(72 * 1024);
+      const largeText = `Line 1 header\n${filler}\nLine 3 target: 大附件校验成功\n`;
+      const buf = Buffer.from(largeText, "utf8");
+      expect(buf.length).toBeGreaterThan(70 * 1024);
+
+      const chunkSize = 48 * 1024;
+      const reqId = "00000000-0000-4000-8000-000000000083";
+      const part1 = await vault.attach(access, {
+        requestId: reqId,
+        filename: "large-manual.txt",
+        mediaType: "text/plain",
+        attribution: "大手册原文",
+        offset: 0,
+        data: buf.subarray(0, chunkSize).toString("base64"),
+        final: false,
+      });
+      expect(part1.state).toBe("uploading");
+
+      const part2 = await vault.attach(access, {
+        requestId: reqId,
+        filename: "large-manual.txt",
+        mediaType: "text/plain",
+        attribution: "大手册原文",
+        offset: chunkSize,
+        data: buf.subarray(chunkSize).toString("base64"),
+        final: true,
+      });
+      expect(part2.state).toBe("completed");
+      expect(part2.receivedBytes).toBe(buf.length);
+
+      const page = await vault.savePage(access, {
+        requestId: "00000000-0000-4000-8000-000000000084",
+        type: "note",
+        title: "大附件引用测试",
+        body: "引用大手册第三行",
+        attachments: [
+          {
+            ...part2.evidence!,
+            start_line: 3,
+            end_line: 3,
+            quote: "Line 3 target: 大附件校验成功",
+          },
+        ],
+      });
+      expect(page.state).toBe("published");
+
+      const passage = await vault.evidenceRead(access, {
+        id: page.id,
+        path: part2.evidence!.path,
+        sha256: part2.evidence!.sha256,
+        startLine: 3,
+        endLine: 3,
+      });
+      expect(passage.text).toContain("大附件校验成功");
+      expect(passage.verification.hashMatches).toBe(true);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

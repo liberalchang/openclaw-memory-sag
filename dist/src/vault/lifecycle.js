@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Marked } from "marked";
 import { DEFAULT_HUB_PERCENTILE } from "../config/defaults.js";
 import { activeNow, digest, updateFrontmatterYaml, } from "./model.js";
@@ -230,9 +231,10 @@ export function pageSections(body) {
         end: headings.slice(idx + 1).find((next) => next.level <= h.level)?.start ?? body.length,
     }));
 }
-function resolveBodyLinkIds(source, candidates, redirects) {
+/** Resolve all target record IDs referenced by wikilinks or relative Markdown links in `source.body`. */
+export function resolveBodyLinkIds(source, candidates, redirects) {
     const byId = new Set(candidates.map((r) => r.id));
-    const byPath = new Map(candidates.map((r) => [r.path.toLowerCase(), r.id]));
+    const byPath = new Map(candidates.map((r) => [path.posix.normalize(r.path.replace(/\\/g, "/")).toLowerCase(), r.id]));
     const byTitleOrAlias = new Map();
     for (const candidate of candidates) {
         for (const label of [candidate.title, ...(candidate.metadata.aliases ?? [])]) {
@@ -247,13 +249,13 @@ function resolveBodyLinkIds(source, candidates, redirects) {
             byTitleOrAlias.set(key, list);
         }
     }
-    const resolved = [];
+    const resolved = new Set();
     for (const href of extractBodyLinkTargets(source.body)) {
         if (href.startsWith("#wiki=")) {
             const rawTarget = decodeURIComponent(href.slice("#wiki=".length)).trim();
             const canonicalDirect = redirects.get(rawTarget) ?? rawTarget;
             if (byId.has(canonicalDirect)) {
-                resolved.push(canonicalDirect);
+                resolved.add(canonicalDirect);
                 continue;
             }
             const key = normalizeLinkKey(rawTarget);
@@ -261,7 +263,7 @@ function resolveBodyLinkIds(source, candidates, redirects) {
             if (matches?.length === 1) {
                 const canonical = redirects.get(matches[0]) ?? matches[0];
                 if (byId.has(canonical)) {
-                    resolved.push(canonical);
+                    resolved.add(canonical);
                 }
             }
             continue;
@@ -270,21 +272,24 @@ function resolveBodyLinkIds(source, candidates, redirects) {
         if (!cleanHref || /^[a-z]+:/i.test(cleanHref)) {
             continue;
         }
-        const sourceDir = source.path.includes("/")
-            ? source.path.slice(0, source.path.lastIndexOf("/") + 1)
+        const normSource = source.path.replace(/\\/g, "/");
+        const sourceDir = normSource.includes("/")
+            ? normSource.slice(0, normSource.lastIndexOf("/") + 1)
             : "";
-        const joined = (cleanHref.startsWith("/") ? cleanHref.slice(1) : sourceDir + cleanHref)
-            .replace(/\\/g, "/")
-            .toLowerCase();
-        const matchedId = byPath.get(joined);
+        const rawJoined = (cleanHref.startsWith("/") ? cleanHref.slice(1) : sourceDir + cleanHref).replace(/\\/g, "/");
+        const normalized = path.posix.normalize(rawJoined).replace(/^\/+/, "").toLowerCase();
+        if (!normalized || normalized === "." || normalized.startsWith("../")) {
+            continue;
+        }
+        const matchedId = byPath.get(normalized);
         if (matchedId) {
             const canonical = redirects.get(matchedId) ?? matchedId;
             if (byId.has(canonical)) {
-                resolved.push(canonical);
+                resolved.add(canonical);
             }
         }
     }
-    return resolved;
+    return [...resolved];
 }
 /** Build an undirected authored-link degree graph across active pages. */
 export function buildPageLinkGraph(records) {
