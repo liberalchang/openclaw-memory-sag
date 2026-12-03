@@ -93,7 +93,8 @@ export function toRememberInput(input: CreateClaimToolInput): RememberInputLike 
 const normalize = (value: string): string =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 
-function evidenceKey(evidence: VaultEvidence): string {
+/** Stable merge identity for retained evidence: path, hash, and range (quote excluded). */
+export function evidenceKey(evidence: VaultEvidence): string {
   return [
     evidence.path,
     evidence.sha256,

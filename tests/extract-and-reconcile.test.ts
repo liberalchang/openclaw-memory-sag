@@ -12,6 +12,7 @@ import {
   pageSections,
   resolveBodyLinkIds,
 } from "../src/vault/lifecycle.js";
+import { annotationEvidence } from "../src/vault/evidence-reconcile.js";
 import { VaultStorage, type VaultStorageAccess } from "../src/vault/storage.js";
 
 const rid = () => randomUUID();
@@ -632,6 +633,458 @@ describe("sag_reconcile_evidence", () => {
     expect(Check(schema, valid)).toBe(true);
     expect(Check(schema, { ...valid, representation: "fancy" })).toBe(false);
     expect(Check(schema, { ...valid, dryRun: undefined })).toBe(false);
+  });
+});
+
+describe("extraction and reconciliation follow-up coverage", () => {
+  async function extractInput(
+    vault: VaultStorage,
+    access: VaultStorageAccess,
+    source: { id: string; revision: number; hash: string },
+    sectionStart: number,
+    destination: Record<string, unknown>,
+    overrides: Record<string, unknown> = {},
+  ) {
+    return {
+      requestId: rid(),
+      expectedVaultId: vault.vaultId,
+      expectedOntologyFingerprint: await fingerprint(vault, access),
+      source: {
+        id: source.id,
+        expectedRevision: source.revision,
+        expectedHash: source.hash,
+      },
+      sectionStart,
+      destination,
+      summary: "Moved.",
+      reason: "follow-up coverage",
+      ...overrides,
+    };
+  }
+
+  async function reconcileInput(
+    vault: VaultStorage,
+    access: VaultStorageAccess,
+    id: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const record = (await vault.record(access, { id })).record!;
+    return {
+      requestId: rid(),
+      id,
+      expectedRevision: record.revision,
+      expectedHash: record.hash,
+      expectedVaultId: vault.vaultId,
+      expectedOntologyFingerprint: await fingerprint(vault, access),
+      reason: "follow-up reconcile",
+      dryRun: true,
+      representation: "compact" as const,
+      ...overrides,
+    };
+  }
+
+  it("supports representation-only reconcile, then clears evidence while keeping annotation support", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const page = await savePage(vault, access, {
+        type: "note",
+        title: "Representation Page",
+        body: "stable body",
+        evidence: [LIB("old")],
+      });
+      const before = await fenceOf(vault, access, page.id!);
+      await vault.annotate(access, {
+        requestId: rid(),
+        id: page.id!,
+        expectedRevision: before.expectedRevision,
+        expectedHash: before.expectedHash,
+        reason: "annotation support",
+        annotations: {
+          attribution_confidence: {
+            level: "medium",
+            basis: "support",
+            evidence: [LIB("annotation")],
+          },
+        },
+      });
+
+      const representationOnly = await reconcileInput(vault, access, page.id!, {
+        dryRun: false,
+        representation: "expanded" as const,
+      });
+      const migrated = await vault.reconcileEvidence(access, representationOnly as never);
+      if ("state" in migrated) {
+        throw new Error("expected a receipt");
+      }
+      expect(migrated.report).toMatchObject({ beforeEvidence: 1, afterEvidence: 1 });
+      const afterMigration = (await vault.record(access, { id: page.id! })).record!;
+      expect(afterMigration.body).toBe("stable body");
+      expect(afterMigration.metadata.evidence?.map((e) => e.path)).toEqual(["docs/old.md"]);
+      expect(afterMigration.metadata.evidence_change?.representation).toBe("expanded");
+
+      const cleared = await reconcileInput(vault, access, page.id!, {
+        dryRun: false,
+        representation: "compact" as const,
+        evidence: [],
+      });
+      const clearedOut = await vault.reconcileEvidence(access, cleared as never);
+      if ("state" in clearedOut) {
+        throw new Error("expected a receipt");
+      }
+      expect(clearedOut.report).toMatchObject({ beforeEvidence: 1, afterEvidence: 1 });
+      const afterClear = (await vault.record(access, { id: page.id! })).record!;
+      expect(afterClear.body).toBe("stable body");
+      expect(afterClear.metadata.evidence?.map((e) => e.path)).toEqual(["docs/annotation.md"]);
+      expect(afterClear.metadata.evidence_change?.representation).toBe("compact");
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts Vault artifact citations as descriptors in the dry-run preview", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const uploaded = await vault.attach(access, {
+        requestId: rid(),
+        filename: "spec.txt",
+        mediaType: "text/plain",
+        attribution: "spec",
+        offset: 0,
+        data: Buffer.from("line one\nline two\n", "utf8").toString("base64"),
+        final: true,
+      });
+      const artifact = {
+        ...uploaded.evidence!,
+        start_line: 1,
+        end_line: 1,
+        quote: "line one",
+      };
+      const page = await savePage(vault, access, {
+        type: "note",
+        title: "Artifact Evidence Page",
+        body: "body",
+        evidence: [artifact],
+      });
+      const input = await reconcileInput(vault, access, page.id!, {
+        dryRun: true,
+        evidence: [artifact],
+      });
+      const preview = await vault.reconcileEvidence(access, input as never);
+      if (!("state" in preview)) {
+        throw new Error("expected a preview");
+      }
+      expect(preview.beforeEvidence).toBe(1);
+      expect(preview.descriptors).toBeGreaterThan(0);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("collects annotation support evidence from identity, attribution, and continuity", () => {
+    const metadata = {
+      identity: {
+        status: "partial",
+        context: "candidate",
+        candidates: [{ id: "page-1", basis: "looks alike", evidence: [LIB("identity")] }],
+      },
+      attribution_confidence: {
+        level: "high",
+        basis: "observed",
+        evidence: [LIB("attribution")],
+      },
+      continuity: [
+        {
+          id: "claim-1",
+          relation: "reaffirms",
+          basis: "same claim",
+          evidence: [LIB("continuity")],
+        },
+      ],
+    } as never;
+    expect(annotationEvidence(metadata).map((citation) => citation.path)).toEqual([
+      "docs/identity.md",
+      "docs/attribution.md",
+      "docs/continuity.md",
+    ]);
+  });
+
+  it("extracts to a page connected only by a typed relationship", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const source = await savePage(vault, access, {
+        type: "note",
+        title: "Relationship Source",
+        body: "# Head\ntop\n\n## Part\npart body\n",
+      });
+      const destination = await savePage(vault, access, {
+        type: "concept",
+        title: "Relationship Destination",
+        body: "host body",
+      });
+      await vault.createRelationship(access, {
+        requestId: rid(),
+        expectedOntologyFingerprint: await fingerprint(vault, access),
+        relationship: {
+          type: "related pages",
+          label: "relates_to",
+          from: source.id!,
+          to: destination.id!,
+          attribution: "test",
+          evidence: [LIB("relationship")],
+        },
+      });
+      const record = (await vault.record(access, { id: source.id! })).record!;
+      const part = pageSections(record.body).find((section) => section.heading === "Part")!;
+      const out = await vault.extractSection(
+        access,
+        (await extractInput(vault, access, record, part.start, {
+          id: destination.id,
+          expectedRevision: destination.revision,
+          expectedHash: destination.hash,
+        })) as never,
+      );
+      expect(out.ok).toBe(true);
+      const landed = (await vault.record(access, { id: destination.id! })).record!;
+      expect(landed.body).toContain("## Part\npart body");
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a moved section whose reference definition is left behind", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const alice = await savePage(vault, access, {
+        type: "person",
+        title: "Alice",
+        body: "Alice page.",
+      });
+      const relative = path.posix.relative("notes", alice.path!);
+      const source = await savePage(vault, access, {
+        type: "note",
+        title: "Reference Notes",
+        body: `# Head\nintro\n\n## Details\nSee [Alice][ref].\n\n## End\nend\n\n[ref]: ${relative}\n`,
+      });
+      const part = pageSections(
+        (await vault.record(access, { id: source.id! })).record!.body,
+      ).find((section) => section.heading === "Details")!;
+      await expect(
+        vault.extractSection(
+          access,
+          (await extractInput(vault, access, source, part.start, {
+            title: "Reference Destination",
+            type: "concept",
+          })) as never,
+        ),
+      ).rejects.toThrow(/would not lead|verification failed/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a destination that ends inside an open code block", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const alice = await savePage(vault, access, {
+        type: "person",
+        title: "Alice",
+        body: "Alice page.",
+      });
+      const source = await savePage(vault, access, {
+        type: "note",
+        title: "Fence Source",
+        body: "# Head\ntop\n\n## Middle\nsee [[LINK]]\n\n## End\nend\n",
+      });
+      const destination = await savePage(vault, access, {
+        type: "concept",
+        title: "Open Fence Destination",
+        body: `[[${source.id}|source]]\n\`\`\`\n`,
+      });
+      const record = (await vault.record(access, { id: source.id! })).record!;
+      const beforeEdit = record;
+      await vault.editBody(access, {
+        requestId: rid(),
+        id: source.id!,
+        expectedRevision: beforeEdit.revision,
+        expectedHash: beforeEdit.hash,
+        reason: "link alice",
+        oldText: "[[LINK]]",
+        newText: `[[${alice.id}|Alice]]`,
+      });
+      const current = (await vault.record(access, { id: source.id! })).record!;
+      const middle = pageSections(current.body).find((section) => section.heading === "Middle")!;
+      await expect(
+        vault.extractSection(
+          access,
+          (await extractInput(vault, access, current, middle.start, {
+            id: destination.id,
+            expectedRevision: destination.revision,
+            expectedHash: destination.hash,
+          })) as never,
+        ),
+      ).rejects.toThrow(/would not lead|open code block|verification failed/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves claims untouched when they do not name the source or are outside the section", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const source = await savePage(vault, access, {
+        type: "note",
+        title: "Relink Source",
+        body: "# Head\nintro\n\n## Details\nsee [[CLAIMA]]\n\n## Other\nsee [[CLAIMB]]\n",
+      });
+      const claimA = (
+        await rememberClaim(vault, access, [
+          { kind: "fact", text: "Claim A.", evidence: [LIB("claim-a")] },
+        ])
+      ).recordIds[0]!;
+      const claimB = (
+        await rememberClaim(vault, access, [
+          {
+            kind: "fact",
+            text: "Claim B.",
+            entities: [source.id],
+            evidence: [LIB("claim-b")],
+          },
+        ])
+      ).recordIds[0]!;
+      const beforeEdit = (await vault.record(access, { id: source.id! })).record!;
+      await vault.editBody(access, {
+        requestId: rid(),
+        id: source.id!,
+        expectedRevision: beforeEdit.revision,
+        expectedHash: beforeEdit.hash,
+        reason: "link claims",
+        replacements: [
+          { oldText: "[[CLAIMA]]", newText: `[[${claimA}|Claim A]]` },
+          { oldText: "[[CLAIMB]]", newText: `[[${claimB}|Claim B]]` },
+        ],
+      });
+      const record = (await vault.record(access, { id: source.id! })).record!;
+      const details = pageSections(record.body).find((section) => section.heading === "Details")!;
+      const out = await vault.extractSection(
+        access,
+        (await extractInput(vault, access, record, details.start, {
+          title: "Relink Destination",
+          type: "concept",
+        })) as never,
+      );
+      expect(out.report.relinkedClaims).toBe(0);
+      const afterA = (await vault.record(access, { id: claimA })).record!;
+      const afterB = (await vault.record(access, { id: claimB })).record!;
+      expect(afterA.metadata.entities).toBeUndefined();
+      expect(afterA.revision).toBe(1);
+      expect(afterB.metadata.entities).toEqual([source.id]);
+      expect(afterB.revision).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects stale destination fences, invalid new page types, and source budget growth", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const source = await savePage(vault, access, {
+        type: "note",
+        title: "Fence Source Two",
+        body: "# Head\ntop\n\n## Part\npart body\n",
+      });
+      const destination = await savePage(vault, access, {
+        type: "concept",
+        title: "Connected Fence Target",
+        body: `[[${source.id}|source]]\nhost`,
+      });
+      const record = (await vault.record(access, { id: source.id! })).record!;
+      const part = pageSections(record.body).find((section) => section.heading === "Part")!;
+
+      await expect(
+        vault.extractSection(
+          access,
+          (await extractInput(vault, access, record, part.start, {
+            id: destination.id,
+            expectedRevision: destination.revision + 1,
+            expectedHash: destination.hash,
+          })) as never,
+        ),
+      ).rejects.toThrow(/conflict|unavailable|changed/i);
+
+      await expect(
+        vault.extractSection(
+          access,
+          (await extractInput(vault, access, record, part.start, {
+            id: destination.id,
+            expectedRevision: destination.revision,
+            expectedHash: "b".repeat(64),
+          })) as never,
+        ),
+      ).rejects.toThrow(/conflict|unavailable|changed/i);
+
+      await expect(
+        vault.extractSection(
+          access,
+          (await extractInput(vault, access, record, part.start, {
+            title: "Unknown Type Destination",
+            type: "no_such_page_type",
+          })) as never,
+        ),
+      ).rejects.toThrow(/valid page type|ontology/i);
+
+      const big = await savePage(vault, access, {
+        type: "note",
+        title: "Growth Source",
+        body: `# Head\n${"x".repeat(23_880)}\n\n## Tiny\nx\n`,
+      });
+      const bigRecord = (await vault.record(access, { id: big.id! })).record!;
+      const tiny = pageSections(bigRecord.body).find((section) => section.heading === "Tiny")!;
+      await expect(
+        vault.extractSection(
+          access,
+          (await extractInput(vault, access, bigRecord, tiny.start, {
+            title: "Growth Destination",
+            type: "concept",
+          }, { summary: "s".repeat(500) })) as never,
+        ),
+      ).rejects.toThrow(/source page body|budget|exceeds/i);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("clips an oversized report heading to the output contract limit", async () => {
+    const { dir, db, vault, access } = setup();
+    try {
+      const longHeading = "H".repeat(250);
+      const source = await savePage(vault, access, {
+        type: "note",
+        title: "Long Heading Source",
+        body: `# Head\nintro\n\n## ${longHeading}\ncontent\n`,
+      });
+      const record = (await vault.record(access, { id: source.id! })).record!;
+      const section = pageSections(record.body).find((candidate) =>
+        candidate.heading.startsWith("HHH"),
+      )!;
+      const out = await vault.extractSection(
+        access,
+        (await extractInput(vault, access, record, section.start, {
+          title: "Long Heading Destination",
+          type: "concept",
+        })) as never,
+      );
+      expect(out.report.heading).toHaveLength(200);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

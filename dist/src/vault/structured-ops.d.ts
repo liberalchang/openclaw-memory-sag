@@ -50,6 +50,8 @@ export type RememberInputLike = {
 };
 /** Map the agent-facing claim shape to the existing single-item `remember` payload. */
 export declare function toRememberInput(input: CreateClaimToolInput): RememberInputLike;
+/** Stable merge identity for retained evidence: path, hash, and range (quote excluded). */
+export declare function evidenceKey(evidence: VaultEvidence): string;
 /** Append retained evidence while dropping exact duplicates (path/hash/range). */
 export declare function mergeEvidence(existing: readonly VaultEvidence[], additions: readonly VaultEvidence[]): VaultEvidence[];
 /** Add/remove aliases case-insensitively, preserving the original spelling of survivors. */

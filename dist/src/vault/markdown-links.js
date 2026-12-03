@@ -138,7 +138,14 @@ function cleanPath(value) {
     }
     return parts.join("/");
 }
+// Normalized lookup tables for one candidate list, built once per array instead of
+// normalizing every candidate for every link.
+const indexes = new WeakMap();
 function linkIndex(records) {
+    const cached = indexes.get(records);
+    if (cached) {
+        return cached;
+    }
     const index = { byPath: new Map(), byId: new Map(), byName: new Map() };
     const add = (map, key, record) => {
         let set = map.get(key);
@@ -158,6 +165,7 @@ function linkIndex(records) {
             add(index.byName, normalize(name), record);
         }
     }
+    indexes.set(records, index);
     return index;
 }
 function resolveHref(href, parent, index, canonical) {

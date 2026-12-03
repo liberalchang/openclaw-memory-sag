@@ -11,11 +11,11 @@ import { ensureStateSchema } from "../storage/state-schema.js";
 import { GitHistory, buildGitCheckpointToken } from "./git-history.js";
 import { applyLifecycleGuards, buildLifecycleRevision, buildPageLinkGraph, checkPageBodyBudget, computeEligibleVaultRecords, computeLifecycleImpact, mergeRedirects, observeWithdrawalsAndGuards, pageSections, readWithdrawnIds, referenceIds, releaseSupersessionGuards, resolveBodyLinkIds, } from "./lifecycle.js";
 import { buildEvidenceRevision, descriptorCount, } from "./evidence-reconcile.js";
-import { carryLinks, linkTargets, relinkClaim, sameCitation, sectionEvidence, verifyMovedLinks, } from "./page-extract.js";
+import { carryLinks, linkTargets, relinkClaim, sectionEvidence, verifyMovedLinks, } from "./page-extract.js";
 import { RECORD_FORMAT, canonicalJson, digest, hashMatches, parseMarkdownRecord, serializeMarkdownRecord, updateFrontmatterYaml, } from "./model.js";
 import { applyRecall, assertLifecycleRequestId, assertRecordFence, planMerge, planSupersede, planUnmerge, verifyRecords as verifyRecordsPure, } from "./lifecycle-ops.js";
 import { collectPartitionOntologySources, expandTypes, resolveOntologySources, } from "./ontology.js";
-import { buildAnnotationRevision, hasEffectiveAnnotationChanges, isIdentityAlias, mergeEvidence, planRelink, relinkRequestId, } from "./structured-ops.js";
+import { buildAnnotationRevision, evidenceKey, hasEffectiveAnnotationChanges, isIdentityAlias, mergeEvidence, planRelink, relinkRequestId, } from "./structured-ops.js";
 import { projectOntologyView, } from "../ontology/view.js";
 import { ARTIFACT_MAX_BYTES, PublicationFiles, publishNonOverwriting, } from "./publication-files.js";
 import { VaultScanner } from "./scanner.js";
@@ -1401,7 +1401,7 @@ export class VaultStorage {
         const afterLinks = linkTargets(preview.records, active);
         const landed = preview.records.find((record) => record.id === destinationId);
         if (!landed.body.endsWith(text) ||
-            carried.some((citation) => !(landed.metadata.evidence ?? []).some((candidate) => sameCitation(candidate, citation)))) {
+            carried.some((citation) => !(landed.metadata.evidence ?? []).some((candidate) => evidenceKey(candidate) === evidenceKey(citation)))) {
             throw new Error("Extraction verification failed; no publication accepted.");
         }
         verifyMovedLinks(moved, {
@@ -1418,7 +1418,7 @@ export class VaultStorage {
         const report = {
             sourceId: source.id,
             destinationId,
-            heading,
+            heading: truncateUtf16Safe(heading, 200),
             movedChars: section.end - section.start,
             carriedEvidence: carried.length,
             relinkedClaims: claims.length,

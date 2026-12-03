@@ -35,7 +35,6 @@ import {
   carryLinks,
   linkTargets,
   relinkClaim,
-  sameCitation,
   sectionEvidence,
   verifyMovedLinks,
 } from "./page-extract.js";
@@ -94,6 +93,7 @@ import {
 } from "./ontology.js";
 import {
   buildAnnotationRevision,
+  evidenceKey,
   hasEffectiveAnnotationChanges,
   isIdentityAlias,
   mergeEvidence,
@@ -2289,7 +2289,9 @@ export class VaultStorage {
       !landed.body.endsWith(text) ||
       carried.some(
         (citation) =>
-          !(landed.metadata.evidence ?? []).some((candidate) => sameCitation(candidate, citation)),
+          !(landed.metadata.evidence ?? []).some(
+            (candidate) => evidenceKey(candidate) === evidenceKey(citation),
+          ),
       )
     ) {
       throw new Error("Extraction verification failed; no publication accepted.");
@@ -2314,7 +2316,7 @@ export class VaultStorage {
     const report: ExtractSectionReport = {
       sourceId: source.id,
       destinationId,
-      heading,
+      heading: truncateUtf16Safe(heading, 200),
       movedChars: section.end - section.start,
       carriedEvidence: carried.length,
       relinkedClaims: claims.length,

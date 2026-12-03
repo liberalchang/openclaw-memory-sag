@@ -31,7 +31,8 @@ export function toRememberInput(input) {
     };
 }
 const normalize = (value) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-function evidenceKey(evidence) {
+/** Stable merge identity for retained evidence: path, hash, and range (quote excluded). */
+export function evidenceKey(evidence) {
     return [
         evidence.path,
         evidence.sha256,

@@ -173,7 +173,15 @@ type LinkIndex = {
   byName: Map<string, Set<LinkRecord>>;
 };
 
+// Normalized lookup tables for one candidate list, built once per array instead of
+// normalizing every candidate for every link.
+const indexes = new WeakMap<LinkRecord[], LinkIndex>();
+
 function linkIndex(records: LinkRecord[]): LinkIndex {
+  const cached = indexes.get(records);
+  if (cached) {
+    return cached;
+  }
   const index: LinkIndex = { byPath: new Map(), byId: new Map(), byName: new Map() };
   const add = (map: Map<string, Set<LinkRecord>>, key: string, record: LinkRecord) => {
     let set = map.get(key);
@@ -193,6 +201,7 @@ function linkIndex(records: LinkRecord[]): LinkIndex {
       add(index.byName, normalize(name), record);
     }
   }
+  indexes.set(records, index);
   return index;
 }
 
