@@ -258,17 +258,26 @@ declare module "openclaw/plugin-sdk/control-ui" {
     icon?: string;
   };
 
+  export type ControlUiViewHandle =
+    | (() => void)
+    | {
+        update?: (nextContext: ControlUiViewContext) => void;
+        focus?: () => void;
+        dispose?: () => void;
+      }
+    | void;
+
   export type ControlUiPage = {
     id: string;
     label: string;
-    mount: (container: HTMLElement, initialContext: ControlUiViewContext) => (() => void) | void;
+    mount: (container: HTMLElement, initialContext: ControlUiViewContext) => ControlUiViewHandle;
   };
 
   export type ControlUiPanel = {
     id: string;
     label: string;
     icon?: string;
-    mount: (container: HTMLElement, initialContext: ControlUiViewContext) => (() => void) | void;
+    mount: (container: HTMLElement, initialContext: ControlUiViewContext) => ControlUiViewHandle;
   };
 
   export type ControlUiHost = {
@@ -276,6 +285,7 @@ declare module "openclaw/plugin-sdk/control-ui" {
     ui: {
       registerNavigation: (nav: ControlUiNavigation) => () => void;
       registerPage: (page: ControlUiPage) => () => void;
+      registerPanel?: (panel: ControlUiPanel) => () => void;
       registerSessionPanel?: (panel: ControlUiPanel) => () => void;
       onLocaleChange?: (listener: (locale: string) => void) => () => void;
     };

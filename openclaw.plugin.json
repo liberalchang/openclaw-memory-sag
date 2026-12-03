@@ -44,26 +44,126 @@
     ]
   },
   "toolMetadata": {
-    "sag_search": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_lookup": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_record": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_records": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_connections": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_status": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_library_list": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_library_read": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_library_attach": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_library_attach_file": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_remember": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_save_page": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_edit_body": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_attach": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_attach_file": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_evidence_read": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_correct": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_withdraw": { "profiles": ["coding"], "sideEffecting": true },
-    "sag_history": { "profiles": ["coding"], "sideEffecting": false },
-    "sag_mutation": { "profiles": ["coding"], "sideEffecting": false }
+    "sag_search": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_lookup": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_record": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_records": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_connections": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_status": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_library_list": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_library_read": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_library_attach": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_library_attach_file": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_remember": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_save_page": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_edit_body": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_attach": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_attach_file": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_evidence_read": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_correct": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_withdraw": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": true
+    },
+    "sag_history": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    },
+    "sag_mutation": {
+      "profiles": [
+        "coding"
+      ],
+      "sideEffecting": false
+    }
   },
   "configSchema": {
     "type": "object",
@@ -409,5 +509,11 @@
         }
       }
     }
+  },
+  "controlUi": {
+    "entry": "dist/control-ui/f25cdab468acb2b89b1fc00af856890cc64d230260bd362f2aa71d0991854123/index.js",
+    "styles": [
+      "dist/control-ui/f25cdab468acb2b89b1fc00af856890cc64d230260bd362f2aa71d0991854123/index.css"
+    ]
   }
 }
