@@ -101,6 +101,19 @@ async function storedAnswer(stored, slug) {
       slug + ": the answer was saved to a file the CLI did not name",
     );
   }
+  const outputRoot = path.resolve(CLI_OUTPUT_DIR);
+  const relative = path.relative(outputRoot, path.resolve(file));
+  if (
+    relative === "" ||
+    relative === ".." ||
+    relative.startsWith(".." + path.sep) ||
+    path.isAbsolute(relative)
+  ) {
+    throw new ReadError(
+      "gmail-error",
+      slug + ": the CLI saved the answer outside its output folder",
+    );
+  }
   let answer;
   try {
     answer = JSON.parse(await readFile(file, "utf8"));

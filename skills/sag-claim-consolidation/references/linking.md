@@ -13,10 +13,10 @@ Enumerate exactly one starting set:
 - **One page.** List its current claims with
   `sag_connections` `id` and `direction: "claims"`; each row carries the
   claim's text, kind, day, linked page titles and 16-character hash. Follow
-  `nextOffset` with the same filters. Restart when `snapshot` changes, at most
-  twice: your own and other sessions' writes change it, so after that continue
-  with the latest complete listing and catch new claims when you enumerate
-  again at the end. On a hub, group from the rows and work one group at a time;
+  `nextOffset` with the same filters. Other sessions' writes can change the
+  listing; if the rows you have seen no longer match `total`, continue with the
+  latest complete listing and catch new claims when you enumerate again at the
+  end. On a hub, group from the rows and work one group at a time;
   do not read every claim in full up front.
 - **One subject, optionally since a date.** When the subject has a page, list
   its claims with `sag_timeline` `entity`, `timeField: "recorded_at"`

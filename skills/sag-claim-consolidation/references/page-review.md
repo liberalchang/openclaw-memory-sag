@@ -13,8 +13,8 @@ sessions, wait for their results and give the report yourself.
 
 ## 1. Read
 
-Read the whole body: follow the top-level `nextOffset` with `offset` until it
-is absent, and compare the hash across chunks. Keep the revision and hash. List
+Read the whole body with one `sag_record` call; it returns the full body. Keep
+the revision and hash. List
 the page's claims ([linking](linking.md), One page). On a page with hundreds of
 claims, read the newest first (`sag_timeline` with `entity` and
 `timeField: "recorded_at"`, or the rows' days), then older ones by group.

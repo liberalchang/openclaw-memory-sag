@@ -33,17 +33,16 @@ edit.
   `sag_record` content read, the replacement, a reason and the
   vault/revision/hash/ontology fences. Equal offsets insert; empty replacement
   deletes.
-- Full replacement: read the entire body first (follow `nextOffset` with
-  `offset`; compare hashes across pages). Never edit from a truncated read.
+- Full replacement: read the entire body first with one `sag_record` call,
+  which returns the whole body. Never edit from a partial or paraphrased read.
 - The record read includes domain fields, aliases, tags and dependencies; send
   the complete set you want when changing one. Preserve unrelated prose and
-  metadata. If the read's `omitted` lists `metadata.fields`, the fields were
-  too large to return: omit `fields` so they are preserved.
+  metadata.
 
 ## Page budgets
 
-A page body may hold 12,000 characters (one default `sag_record` read) if
-it is a hub, one of the most-linked pages in the store, and 24,000 otherwise.
+A page body may hold 12,000 characters if it is a hub, one of the
+most-linked pages in the store, and 24,000 otherwise.
 Claims have no budget.
 
 - A write that would grow a body past its budget saves nothing and returns a

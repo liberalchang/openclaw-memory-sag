@@ -7,22 +7,23 @@ expectations from your plan, never copied from saved output:
 
 - `expectedRevision`/`expectedHash` from receipts (a full hash or a row's
   16-character prefix).
-- `owner`, `due_at`, `occurred_at`, `source_page`, `from`, `to`, `label`
+- `owner`, `occurred_at`, `source_page`, `from`, `to`, `label`
   compare exactly; `null` asserts absence; omitted skips.
 - `expectedEntities`/`expectedDependencies`: required members (extras allowed).
-- `records[].expectedEntities` plus `sag_connections` link checks: authored links to intended IDs. List both pages
-  when both directions are required.
+
+It checks metadata and typed memberships only; it does not resolve authored
+links. List `sag_connections` rows and compare them with the intended IDs
+yourself, page by page, following `nextOffset`.
 
 It returns exceptions only. Follow `nextOffset` with the same records and
 snapshot; restart if the snapshot changes. Passed checks need no structural
 readback.
 
-## 2. Investigate exceptions only
+## 2. Investigate exceptions and links
 
-- A failed `sag_connections` link check names the link that does not resolve. Fix the
-  target in the body and verify again.
-- `sag_connections` with `links`/`backlinks` for missing neighbors.
-  Follow `nextOffset`; restart if `snapshot` changes.
+- Read `sag_connections` `links`/`backlinks` rows for each published page and
+  compare them with the intended stable IDs; follow `nextOffset`. A missing or
+  ambiguous row names the link to fix in the body.
 
 ## 3. Semantic review: read only what needs judgment
 
@@ -30,16 +31,16 @@ Structure passing does not prove meaning. Review:
 
 - Prose you wrote: does it say what the source says, with readable citations?
 - Quotes and attributions: read the cited lines with
-  `sag_evidence_read({id, path, sha256, startLine, endLine})`; follow
-  `nextCursor`. `evidence.verified` checks bytes, not truth or speaker identity.
+  `sag_evidence_read({id, path, sha256, startLine, endLine})`;
+  `verification.hashMatches` checks bytes, not truth or speaker identity.
 
 Keep reads bounded: read identity with `sag_record` and cited passages with
 `sag_evidence_read`. Don't fetch every body or original just to confirm
 publication; review prose from the drafts you published, and read a saved body
 only when a check fails or an existing page's merged result needs judgment.
 
-Retrieval: confirm one exact lookup and one distinctive keyword search. An
-unavailable index (`total: null`) is not an empty vault.
+Retrieval: confirm one exact lookup and one distinctive keyword search. A
+`degraded: true` search result is not an empty vault.
 
 ## 4. Report
 

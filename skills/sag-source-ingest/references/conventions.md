@@ -16,7 +16,7 @@ separate ingestion engine.
   A request to save to Memory SAG does not authorize editing
   USER.md, MEMORY.md, skills, schedulers, or another conversation's records.
 - Before authoring, discover types with `sag_ontology({})`, then inspect
-  `{"view":"definitions","name":"<type>"}`. Follow `nextOffset` as needed.
+  `{"view":"definitions","name":"<type>"}`. Follow the catalog's `nextOffset` as needed.
   Use the canonical definition name for writes, not a search alias. Choose by
   subject, with `meeting` for a meeting and `note` for an ordinary capture when
   those types exist. The backend chooses the directory and stable record ID.
@@ -86,7 +86,7 @@ separate ingestion engine.
   in conversation. Use `sag_lookup` only when the exact record ID, full
   title or declared alias is already known; a familiar entity name is not
   necessarily its stored title or alias. Lookup does not perform keyword search.
-  If lookup returns `missing`, search with grep before treating the identity as
+  If lookup returns no `items`, search with `mode: "match"` before treating the identity as
   unresolved or creating a new page. Inspect candidates with `sag_record`.
   A matching name or email domain is a candidate, not proof. Never select the
   first ambiguous hit.
@@ -132,21 +132,19 @@ separate ingestion engine.
 
 ### Verification and reporting
 
-- First run `sag_lifecycle` over all published IDs (up to 100/call), using
-  receipt revision/hash and independently supplied owner/due/occurrence,
-  `source_page`, `from`, `to` and `label` expectations. Supply `expectedEntities`
+- First run `sag_lifecycle` (`action: "verify"`) over all published IDs (up to
+  100/call), using receipt revision/hash and independently supplied owner,
+  occurrence, `source_page`, `from`, `to` and `label` expectations. Supply `expectedEntities`
   and `expectedDependencies` for required memberships (extra associations are
-  allowed), and `records[].expectedEntities` plus `sag_connections` link checks for authored links to intended
-  stable IDs. Optional `href` selects the resolver's exact href; wikilinks use
-  `#wiki=` plus the encoded target. Include both pages when both authored
-  directions are required. Derive expectations from the intended source-grounded
+  allowed). Derive expectations from the intended source-grounded
   work, never by copying the saved output under test.
-  `null` asserts absence; omission skips a comparison. It validates all retained
-  evidence and references, current eligibility and reconciled indexing, returning
-  exceptions only. Follow `nextOffset` with the same records and returned snapshot.
-  A changed snapshot means restart. This replaces repetitive structural readbacks,
-  including supplied link-target identity checks, not source reading or semantic
-  checks. Investigate exceptions before marking complete.
+  `null` asserts absence; omission skips a comparison. It checks record metadata,
+  entity/dependency memberships and endpoint fields, returning exceptions only.
+  Follow `nextOffset` with the same records and returned snapshot. A changed
+  snapshot means restart. It does not resolve authored page links; compare
+  `sag_connections` rows yourself (below). This replaces repetitive structural
+  readbacks, not source reading or semantic checks. Investigate exceptions
+  before marking complete.
 - For identity/revision checks use `sag_record({id})`. It returns identity,
   revision, full hash, aliases, tags, dependencies, domain fields and linked
   pages, without evidence.
@@ -155,13 +153,14 @@ separate ingestion engine.
 - Inspect substantive saved prose with `sag_record`. Read cited passages with
   `sag_evidence_read`, which verifies the retained bytes and locators; a preview
   is not the complete source.
-- Check intended inline page links with `sag_lifecycle` (`action: "verify"`, `expectedEntities`) plus `sag_connections` link checks; a
-  failure names the link whose target is missing or ambiguous. Repair it using
-  the intended stable ID, not merely a matching label.
+- Check intended inline page links by listing `sag_connections` `links` rows
+  for each page and comparing them with the intended stable IDs. A missing or
+  ambiguous row names the link to repair; use the intended stable ID, not merely
+  a matching label.
 - For graph discovery or failed checks, inspect
   `sag_connections({id, direction: "links"})` and
   `sag_connections({id, direction: "backlinks"})` for the expected distinct
-  neighbors. Follow `nextOffset`; restart if `snapshot` changes between pages.
+  neighbors. Follow `nextOffset`; keep the same filters across pages.
   Connections default to one row per connection: ID, revision, 16-character
   hash, title/type, and for claims their text, day, linked page titles and
   source, without evidence. Keep filters unchanged across pages. Read
@@ -169,20 +168,23 @@ separate ingestion engine.
   A source → entity link gives the entity a derived backlink. An entity's
   Timeline comes from its relationship with the source, not from links. Do not
   write generated References/Referenced by lists into page bodies. Check typed claims/relationships separately; navigation is not evidence.
-  Successful expected-link/endpoint checks do not need duplicate graph reads
-  solely to reconfirm structure; saved contextual prose still needs review.
+  Successful endpoint checks do not need duplicate graph reads solely to
+  reconfirm structure; link rows still need manual comparison, and saved
+  contextual prose still needs review.
 - Read the saved prose for readable citations and absence of redundant Sources
   appendices. Verify original retention and exact evidence independently: a
   resolved page link alone does not establish that its citation is supported.
-- Evidence is verified unless marked `verified: false`. Verification covers
-  bytes/locators, not the truth of a claim or the correctness of a speaker
-  identification. Read the cited passage too. Download
-  full originals with `sag_evidence_read({id,path,sha256,offset})`, following
-  `nextOffset` until null when the preview is insufficient.
-- `sag_lifecycle` (`action: "verify"`) checks keyword-index membership. Use exact lookup or a distinctive
-  keyword when evaluating retrieval quality beyond structural membership. Failed retrieval
-  (`index.state: unavailable`, `total: null`) is not an empty vault; incomplete
-  coverage is not proof of absence. Use diagnostics when warranted.
+- An evidence anchor's `state` covers bytes/locators, not the truth of a
+  claim or the correctness of a speaker identification. Read the cited
+  passage too. Read
+  full originals with `sag_evidence_read({id,path,sha256,offset,maxChars})`,
+  advancing `offset` by the returned text length while more of the original is
+  needed.
+- `sag_lifecycle` (`action: "verify"`) does not check keyword-index membership.
+  Use `sag_lookup` or a distinctive `sag_search` query when evaluating retrieval
+  quality. A degraded search (`degraded: true`, with `degradedReason`) is not an
+  empty vault; incomplete coverage is not proof of absence. Use `sag_ontology`
+  diagnostics when warranted.
 - Report created/updated/reused pages with readable linked titles using the
   chat-link contract above when available; keep IDs and paths out of the primary
   reading flow unless needed for disambiguation or requested. Do not invent
@@ -200,8 +202,8 @@ timing is not a real model-driven ingestion benchmark.
 
 ### Targeted retained passages
 
-Read source support through sag_evidence_read using an observed record
-id/path/sha256, optionally inclusive startLine/endLine. Continue nextCursor until
-null to complete the passage, including long single lines. Record evidence-list
-pagination is separate from excerpt completeness. Byte/hash verification is not
-semantic review; retain independent source interpretation and attribution checks.
+Read source support through `sag_evidence_read` using an observed record
+id/path/sha256, optionally inclusive startLine/endLine. Advance `offset` by the
+returned text length to read a passage longer than one response, including long
+single lines. Byte/hash verification is not semantic review; retain independent
+source interpretation and attribution checks.

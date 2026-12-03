@@ -24,7 +24,7 @@ directly or change configuration to work around it.
   spelling variants; a nonzero hit count is not an answer until you read the page.
   Use `mode: "match"` for exact literal or regex line matching.
 - `sag_lookup` resolves only an exact record ID, full title or declared
-  alias. On `missing`, search with `mode: "match"` before concluding nothing exists.
+  alias. When no `items` match, search with `mode: "match"` before concluding nothing exists.
 - Inspect candidates with `sag_record`. A matching name or email domain is a
   candidate, not proof. Never pick the first ambiguous hit.
 - Use stable IDs in tool calls. Filenames are slugs and can change.

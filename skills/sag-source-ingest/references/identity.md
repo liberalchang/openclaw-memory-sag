@@ -12,9 +12,9 @@ when Memory SAG or the source already says.
 1. Exact lookup first. If the source has a stable account ID, `sag_lookup`
    its namespaced alias (`email:<address>`, `github:<login>`, `discord:<user id>`,
    `slack:<user id>`); one key on two pages means a duplicate. Otherwise
-   `sag_lookup` the full name or known alias. `found` is a candidate:
-   confirm it with `sag_record({id})`.
-2. Only on `missing` or `ambiguous`, `sag_search` with the expected `type`
+   `sag_lookup` the full name or known alias. Each returned `items` row is a
+   candidate: confirm it with `sag_record({id})`.
+2. Only when `items` is empty or ambiguous, `sag_search` with the expected `type`
    and a small `limit` (about 5); try spelling variants and synonyms. A hit
    count is not an answer; confirm candidates with a summary read. Read a full
    body only for a page you will update, once.
@@ -45,7 +45,7 @@ assertion, an invite list. Keep ambiguous candidates separate.
   aliases and the body, so don't rewrite the page to add one. A rejection naming
   another page that has the key means a duplicate: merge, don't force it.
 - Two pages confirmed as one entity: `sag_lifecycle` `action: "merge"` (see `sag-correct`).
-  A lookup with `redirectedFrom` found a merged page; use the returned ID.
+  A lookup after a merge resolves to the surviving page; use its returned ID.
 - For chat authors, use provider-scoped stable author IDs across display-name
   changes. Don't create another profile for an already resolved handle.
 - Source context, employment and speaker identity are distinct. A company name in

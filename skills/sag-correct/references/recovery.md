@@ -39,4 +39,4 @@ was published, stop that item rather than risk a duplicate.
 
 `sag_publish_batch` is atomic per batch only. There is no whole-workflow
 rollback, semantic dedup or extraction-job resume. Request `sag_mutation`
-files only when needed (at most 3 per call; follow `nextOffset`).
+and inspect the returned `receipt` and `files` only when needed.

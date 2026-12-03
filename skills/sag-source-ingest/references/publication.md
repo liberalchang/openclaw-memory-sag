@@ -88,7 +88,7 @@ reuse its receipt, and do not promise automatic garbage collection.
 2. `sag_source_check` for a stable provider/key and exact original hash;
    `sag_search` to discover existing entities and legacy outputs, or
    `sag_lookup` only for already-known exact record IDs, full titles or
-   declared aliases (fall back to grep on `missing`). Inspect records and bounded
+   declared aliases (fall back to `sag_search` with `mode: "match"` when no item matches). Inspect records and bounded
    `sag_connections`. Do not confuse source identity with speaker identity.
 3. `sag_attach_file` transfers a host-workspace original without model-visible
    bytes; `sag_attach` uploads programmatic chunks and
@@ -214,8 +214,8 @@ multi-record journal operation. Keep dependent calls sequential
   an item was published, stop that item rather than create a possible duplicate.
   `sag_publish_batch` provides a bounded multi-record logical publication,
   not whole-workflow atomicity, rollback, semantic dedup or extraction-job resume.
-  For recovery material request `sag_mutation` files only when needed and
-  follow `nextOffset` (at most 3 files/call).
+  For recovery material, request `sag_mutation` and inspect the returned
+  `receipt` and `files` entries only when needed.
 
 ## Supported structured assertions
 
@@ -320,7 +320,7 @@ Before creating on a rerun:
 1. Resolve the source page by source ID/hash/content. Inspect its
    `sag_connections({id, direction: "dependents"})` and relevant entities'
    `claims` plus `incoming`/`outgoing` edges. Follow `nextOffset` with unchanged
-   filters; restart a paginated read if `snapshot` changes.
+   filters; keep the same filters across pages.
 2. Read candidate metadata, evidence and lifecycle. Compare assertion meaning,
    speaker, qualifications, event/date, entity IDs, and original evidence. For
    relationships compare directed endpoints, label and evidential context, not
