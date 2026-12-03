@@ -99,7 +99,7 @@
 5. 在干净环境（Windows 与 Linux 各一）执行 `openclaw plugins install openclaw-memory-sag-0.2.0.tgz`，确认无需 C/C++/Rust/Python 工具链。
 6. 冒烟检查：Control UI 可打开 Recent / Browse / Library / Search / Explore / Scribes / Settings（含 Maintenance）；中英文切换正常；Vault 写操作经 Ask 对话框。
 7. 发布至 ClawHub，并附上本清单中的已知限制。
-8. 发布后回填 `CHANGELOG`/发布说明与 ClawHub 版本记录。
+8. 发布后回填发布说明与 ClawHub 版本记录。
 
 ---
 

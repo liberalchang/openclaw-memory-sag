@@ -16,7 +16,7 @@ The following Phase 2 modules are ported or adapted from that release into TypeS
 
 - **Scribes:** `scribes-catalog`, `scribes-state`, `scribes-actions`, `scribe-run-history`, `cron`, `scribe-mail-fields`, and `scribe-slack-fields` (ported under `src/scribes/` with a local `host.request` adapter).
 - **Lifecycle & maintenance:** `supersede`, `merge`, `merge-write`, `relink`, `page-extract`, `maintenance`, and `chronicle` (ported under `src/vault/`, `src/chronicle/`, and `src/maintenance/`).
-- **Skills:** the six `knowledge-*` Skills adapted as `sag-entities`, `sag-meeting-ingest`, `sag-source-ingest`, `sag-claim-consolidation`, `sag-correct`, and `sag-automation`, including their `SKILL.md`, `references/`, and the `source-ingest` normalization scripts (`scripts/*.mjs`).
+- **Skills:** the six `knowledge-*` Skills adapted as `sag-entities`, `sag-meeting-ingest`, `sag-source-ingest`, `sag-claim-consolidation`, `sag-correct`, and `sag-automation`, including their `SKILL.md`, `references/` where present, and the `source-ingest` normalization scripts (`scripts/*.mjs`).
 
 Ontology taxonomy and composition semantics in `ontologies/memory-sag-default.yaml` and subject inference patterns trace back to `gbrain` (https://github.com/garrytan/gbrain).
 

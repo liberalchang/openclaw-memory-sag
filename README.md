@@ -19,7 +19,7 @@ Evidence-backed structured memory (`Vault`) and user-level shared external docum
 
 ## Phase 2 (v0.2.0)
 
-Phase 2 aligns the plugin with the full OpenClaw `knowledge` surface and adds a local Explore graph. No new dependencies were introduced.
+Phase 2 aligns the plugin with much of the OpenClaw `knowledge` surface and adds a local Explore graph. No new dependencies were introduced.
 
 - **Explore graph** — `sag_explore` returns similar Vault/Library documents with shared terms; `sag_explore_evidence` returns the co-occurring source passages for a selected graph edge. The Control UI renders a lightweight native Canvas force-directed graph (top 100 nodes on first load, no pagination).
 - **Chronicle & temporal index** — `sag_timeline`, `sag_chronicle_day`, `sag_chronicle_since`, and `sag_chronicle_last_seen` group records by `occurred_at` / `recorded_at` with day boundaries and timezone handling.
