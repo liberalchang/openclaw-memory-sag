@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import {
   existsSync,
   lstatSync,
@@ -122,6 +123,53 @@ async function drainGitHistory(vaultId: string, stateDir: string): Promise<void>
   } finally {
     db.close();
   }
+}
+
+type TarEntry = {
+  name: string;
+  type?: "0" | "5" | "2";
+  data?: string;
+  linkname?: string;
+};
+
+function tarHeader(name: string, type: string, size: number, linkname: string): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name.slice(0, 100), 0, "utf8");
+  header.write("0000644\0", 100, "ascii");
+  header.write("0000000\0", 108, "ascii");
+  header.write("0000000\0", 116, "ascii");
+  header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, "ascii");
+  header.write(
+    `${Math.floor(Date.now() / 1000).toString(8).padStart(11, "0")}\0`,
+    136,
+    "ascii",
+  );
+  header.fill(0x20, 148, 156);
+  header.write(type, 156, "ascii");
+  header.write(linkname.slice(0, 100), 157, "utf8");
+  header.write("ustar\0", 257, "ascii");
+  header.write("00", 263, "ascii");
+  let checksum = 0;
+  for (const byte of header) {
+    checksum += byte;
+  }
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
+  return header;
+}
+
+function makeTarGz(entries: TarEntry[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const type = entry.type ?? "0";
+    const data = Buffer.from(entry.data ?? "", "utf8");
+    blocks.push(tarHeader(entry.name, type, type === "0" ? data.length : 0, entry.linkname ?? ""));
+    if (type === "0") {
+      blocks.push(data);
+      blocks.push(Buffer.alloc((512 - (data.length % 512)) % 512));
+    }
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
 }
 
 describe("backup and restore scripts", () => {
@@ -257,12 +305,14 @@ describe("backup and restore scripts", () => {
       schemaVersion: number;
       sqliteSnapshotMethod: string;
       hasConfig: boolean;
-      stores: Array<{ vaultId: string; gitHead: string | null }>;
+      stores: Array<{ vaultId: string; hasGit: boolean; gitHead: string | null }>;
     };
     expect(manifest.schemaVersion).toBe(1);
-    expect(manifest.sqliteSnapshotMethod).toMatch(/^(sqlite3|node-vacuum|raw-copy)$/);
+    expect(manifest.sqliteSnapshotMethod).not.toBe("raw-copy");
+    expect(manifest.sqliteSnapshotMethod).toMatch(/^(sqlite3|node-vacuum)$/);
     expect(manifest.hasConfig).toBe(true);
     expect(manifest.stores.map((store) => store.vaultId)).toEqual([vaultId]);
+    expect(manifest.stores[0]!.hasGit).toBe(true);
     expect(typeof manifest.stores[0]!.gitHead).toBe("string");
     expect(manifest.stores[0]!.gitHead).toMatch(/^[a-f0-9]{40}$/);
   }, 60_000);
@@ -329,6 +379,151 @@ describe("backup and restore scripts", () => {
     expect(
       readdirSync(targetState).some((name) => name.startsWith("memory-sag.pre-restore.")),
     ).toBe(true);
+
+    const repeated = runScript("scripts/restore.sh", [
+      "--archive",
+      toPosix(archive),
+      "--state-dir",
+      toPosix(targetState),
+      "--force",
+    ]);
+    expect(repeated.status, repeated.stderr).toBe(0);
+    const preserved = readdirSync(targetState).filter((name) =>
+      name.startsWith("memory-sag.pre-restore."),
+    );
+    expect(preserved.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(preserved).size).toBe(preserved.length);
+  }, 60_000);
+
+  it("snapshots an online WAL database consistently", () => {
+    const walState = path.join(root, "wal-state");
+    const walRoot = path.join(walState, "memory-sag");
+    mkdirSync(walRoot, { recursive: true });
+    writeFileSync(path.join(walRoot, "registry.id"), "wal-sentinel-id", "utf8");
+
+    const dbPath = path.join(walRoot, "registry.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode=WAL");
+    db.exec("CREATE TABLE wal_data(value TEXT)");
+    db.prepare("INSERT INTO wal_data VALUES (?)").run("alpha");
+    db.prepare("INSERT INTO wal_data VALUES (?)").run("beta");
+
+    const walOut = path.join(root, "wal-out");
+    const backup = runScript("scripts/backup.sh", [
+      "--state-dir",
+      toPosix(walState),
+      "--no-config",
+      "--out-dir",
+      toPosix(walOut),
+    ]);
+    expect(backup.status, backup.stderr).toBe(0);
+    db.close();
+
+    const walArchive = path.join(
+      walOut,
+      readdirSync(walOut).find((name) => /^memory-sag-backup-.*\.tar\.gz$/.test(name))!,
+    );
+    const manifest = JSON.parse(
+      bashEval('tar -xOzf "$1" ./manifest.json', [toPosix(walArchive)]),
+    ) as { sqliteSnapshotMethod: string };
+    expect(manifest.sqliteSnapshotMethod).not.toBe("raw-copy");
+
+    const walTarget = path.join(root, "wal-target");
+    const restore = runScript("scripts/restore.sh", [
+      "--archive",
+      toPosix(walArchive),
+      "--state-dir",
+      toPosix(walTarget),
+    ]);
+    expect(restore.status, restore.stderr).toBe(0);
+
+    const restoredRoot = path.join(walTarget, "memory-sag");
+    expect(existsSync(path.join(restoredRoot, "registry.sqlite-wal"))).toBe(false);
+    expect(existsSync(path.join(restoredRoot, "registry.sqlite-shm"))).toBe(false);
+
+    const restored = new DatabaseSync(path.join(restoredRoot, "registry.sqlite"));
+    try {
+      const integrity = restored.prepare("PRAGMA integrity_check").get() as {
+        integrity_check: string;
+      };
+      expect(integrity.integrity_check).toBe("ok");
+      const count = restored.prepare("SELECT COUNT(*) AS n FROM wal_data").get() as { n: number };
+      expect(Number(count.n)).toBe(2);
+    } finally {
+      restored.close();
+    }
+  }, 60_000);
+
+  it("rejects archives with traversal or link entries", () => {
+    const manifest = JSON.stringify({
+      schemaVersion: 1,
+      sqliteSnapshotMethod: "node-vacuum",
+      hasConfig: false,
+      stores: [],
+      fileCount: 1,
+    });
+    const base: TarEntry[] = [
+      { name: "./manifest.json", data: manifest },
+      { name: "./memory-sag/registry.id", data: "evil-id" },
+    ];
+
+    const traversal = path.join(root, "traversal.tar.gz");
+    writeFileSync(
+      traversal,
+      makeTarGz([...base, { name: "../escape.txt", data: "escaped" }]),
+    );
+    const traversalTarget = path.join(root, "traversal-target");
+    const traversalResult = runScript("scripts/restore.sh", [
+      "--archive",
+      toPosix(traversal),
+      "--state-dir",
+      toPosix(traversalTarget),
+    ]);
+    expect(traversalResult.status).not.toBe(0);
+    expect(traversalResult.stderr).toMatch(/parent-directory|unsafe archive path/);
+    expect(existsSync(path.join(traversalTarget, "memory-sag"))).toBe(false);
+
+    const linkArchive = path.join(root, "link.tar.gz");
+    writeFileSync(
+      linkArchive,
+      makeTarGz([...base, { name: "./evil-link", type: "2", linkname: "/etc/passwd" }]),
+    );
+    const linkTarget = path.join(root, "link-target");
+    const linkResult = runScript("scripts/restore.sh", [
+      "--archive",
+      toPosix(linkArchive),
+      "--state-dir",
+      toPosix(linkTarget),
+    ]);
+    expect(linkResult.status).not.toBe(0);
+    expect(linkResult.stderr).toMatch(/link entry|symbolic or hard links/);
+    expect(existsSync(path.join(linkTarget, "memory-sag"))).toBe(false);
+  }, 60_000);
+
+  it("refuses a target path that is a file unless --force is given", () => {
+    const fileState = path.join(root, "file-state");
+    mkdirSync(fileState, { recursive: true });
+    const targetFile = path.join(fileState, "memory-sag");
+    writeFileSync(targetFile, "not a directory", "utf8");
+
+    const refused = runScript("scripts/restore.sh", [
+      "--archive",
+      toPosix(archive),
+      "--state-dir",
+      toPosix(fileState),
+    ]);
+    expect(refused.status).not.toBe(0);
+    expect(readFileSync(targetFile, "utf8")).toBe("not a directory");
+
+    const forced = runScript("scripts/restore.sh", [
+      "--archive",
+      toPosix(archive),
+      "--state-dir",
+      toPosix(fileState),
+      "--force",
+    ]);
+    expect(forced.status, forced.stderr).toBe(0);
+    expect(lstatSync(targetFile).isDirectory()).toBe(true);
   }, 60_000);
 
   it("rejects a tampered archive or checksum without touching the target", () => {
@@ -396,6 +591,7 @@ describe("backup and restore scripts", () => {
       "--dry-run",
     ]);
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/Would restore config/);
     expect(existsSync(path.join(dryState, "memory-sag"))).toBe(false);
   }, 60_000);
 });
