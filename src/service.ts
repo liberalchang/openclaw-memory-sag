@@ -1755,8 +1755,10 @@ export function createMemorySagService(
       if (!initialized) {
         throw new Error("Store is not initialized; conversation finish requires an existing Vault.");
       }
-      return runOnStore(access, (client, pinned) =>
-        client.finishConversation(pinned, input),
+      return maybeProject(
+        context,
+        "scribe_finish_conversation",
+        await runOnStore(access, (client, pinned) => client.finishConversation(pinned, input)),
       );
     },
 
