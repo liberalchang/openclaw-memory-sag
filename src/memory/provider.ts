@@ -45,6 +45,19 @@ function buildAnchorCitations(anchors: readonly EvidenceAnchorRow[]) {
  * enforces `pinPrincipal` revocation, supports 1-based line `get()` (<= 200 lines) with
  * 5-state anchor citations, and leaks zero content for `purpose: "status"`.
  */
+/**
+ * Host-validated capability declaration (2026.12.1 contract). Mirrors what the
+ * handles below actually implement: memory-sourced hits, offset pagination,
+ * trigger/project candidates, no project filter, no write-through store.
+ */
+const PROVIDER_CAPABILITIES = {
+  sources: ["memory"],
+  pagination: true,
+  candidates: ["trigger", "project"],
+  projectFilter: false,
+  store: false,
+};
+
 export function createMemorySagProviderRuntime(
   stores: Stores,
   federated: FederatedSearchEngine,
@@ -91,6 +104,8 @@ export function createMemorySagProviderRuntime(
         );
         return {
           provider: {
+            capabilities: PROVIDER_CAPABILITIES,
+            async close() { },
             async search() {
               return {
                 hits: [],
@@ -129,6 +144,8 @@ export function createMemorySagProviderRuntime(
 
       return {
         provider: {
+          capabilities: PROVIDER_CAPABILITIES,
+          async close() { },
           async search(req) {
             access.assertCurrent();
             const query = typeof req.query === "string" ? req.query : "";

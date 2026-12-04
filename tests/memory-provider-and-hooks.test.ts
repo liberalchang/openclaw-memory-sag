@@ -441,12 +441,31 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       });
       const runtime = createMemorySagProviderRuntime(stores, federated);
 
+      // Host 2026.12.1 rejects a handle missing close() or capabilities.
+      const expectHostValidHandle = (provider: any) => {
+        expect(typeof provider.search).toBe("function");
+        expect(typeof provider.get).toBe("function");
+        expect(typeof provider.health).toBe("function");
+        expect(typeof provider.close).toBe("function");
+        const caps = provider.capabilities;
+        expect(Array.isArray(caps?.sources)).toBe(true);
+        expect(caps.sources.length).toBeGreaterThan(0);
+        expect(caps.sources.every((s: string) => s === "memory" || s === "sessions")).toBe(true);
+        expect(typeof caps.pagination).toBe("boolean");
+        expect(Array.isArray(caps.candidates)).toBe(true);
+        expect(caps.candidates.every((c: string) => c === "trigger" || c === "project")).toBe(true);
+        expect(typeof caps.projectFilter).toBe("boolean");
+        expect((caps.candidates.length > 0) === (typeof provider.candidates === "function")).toBe(true);
+        expect((caps.store === true) === (typeof provider.store === "function")).toBe(true);
+      };
+
       // 1. purpose: "status" does not create store on disk and leaks zero content
       const statusOpen = await runtime.open({
         agentId: "main",
         context: { authority: { kind: "session", audience: { kind: "owner-private" } } },
         purpose: "status",
       });
+      expectHostValidHandle(statusOpen.provider);
       const snapBefore = await stores.snapshot();
       expect(snapBefore.stores).toHaveLength(0);
       const health = await statusOpen.provider!.health!();
@@ -515,6 +534,7 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
         context: { authority: { kind: "session", audience: { kind: "owner-private" } } },
         purpose: "search",
       });
+      expectHostValidHandle(searchOpen.provider);
       const searchRes = await searchOpen.provider!.search({ query: "急停" });
       expect(searchRes.automaticRecall).toEqual({ eligible: false });
       expect(searchRes.hits.length).toBeGreaterThanOrEqual(1);
