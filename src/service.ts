@@ -42,6 +42,11 @@ import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
 import { createScorer, type Scorer } from "./retrieval/scorer.js";
 import { isSchedulable, parseCron } from "./scribes/cron.js";
+import { SCRIBE_SKILL_RPC } from "./scribes/skills.js";
+import {
+  reportScribeSkillProblems,
+  scribeSkillCheckAnswer,
+} from "./scribes/skills-host.js";
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import type { StoreRuntime } from "./stores/runtime.js";
@@ -362,6 +367,14 @@ export function createMemorySagService(
   options?: CreateMemorySagServiceOptions,
 ): MemorySagService {
   maybeOverridePackageRoot(api);
+  // A scribe's prompt names a skill this package must ship. Without it the host never gets the
+  // skill, and the run would only discover that after an agent turn started. Fail visibly at
+  // activation; each dispatched scribe run checks again before spawning its turn.
+  reportScribeSkillProblems(api.logger);
+  // The Scribes page asks this before a run starts; the answer is read from the installed package.
+  api.registerGatewayMethod?.(SCRIBE_SKILL_RPC, ({ params }) => scribeSkillCheckAnswer(params), {
+    scope: "operator.read",
+  });
   const stateDir = resolveStateDir(api);
   const sdkUrls = resolvePluginWorkerSdkUrls(import.meta.url);
 

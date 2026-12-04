@@ -14,7 +14,7 @@ export const SCRIBES = [
     {
         id: "claim-consolidation",
         title: "Knowledge Consolidation",
-        skill: "knowledge-claim-consolidation",
+        skill: "sag-claim-consolidation",
         icon: "link",
         tone: "blue",
         modes: ["ongoing"],
@@ -22,7 +22,7 @@ export const SCRIBES = [
     {
         id: "conversations",
         title: "Learn from conversations",
-        skill: "knowledge-ingest",
+        skill: "sag-ingest",
         icon: "messageSquare",
         tone: "teal",
         modes: ["ongoing", "once"],
@@ -30,7 +30,7 @@ export const SCRIBES = [
     {
         id: "granola",
         title: "Learn from Granola",
-        skill: "knowledge-meeting-ingest",
+        skill: "sag-meeting-ingest",
         icon: "calendarClock",
         tone: "green",
         plugin: { id: "granola", name: "Granola", catalogPath: "openclaw/granola" },
@@ -39,7 +39,7 @@ export const SCRIBES = [
     {
         id: "mail",
         title: "Learn from Mail",
-        skill: "knowledge-source-ingest",
+        skill: "sag-source-ingest",
         icon: "mail",
         tone: "amber",
         plugin: {
@@ -53,7 +53,7 @@ export const SCRIBES = [
     {
         id: "memory",
         title: "Learn from Memory",
-        skill: "knowledge-ingest",
+        skill: "sag-ingest",
         icon: "brain",
         tone: "amber",
         modes: ["once"],
@@ -61,7 +61,7 @@ export const SCRIBES = [
     {
         id: "slack",
         title: "Learn from Slack",
-        skill: "knowledge-source-ingest",
+        skill: "sag-source-ingest",
         icon: "hash",
         tone: "blue",
         plugin: {
@@ -253,8 +253,21 @@ const PURPOSE = {
     memory: "This scribe reads the Memory files and saves the durable facts, preferences, commitments and lessons in them to this plugin's memory store. The Memory files themselves are left unchanged.",
     slack: "This scribe reads Slack channels through the Slack plugin's message actions and saves the decisions, commitments and project news discussed there to Knowledge, keeping the people and projects in them up to date.",
 };
-// The work step: the skill section that does it, applied to the settings.
+// The work step: the "Scribe runs" section of a skill this plugin ships, applied to the settings.
+// Every scribe uses one of these skills; when memory-sag owns the memory slot, the host's
+// knowledge-* skills are not loaded.
 const WORK = {
+    "claim-consolidation": 'Follow every step of the "Scribe runs" section of the sag-claim-consolidation skill: link and retire unlinked claims, retire written Timelines, and review pages. Do each step even when no claim is left to link.',
+    conversations: 'Follow "Learn from conversations" in the "Scribe runs" section of the sag-ingest skill, for the conversations in the settings. Read only the conversations in the Settings scope and time range, and never change a conversation. If you read 0 conversations or find 0 durable items, report exactly that with 0 counts; never invent content.',
+    granola: 'Follow "Learn from Granola" in the "Scribe runs" section of the sag-meeting-ingest skill, for the Granola meetings in the settings.',
+    mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the sag-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
+    memory: 'Follow "Learn from Memory" in the "Scribe runs" section of the sag-ingest skill, for the Memory files in the settings. Never change Memory files. If you read 0 files or find 0 durable items, report exactly that with 0 counts; never invent content.',
+    slack: 'Follow "Learn from Slack" in the "Scribe runs" section of the sag-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
+};
+// The work steps 0.2.4 and earlier run messages were generated from. Historical wordings fall
+// back to these, so an unedited earlier message still reads as generated; the current wording
+// carries WORK explicitly. Never change this map.
+const LEGACY_WORK = {
     "claim-consolidation": 'Follow every step of the "Scribe runs" section of the knowledge-claim-consolidation skill: link and retire unlinked claims, retire written Timelines, and review pages. Do each step even when no claim is left to link.',
     conversations: 'Follow "Learn from conversations" in the "Scribe runs" section of the knowledge-ingest skill, for the conversations in the settings.',
     granola: 'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
@@ -272,24 +285,33 @@ const COUNTS = {
     slack: "channels read, channels left for a later run, messages read, discussions ingested, pages and claims written",
 };
 const UNATTENDED = "Don't ask questions: nobody is watching this turn.";
+/** The skill names 0.2.4 prompts named, kept so messages generated then are still recognized. */
+const LEGACY_SCRIBE_SKILLS = {
+    "claim-consolidation": "knowledge-claim-consolidation",
+    conversations: "knowledge-ingest",
+    granola: "knowledge-meeting-ingest",
+    mail: "knowledge-source-ingest",
+    memory: "knowledge-ingest",
+    slack: "knowledge-source-ingest",
+};
 const ACCESS_UNPROVISIONED = "Call knowledge_status. Go on when the scope is private and writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write). Otherwise stop: this conversation lacks the owner's private Knowledge access.";
 const ACCESS_NEVER_WRITTEN = 'Call knowledge_status. Go on when the scope is private and writes are enabled; a never-written store reports "unprovisioned" and is created by your first Knowledge call. Otherwise stop: this conversation lacks the owner\'s private Knowledge access.';
 /**
- * Scribes whose prompt does all its work through this plugin's own tools and the host's source
- * tools. They must not name another plugin's skill or tools: when memory-sag owns the memory slot,
- * the Knowledge plugin (and its knowledge-* skills and tools) is unavailable.
+ * The scribes 0.2.4 treated as self-contained (no missing-skill guard). Kept only so messages
+ * generated then are still recognized; every scribe now uses this plugin's own skills.
  */
 const SELF_CONTAINED_SCRIBES = new Set(["conversations", "memory"]);
 const ACCESS_SAG = "Call sag_status. Go on when the scope is private and writes are enabled. Otherwise stop: this conversation lacks the owner's private memory access.";
-// Self-contained work steps: search before writing, name the allowed sources, and report empty
-// runs honestly. Kept free of knowledge-* names on purpose (see SELF_CONTAINED_SCRIBES).
+// The self-contained work steps 0.2.4 generated for conversations and Memory; kept to recognize
+// messages generated then. Current runs follow the sag-ingest skill's "Scribe runs" section.
 const SELF_CONTAINED_WORK = {
     conversations: "Read only the conversations in the Settings scope and time range: use the transcripts tool to list them, then read those transcripts. Never read outside that range and never change a conversation. For each durable decision, preference, commitment or lesson, call sag_search first to check whether it is already saved, and use sag_records when you need the existing record in full; skip anything already saved. Save new items with sag_remember, citing the conversation and message time. When several pages, claims or relationships belong together, publish them together with sag_publish_batch. If you read 0 conversations or find 0 durable items, report exactly that with 0 counts; never invent content.",
     memory: "Read only the files named in Settings: MEMORY.md and memory/YYYY-MM-DD.md (add DREAMS.md only when the Dreaming diary source is selected). Never read or change any other file, and never modify these source files. For each durable fact, preference, decision, commitment or lesson, call sag_search first to check whether it is already saved, and use sag_records when you need the existing record in full; skip anything already saved. Save new items with sag_remember, citing the file path and line. When several pages, claims or relationships belong together, publish them together with sag_publish_batch. If you read 0 files or find 0 durable items, report exactly that with 0 counts; never invent content.",
 };
-// Other scribes still depend on the Knowledge plugin's skills. Fail fast when the plugin gate has
-// disabled it instead of calling tools that do not exist or retrying in a loop.
-const externalSkillGuard = (skill) => `Before you start, check that the ${skill} skill and the tools it needs are available. If the skill or those tools are missing, do not call tools that do not exist and do not retry in a loop: end this run at once with \`Scribe status: failed — missing plugin: Knowledge (${skill} unavailable)\` and report what is missing.`;
+// The guard 0.2.4 appended to prompts whose skills live outside this plugin. Kept only so the
+// messages generated then are still recognized; a missing skill now fails the run before its
+// agent turn starts (src/scribes/skills.ts).
+const legacyExternalSkillGuard = (skill) => `Before you start, check that the ${skill} skill and the tools it needs are available. If the skill or those tools are missing, do not call tools that do not exist and do not retry in a loop: end this run at once with \`Scribe status: failed — missing plugin: Knowledge (${skill} unavailable)\` and report what is missing.`;
 // Consolidation framed as claim filing only, before runs followed every step of its skill.
 const CLAIMS_ONLY = {
     work: {
@@ -309,7 +331,7 @@ const GRANOLA_ATTENTION = {
  * Add the replaced wording here whenever a change alters generated run messages, so the Scribes
  * page can recognize an unedited earlier message and upgrade it.
  */
-const RUN_WORDINGS = [
+export const RUN_WORDINGS = [
     { access: ACCESS_UNPROVISIONED, ...CLAIMS_ONLY },
     { access: ACCESS_NEVER_WRITTEN, ...CLAIMS_ONLY },
     { access: ACCESS_NEVER_WRITTEN },
@@ -323,8 +345,8 @@ const RUN_WORDINGS = [
             conversations: 'Read references/learning.md from the knowledge-ingest skill with skills_read. The skill is a document, not a tool to execute. List the sources in the settings with sessions_list. Submit those eligible rows to knowledge_plan_conversations (even an empty list) before reading. Process each returned pending key with sessions_history. "No session found" skips only that key: immediately read the next pending key. For readable messages call knowledge_finish_conversation with their source key, last processed timestamp, and excerpt-backed lessons. Its published receipt saves the lessons and checkpoint together. Do not finish while any readable window lacks its checkpoint.',
         },
     },
-    // Self-contained conversations and Memory prompts; a fail-fast guard for scribes that still
-    // need the Knowledge plugin's skills.
+    // 0.2.4: self-contained conversations and Memory prompts, a fail-fast guard for scribes that
+    // still needed the host's skills.
     {
         access: ACCESS_NEVER_WRITTEN,
         accessFor: { conversations: ACCESS_SAG, memory: ACCESS_SAG },
@@ -334,20 +356,32 @@ const RUN_WORDINGS = [
         work: SELF_CONTAINED_WORK,
         counts: { conversations: "conversations read and skipped, claims and pages written" },
     },
+    // 0.2.5: every scribe follows a skill this plugin ships. The prompt no longer asks the agent to
+    // discover a missing skill; the run fails before its turn starts when one is not available.
+    {
+        access: ACCESS_SAG,
+        amounts: true,
+        ...GRANOLA_ATTENTION,
+        work: WORK,
+    },
 ];
+// The work step a wording generated. The current wording carries WORK; earlier wordings fall back
+// to the steps 0.2.4 generated, so their messages remain recognizable.
+const workStep = (id, wording) => wording.work?.[id] ?? LEGACY_WORK[id];
 // The access step, work step, closing counts and extra rules a wording generates for one scribe.
 const wordingParts = (id, wording) => [
     wording.accessFor?.[id] ?? wording.access,
-    wording.work?.[id] ?? WORK[id],
+    workStep(id, wording),
     wording.counts?.[id] ?? COUNTS[id],
     wording.rules?.[id] ?? "",
 ];
 const CURRENT_WORDING = RUN_WORDINGS.at(-1);
 // Step 1 of every prompt; `fix` says how the owner restores access.
 const accessStep = (id, fix, wording = CURRENT_WORDING) => `${wording.accessFor?.[id] ?? wording.access} ${fix}`;
-// The missing-skill guard a non-self-contained scribe's prompt starts with.
+// The missing-skill guard 0.2.4 added to a non-self-contained scribe's prompt; only historical
+// wordings carry it.
 const guardStep = (id, wording) => wording.guard && !SELF_CONTAINED_SCRIBES.has(id)
-    ? externalSkillGuard(scribeById(id).skill)
+    ? legacyExternalSkillGuard(LEGACY_SCRIBE_SKILLS[id])
     : "";
 // The last step of every prompt: the closing status line.
 const endStep = (state, what) => `End your reply with one line: \`Scribe status: ${state} — <${what}>\`.`;
@@ -371,7 +405,7 @@ export function runPrompt(setup, wording = CURRENT_WORDING, amounts = true) {
         "Steps:",
         ...numbered([
             accessStep(scribe.id, "A repair from the Scribes page fixes it.", wording),
-            `${wording.work?.[scribe.id] ?? WORK[scribe.id]} This run can't change automations: if its setup looks broken, say a repair is needed.`,
+            `${workStep(scribe.id, wording)} This run can't change automations: if its setup looks broken, say a repair is needed.`,
             endStep("on", `one sentence with counts: ${wording.counts?.[scribe.id] ?? COUNTS[scribe.id]}`),
         ]),
         "",
@@ -386,17 +420,12 @@ export function runPrompt(setup, wording = CURRENT_WORDING, amounts = true) {
  */
 export function setupPrompt(setup) {
     const scribe = scribeById(setup.scribe);
-    const selfContained = SELF_CONTAINED_SCRIBES.has(scribe.id);
     const guard = guardStep(scribe.id, CURRENT_WORDING);
     return [
-        selfContained
-            ? `Run the "${scribe.title}" scribe once, in this conversation. ${UNATTENDED}`
-            : `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
+        `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
         ...(guard ? ["", guard] : []),
         "",
-        selfContained
-            ? `${PURPOSE[scribe.id]} Use this plugin's own memory tools; no external skill is needed.`
-            : `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work.`,
+        `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work.`,
         "",
         "Settings:",
         ...[
@@ -409,7 +438,7 @@ export function setupPrompt(setup) {
         "Steps:",
         ...numbered([
             accessStep(scribe.id, "Starting the scribe again from the Scribes page fixes it."),
-            CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
+            workStep(scribe.id, CURRENT_WORDING),
             endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
         ]),
         "",

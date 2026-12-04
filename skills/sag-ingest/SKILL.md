@@ -41,3 +41,19 @@ When the user asks to retain conclusions from a Library document (or a durable s
    }
    ```
 3. Never call `sag_library_list`, `sag_library_read`, `sag_library_attach`, or `sag_library_attach_file` inside un-granted `conversation` sessions; request an owner grant or stick to `scope: "vault"`.
+
+## Scribe runs
+
+The **Learn from conversations** and **Learn from Memory** scribes run this skill
+unattended. Their prompts check access and list their settings; this section is
+only the work. Do not ask questions.
+
+### Learn from conversations
+
+Task: learn from the conversations in the settings. Follow
+[Learn from conversations](references/learning.md#learn-from-conversations).
+
+### Learn from Memory
+
+Task: learn from the Memory files in the settings. Follow
+[Learn from Memory](references/learning.md#learn-from-memory).

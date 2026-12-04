@@ -2,6 +2,7 @@
 import { t } from "../control-ui/i18n/index.js";
 import { checkRunMessage, defaultOptions, rescheduledRunMessage, runPrompt, SCRIBE_SESSION_TARGET, scribeAutomationName, scribeDeclarationKey, scribeLabel, scribeSetup, setupIdempotencyKey, } from "./catalog.js";
 import { SCRIBE_RPC } from "./rpc.js";
+import { ScribeSkillUnavailableError } from "./skills.js";
 import { ScribeQueueFullError, submitScribeRun, } from "./scheduler.js";
 import { isTurnCreated, jobConversationKey, } from "./state.js";
 import { isRecord } from "./util.js";
@@ -34,6 +35,10 @@ async function classified(run) {
     catch (error) {
         if (error instanceof ScribeActionError) {
             throw error;
+        }
+        if (error instanceof ScribeSkillUnavailableError) {
+            // The run failed before dispatching anything: surface the skill name as written.
+            throw new ScribeActionError(error.message, { cause: error });
         }
         if (error instanceof ScribeQueueFullError) {
             throw queueFullError(error);
@@ -151,6 +156,8 @@ async function declareScribe(host, snapshot, agentId, declaration) {
  */
 export async function startScribe(host, snapshot, agentId, setup, text, attempt, options = {}) {
     return classified(async () => {
+        // No skill, no run: fail before creating a session, an automation or an agent turn.
+        await host.checkScribeSkill(setup.scribe);
         const trigger = options.trigger ?? "automatic";
         if (setup.mode === "once") {
             const admission = submitScribeRun({
@@ -301,7 +308,12 @@ async function requestScribeRun(host, job, scribeId, agentId, trigger) {
  * a run id, the task keeps the scribe slot until that run finishes.
  */
 export function runScribeNow(host, job, options = {}) {
-    return classified(() => requestScribeRun(host, job, options.scribeId ?? scribeIdFromJob(job), options.agentId, options.trigger ?? "manual"));
+    const scribeId = options.scribeId ?? scribeIdFromJob(job);
+    return classified(async () => {
+        // A missing skill fails this run here, not in an agent turn that discovers it too late.
+        await host.checkScribeSkill(scribeId);
+        return requestScribeRun(host, job, scribeId, options.agentId, options.trigger ?? "manual");
+    });
 }
 async function dispatchCronRun(host, job, agentId, dispatched) {
     const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });

@@ -73,11 +73,13 @@ export type ScribePlugin = {
      */
     checkedByRun?: string;
 };
+/** A skill this plugin ships for its scribes; each has a "Scribe runs" section. */
+export type ScribeSkill = "sag-claim-consolidation" | "sag-ingest" | "sag-meeting-ingest" | "sag-source-ingest";
 /** Static description of one scribe, shared by the list, detail and start dialog. */
 export type ScribeDefinition = {
     id: ScribeId;
     title: string;
-    skill: "knowledge-claim-consolidation" | "knowledge-ingest" | "knowledge-meeting-ingest" | "knowledge-source-ingest";
+    skill: ScribeSkill;
     icon: ScribeIcon;
     tone: "blue" | "teal" | "green" | "amber";
     /** Plugin whose tools the scribe reads its source through; the page checks it is connected. */
@@ -135,17 +137,24 @@ export declare const scheduleWords: (expr: string) => string | undefined;
  * scribe's extra closing rules after the failure rule; `amounts` adds how much a scheduled
  * consolidation, Granola, Mail or Slack run takes on to its settings.
  */
-type RunWording = {
+export type RunWording = {
     access: string;
     /** Access wording for a scribe that differs from the shared one. */
     accessFor?: Partial<Record<ScribeId, string>>;
+    /** Work steps that differ from the historical baseline; the current wording carries all. */
     work?: Partial<Record<ScribeId, string>>;
     counts?: Partial<Record<ScribeId, string>>;
     rules?: Partial<Record<ScribeId, string>>;
-    /** Prefix a missing-external-skill guard to scribes that are not self-contained. */
+    /** Prefix the missing-external-skill guard released in 0.2.4, for recognizing its messages. */
     guard?: true;
     amounts?: true;
 };
+/**
+ * Every wording a released run message was generated from, oldest first; the last is current.
+ * Add the replaced wording here whenever a change alters generated run messages, so the Scribes
+ * page can recognize an unedited earlier message and upgrade it.
+ */
+export declare const RUN_WORDINGS: readonly RunWording[];
 /**
  * The message an ongoing scribe's automation sends each run: the work settings, the work step
  * and the closing line. Editing it on the automation changes what later runs do.
@@ -198,5 +207,4 @@ export declare function checkRunMessage(id: ScribeId, message: string, schedule?
  * current one for the new schedule (without amounts on a custom schedule). Any other is kept.
  */
 export declare function rescheduledRunMessage(id: ScribeId, message: string, from: RunSchedule, to: RunSchedule): string;
-export {};
 //# sourceMappingURL=catalog.d.ts.map

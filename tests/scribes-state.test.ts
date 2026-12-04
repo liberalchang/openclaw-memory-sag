@@ -7,7 +7,9 @@ import {
   rescheduledRunMessage,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
+  RUN_WORDINGS,
   runPrompt,
+  SCRIBES,
   scribeById,
   scribeLabel,
   scribeSetup,
@@ -98,7 +100,7 @@ describe("scribes catalog", () => {
       "- Granola meetings: the owner's (recorded by them or with them invited), from the last 7 days.",
     );
     expect(runMessage).toContain(
-      'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill',
+      'Follow "Learn from Granola" in the "Scribe runs" section of the sag-meeting-ingest skill',
     );
     const once = setupPrompt(
       scribeSetup("granola", "once", { meetings: "all", since: "30d" }, "UTC"),
@@ -120,7 +122,7 @@ describe("scribes catalog", () => {
       ].join("\n"),
     );
     expect(runMessage).toContain(
-      'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill',
+      'Follow "Learn from Slack" in the "Scribe runs" section of the sag-source-ingest skill',
     );
     expect(checkRunMessage("slack", runMessage)).toEqual({
       state: "current",
@@ -150,7 +152,7 @@ describe("scribes catalog", () => {
       ].join("\n"),
     );
     expect(runMessage).toContain(
-      'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill',
+      'Follow "Learn from Mail" in the "Scribe runs" section of the sag-source-ingest skill',
     );
     expect(runMessage).toContain("Read Gmail only through the skill's gmail-read.mjs script");
     expect(runMessage).toContain("never send, draft, label, archive or delete mail.");
@@ -213,192 +215,184 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in src/scribes/catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("74a7257e3172c1cdfaf46b0cdf0d3095e70f04ca75a3ec0b9e7422a1ac118c3e");
+    expect(digest).toBe("8b937fcfeb61a19c93452467f2682fd95d64f7a3c66e669a5a82385437db31c0");
   });
 
-  it("makes the conversations and memory prompts self-contained", () => {
-    for (const id of ["conversations", "memory"] as const) {
-      const prompts = [
-        setupPrompt(scribeSetup(id, "once", defaultOptions(id), "UTC")),
-        runPrompt(scribeSetup(id, "ongoing", defaultOptions(id), "UTC")),
-      ];
-      for (const prompt of prompts) {
-        // No knowledge-plugin tools or skill names: when memory-sag owns the memory slot those
-        // plugins are gated off.
-        expect(prompt).not.toMatch(/knowledge_/);
-        expect(prompt).not.toMatch(
-          /knowledge-(?:ingest|source-ingest|meeting-ingest|claim-consolidation)/,
+  it("sends every scribe to a skill this plugin ships", () => {
+    const expected: Record<
+      string,
+      { skill: string; step: string }
+    > = {
+      "claim-consolidation": {
+        skill: "sag-claim-consolidation",
+        step: 'the "Scribe runs" section of the sag-claim-consolidation skill',
+      },
+      conversations: {
+        skill: "sag-ingest",
+        step: 'Follow "Learn from conversations" in the "Scribe runs" section of the sag-ingest skill',
+      },
+      granola: {
+        skill: "sag-meeting-ingest",
+        step: 'Follow "Learn from Granola" in the "Scribe runs" section of the sag-meeting-ingest skill',
+      },
+      mail: {
+        skill: "sag-source-ingest",
+        step: 'Follow "Learn from Mail" in the "Scribe runs" section of the sag-source-ingest skill',
+      },
+      memory: {
+        skill: "sag-ingest",
+        step: 'Follow "Learn from Memory" in the "Scribe runs" section of the sag-ingest skill',
+      },
+      slack: {
+        skill: "sag-source-ingest",
+        step: 'Follow "Learn from Slack" in the "Scribe runs" section of the sag-source-ingest skill',
+      },
+    };
+    for (const scribe of SCRIBES) {
+      const setup = setupPrompt(
+        scribeSetup(scribe.id, "once", defaultOptions(scribe.id), "UTC"),
+      );
+      const prompts = [setup];
+      if (scribe.modes.includes("ongoing")) {
+        prompts.push(
+          runPrompt(scribeSetup(scribe.id, "ongoing", defaultOptions(scribe.id), "UTC")),
         );
-        expect(prompt).not.toContain("skills_read");
-        // The plugin's own tools do the work, with a duplicate check before every write.
-        expect(prompt).toContain("sag_search");
-        expect(prompt).toContain("sag_records");
-        expect(prompt).toContain("sag_remember");
-        expect(prompt).toContain("sag_publish_batch");
-        expect(prompt).toMatch(/0 /);
       }
+      for (const prompt of prompts) {
+        // The prompt names this plugin's skill, never a host plugin's skill or tools.
+        expect(prompt).toContain(expected[scribe.id]!.step);
+        expect(prompt).not.toMatch(/knowledge[_-]/i);
+        expect(prompt).not.toContain("skills_read");
+        expect(prompt).not.toContain("missing plugin");
+      }
+      expect(setup).toContain(`The ${expected[scribe.id]!.skill} skill does the work`);
     }
+  });
 
+  it("keeps only the source constraints in the conversations and memory work steps", () => {
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "daily-notes"] }, "UTC"),
     );
     expect(memory).toContain("MEMORY.md");
     expect(memory).toContain("memory/YYYY-MM-DD.md");
+    expect(memory).toContain("Never change Memory files.");
+    expect(memory).toContain("0 files");
     expect(memory).toContain("never invent content");
-    expect(memory).not.toContain("Knowledge");
 
     const conversations = runPrompt(
       scribeSetup("conversations", "ongoing", defaultOptions("conversations"), "UTC"),
     );
-    expect(conversations).toContain("transcripts tool");
+    expect(conversations).toContain("Settings scope and time range");
     expect(conversations).toContain("from the last 30 days");
     expect(conversations).toContain("0 conversations");
     expect(conversations).toContain("never invent content");
   });
 
-  it("starts the other scribes with a missing-skill guard", () => {
-    for (const id of ["claim-consolidation", "granola", "mail", "slack"] as const) {
-      const prompts = [
-        runPrompt(scribeSetup(id, "ongoing", defaultOptions(id), "UTC")),
-        setupPrompt(scribeSetup(id, "once", defaultOptions(id), "UTC")),
-      ];
-      for (const prompt of prompts) {
-        expect(prompt).toContain("missing plugin: Knowledge");
-        expect(prompt).toContain("do not call tools that do not exist");
-        expect(prompt).toContain("do not retry in a loop");
-      }
-    }
-  });
-
-  it("recognizes run messages earlier versions generated and keeps edited ones", () => {
+  it("recognizes run messages earlier wordings generated and keeps edited ones", () => {
     const cron = (expr: string) => ({ kind: "cron", expr });
     const runMessage = (id: "claim-consolidation" | "granola", options: object) =>
       runPrompt(scribeSetup(id, "ongoing", options as never, "UTC"));
-    // The access step every run message carried before the never-written-store wording.
-    const earlierOf = (message: string) =>
-      message.replace(
-        /writes are enabled; a never-written store [^.]+\./,
-        "writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write).",
-      );
-    // Consolidation as claim filing only, before runs followed every step of its skill.
-    const claimsOnly = (message: string) =>
-      message
-        .replace(
-          /Follow every step of [^\n]+ even when no claim is left to link\./,
-          'Follow the "Scribe runs" section of the knowledge-claim-consolidation skill: consolidate every claim that names no page until none is left to decide.',
-        )
-        .replace(
-          "withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged",
-          "withdrawn and left",
-        );
-    // Consolidation runs before they named how many Timelines and pages to take on.
-    const withoutAmounts = (message: string) =>
-      message.replace(/\n\nSettings:\n- Each run: [^\n]+/, "");
-    const current = runMessage("claim-consolidation", defaultOptions("claim-consolidation"));
+    const generated = (
+      id: "claim-consolidation" | "granola",
+      options: object,
+      wording: (typeof RUN_WORDINGS)[number],
+      amounts = true,
+    ) => runPrompt(scribeSetup(id, "ongoing", options as never, "UTC"), wording, amounts);
+    const weekly = defaultOptions("claim-consolidation");
+    const current = runMessage("claim-consolidation", weekly);
+    const nightly = runMessage("claim-consolidation", { schedule: REVIEW_NIGHTLY_SCHEDULE });
     expect(current).toContain("Timelines retired and left; pages reviewed, changed");
     expect(current).toContain("- Each run: retire 15 written Timelines and review 6 pages.");
-    const nightly = runMessage("claim-consolidation", { schedule: REVIEW_NIGHTLY_SCHEDULE });
     expect(nightly).toContain("- Each run: retire 10 written Timelines and review 5 pages.");
-    const beforeAmounts = withoutAmounts(current);
-    expect(beforeAmounts).not.toContain("Each run:");
-    const earlier = claimsOnly(earlierOf(beforeAmounts));
-    expect(checkRunMessage("claim-consolidation", current)).toEqual({
-      state: "current",
-      options: { schedule: REVIEW_WEEKLY_SCHEDULE },
-    });
-    expect(
-      checkRunMessage("claim-consolidation", nightly, cron(REVIEW_NIGHTLY_SCHEDULE)),
-    ).toMatchObject({
-      state: "current",
-    });
-    // An unedited message from before the amounts takes those of the schedule it runs on.
-    expect(
-      checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_NIGHTLY_SCHEDULE)),
-    ).toMatchObject({
-      state: "outdated",
-      current: nightly,
-    });
-    expect(
-      checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_WEEKLY_SCHEDULE)),
-    ).toMatchObject({
-      state: "outdated",
-      current,
-    });
-    // A custom schedule gets no amounts: its message without them is already current.
-    expect(checkRunMessage("claim-consolidation", beforeAmounts, { kind: "every" })).toMatchObject({
-      state: "current",
-    });
-    expect(checkRunMessage("claim-consolidation", beforeAmounts, cron("5 1 * * 2"))).toMatchObject({
-      state: "current",
-    });
-    expect(
-      checkRunMessage("claim-consolidation", claimsOnly(beforeAmounts), cron("5 1 * * 2")),
-    ).toMatchObject({
-      state: "outdated",
-      current: beforeAmounts,
-    });
-    for (const message of [earlier, claimsOnly(beforeAmounts), beforeAmounts]) {
+
+    // Every wording a released message was generated from still reads as generated.
+    for (const wording of RUN_WORDINGS.slice(0, -1)) {
+      const message = generated("claim-consolidation", weekly, wording);
       expect(message).not.toBe(current);
-      expect(checkRunMessage("claim-consolidation", message)).toMatchObject({
+      expect(checkRunMessage("claim-consolidation", message)).toEqual({
         state: "outdated",
         current,
+        options: weekly,
       });
     }
+
+    // The 0.2.4 wording is frozen: it names the host skills and carries the missing-skill guard.
+    const legacyWording = RUN_WORDINGS.at(-2)!;
+    const legacy = generated("claim-consolidation", weekly, legacyWording);
+    expect(legacy).toContain("knowledge-claim-consolidation");
+    expect(legacy).toContain("missing plugin: Knowledge");
+    expect(legacy).not.toContain("sag-claim-consolidation");
+    expect(checkRunMessage("claim-consolidation", legacy)).toEqual({
+      state: "outdated",
+      current,
+      options: weekly,
+    });
+
+    // Consolidation before run amounts named took them from the schedule it ran on.
+    const beforeAmountsWording = RUN_WORDINGS.find(
+      (wording) => !wording.amounts && wording.rules !== undefined,
+    )!;
+    const beforeAmounts = generated("claim-consolidation", weekly, beforeAmountsWording);
+    expect(beforeAmounts).not.toContain("Each run:");
     expect(
-      checkRunMessage("claim-consolidation", `${claimsOnly(beforeAmounts)}\nTidy titles.`),
-    ).toEqual({
+      checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_NIGHTLY_SCHEDULE)),
+    ).toMatchObject({ state: "outdated", current: nightly });
+    expect(
+      checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_WEEKLY_SCHEDULE)),
+    ).toMatchObject({ state: "outdated", current });
+    // A custom schedule gets no amounts: a message generated for one is already current.
+    const onCustom = runPrompt(
+      scribeSetup("claim-consolidation", "ongoing", weekly, "UTC"),
+      undefined,
+      false,
+    );
+    expect(onCustom).not.toContain("Each run:");
+    expect(checkRunMessage("claim-consolidation", onCustom, { kind: "every" })).toMatchObject({
+      state: "current",
+    });
+
+    // An edited message from an earlier wording is offered the current one, keeping its settings.
+    expect(checkRunMessage("claim-consolidation", `${legacy}\nTidy titles.`)).toEqual({
       state: "differs",
       current,
     });
     expect(checkRunMessage("claim-consolidation", `${current}\nTidy titles.`)).toEqual({
       state: "custom",
     });
-    // An edited message from the version just before amounts is offered them; its schedule picks
-    // which, a custom schedule gets none, and a message naming its own amount keeps it.
-    expect(checkRunMessage("claim-consolidation", `${beforeAmounts}\nTidy titles.`)).toEqual({
-      state: "differs",
-      current,
-    });
-    expect(
-      checkRunMessage(
-        "claim-consolidation",
-        `${beforeAmounts}\nTidy titles.`,
-        cron(REVIEW_NIGHTLY_SCHEDULE),
-      ),
-    ).toEqual({ state: "differs", current: nightly });
-    expect(
-      checkRunMessage("claim-consolidation", `${beforeAmounts}\nTidy titles.`, { kind: "every" }),
-    ).toEqual({ state: "custom" });
     expect(
       checkRunMessage(
         "claim-consolidation",
         current.replace("retire 15 written Timelines", "retire 3 written Timelines"),
       ),
     ).toEqual({ state: "custom" });
+
     const granola = runMessage("granola", { meetings: "all", since: "today" });
     expect(granola).toContain("- Each run: ingest 4 meetings.");
-    // A Granola message from before run amounts upgrades unedited, and an edited one keeps its
-    // meeting settings.
-    const granolaBeforeAmounts = granola.replace("\n- Each run: ingest 4 meetings.", "");
+    // A Granola message from before run amounts upgrades unedited, keeping its meeting settings.
+    const granolaBeforeAmounts = generated(
+      "granola",
+      { meetings: "all", since: "today" },
+      beforeAmountsWording,
+    );
+    expect(granolaBeforeAmounts).not.toContain("Each run:");
     expect(checkRunMessage("granola", granolaBeforeAmounts)).toEqual({
       state: "outdated",
       current: granola,
       options: { meetings: "all", since: "today" },
     });
-    const edited = earlierOf(granolaBeforeAmounts).replace(
-      "left pending",
-      "skipped and left for later",
-    );
-    expect(checkRunMessage("granola", edited)).toEqual({ state: "differs", current: granola });
     // A once run ingests everything pending; only scheduled runs carry a target.
     expect(
       setupPrompt(scribeSetup("granola", "once", defaultOptions("granola"), "UTC")),
     ).not.toContain("Each run:");
     // Granola runs gained the needs-attention rule; a message from before it is upgraded.
     expect(granola).toContain("end with `Scribe status: needs attention — <why>` instead.");
-    const beforeAttention = granolaBeforeAmounts.slice(
-      0,
-      granolaBeforeAmounts.lastIndexOf("\n\nIf meetings are left pending"),
+    const beforeAttentionWording = RUN_WORDINGS.find(
+      (wording) => !wording.amounts && !wording.rules && !wording.work,
+    )!;
+    const beforeAttention = generated(
+      "granola",
+      { meetings: "all", since: "today" },
+      beforeAttentionWording,
     );
     expect(checkRunMessage("granola", beforeAttention)).toEqual({
       state: "outdated",
@@ -408,7 +402,6 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("granola", `${granola}\nAlso tag speakers.`)).toEqual({
       state: "custom",
     });
-    // The same for a Granola message that keeps the current access and attention rules.
     expect(checkRunMessage("granola", `${granolaBeforeAmounts}\nAlso tag speakers.`)).toEqual({
       state: "differs",
       current: granola,
