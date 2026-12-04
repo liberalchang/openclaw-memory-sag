@@ -1,9 +1,9 @@
 # memory-sag 用户手册
 
 > 面向使用者：怎么装、它内部怎么运作、每个功能怎么用。
-> 面向开发者的实现细节见 README.md 与 docs/ 下的设计文档。
+> 面向开发者的实现细节见 [README.md](../README.md) 与 [docs/ROADMAP.md](ROADMAP.md)。
 
-- 插件 ID：memory-sag　版本：0.2.1
+- 插件 ID：memory-sag　版本：0.2.9
 - 依赖：OpenClaw ≥ 2026.12.1，Node ≥ 22
 - 平台：macOS / Linux / Windows，无原生编译依赖（node:sqlite + WASM jieba）
 
