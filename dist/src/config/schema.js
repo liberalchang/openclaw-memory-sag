@@ -77,6 +77,53 @@ export const MaintenanceConfigSchema = Type.Object({
     schedule: Type.Optional(Type.String({ minLength: 9, maxLength: 100 })),
     timezone: Type.Optional(Type.String({ maxLength: 100 })),
 }, { additionalProperties: false });
+const DreamingPhaseExecutionSchema = Type.Optional(Type.Object({ model: Type.Optional(Type.String()) }, { additionalProperties: false }));
+/**
+ * Dreaming settings owned by the plugin now holding the memory slot.
+ * OpenClaw resolves plugins.entries.<slot>.config.dreaming itself and declares
+ * the nightly automation from it; this plugin carries only the schema so the
+ * Control UI can edit the values instead of reporting the engine unsupported.
+ */
+export const DreamingConfigSchema = Type.Object({
+    enabled: Type.Optional(Type.Boolean()),
+    frequency: Type.Optional(Type.String()),
+    model: Type.Optional(Type.String()),
+    timezone: Type.Optional(Type.String()),
+    verboseLogging: Type.Optional(Type.Boolean()),
+    storage: Type.Optional(Type.Object({
+        mode: Type.Optional(Type.Union([Type.Literal("inline"), Type.Literal("separate"), Type.Literal("both")])),
+        separateReports: Type.Optional(Type.Boolean()),
+    }, { additionalProperties: false })),
+    execution: Type.Optional(Type.Object({ defaults: Type.Optional(Type.Object({ model: Type.Optional(Type.String()) }, { additionalProperties: false })) }, { additionalProperties: false })),
+    phases: Type.Optional(Type.Object({
+        light: Type.Optional(Type.Object({
+            enabled: Type.Optional(Type.Boolean()),
+            lookbackDays: Type.Optional(Type.Integer({ minimum: 0 })),
+            limit: Type.Optional(Type.Integer({ minimum: 0 })),
+            dedupeSimilarity: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+            execution: DreamingPhaseExecutionSchema,
+        }, { additionalProperties: false })),
+        deep: Type.Optional(Type.Object({
+            enabled: Type.Optional(Type.Boolean()),
+            limit: Type.Optional(Type.Integer({ minimum: 0 })),
+            minScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+            minRecallCount: Type.Optional(Type.Integer({ minimum: 0 })),
+            minUniqueQueries: Type.Optional(Type.Integer({ minimum: 0 })),
+            recencyHalfLifeDays: Type.Optional(Type.Integer({ minimum: 0 })),
+            maxAgeDays: Type.Optional(Type.Integer({ minimum: 1 })),
+            maxPromotedSnippetTokens: Type.Optional(Type.Integer({ minimum: 1 })),
+            maxPriorEntryLossFraction: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+            execution: DreamingPhaseExecutionSchema,
+        }, { additionalProperties: false })),
+        rem: Type.Optional(Type.Object({
+            enabled: Type.Optional(Type.Boolean()),
+            lookbackDays: Type.Optional(Type.Integer({ minimum: 0 })),
+            limit: Type.Optional(Type.Integer({ minimum: 0 })),
+            minPatternStrength: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+            execution: DreamingPhaseExecutionSchema,
+        }, { additionalProperties: false })),
+    }, { additionalProperties: false })),
+}, { additionalProperties: false });
 export const PluginConfigSchema = Type.Object({
     operatorRead: Type.Optional(Type.Boolean({ default: true })),
     writesEnabled: Type.Optional(Type.Boolean({ default: true })),
@@ -88,6 +135,7 @@ export const PluginConfigSchema = Type.Object({
     recallGate: Type.Optional(RecallGateConfigSchema),
     pageBudgets: Type.Optional(PageBudgetsConfigSchema),
     maintenance: Type.Optional(MaintenanceConfigSchema),
+    dreaming: Type.Optional(DreamingConfigSchema),
 }, { additionalProperties: false });
 function normalizeOptionalNonEmpty(raw) {
     if (raw === undefined) {

@@ -88,6 +88,28 @@ describe("config schema & SSRF network policy", () => {
     expect(() => parsePluginConfig({ unknownField: 123 })).toThrow();
   });
 
+  it("accepts dreaming settings carried for the memory slot owner", () => {
+    const cfg = parsePluginConfig({
+      dreaming: {
+        enabled: true,
+        frequency: "15 4 * * *",
+        timezone: "Asia/Shanghai",
+        model: "deepseek/deepseek-flash",
+        storage: { mode: "both", separateReports: true },
+        phases: {
+          light: { enabled: true, lookbackDays: 3, limit: 50, dedupeSimilarity: 0.85 },
+          deep: { enabled: true, minScore: 0.8, minRecallCount: 2, minUniqueQueries: 2 },
+          rem: { enabled: false, lookbackDays: 7 },
+        },
+      },
+    });
+    expect(cfg.writesEnabled).toBe(true);
+    expect(() =>
+      parsePluginConfig({ dreaming: { storage: { mode: "bogus" } } }),
+    ).toThrow();
+    expect(() => parsePluginConfig({ dreaming: { unknownKey: 1 } })).toThrow();
+  });
+
   it("blocks IPv4 private, IPv6 loopback, and mapped-IPv6 when allowPrivateNetwork is false", async () => {
     for (const addr of [
       "127.0.0.1",

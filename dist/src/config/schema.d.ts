@@ -79,6 +79,62 @@ export declare const MaintenanceConfigSchema: Type.TObject<{
     schedule: Type.TOptional<Type.TString>;
     timezone: Type.TOptional<Type.TString>;
 }>;
+/**
+ * Dreaming settings owned by the plugin now holding the memory slot.
+ * OpenClaw resolves plugins.entries.<slot>.config.dreaming itself and declares
+ * the nightly automation from it; this plugin carries only the schema so the
+ * Control UI can edit the values instead of reporting the engine unsupported.
+ */
+export declare const DreamingConfigSchema: Type.TObject<{
+    enabled: Type.TOptional<Type.TBoolean>;
+    frequency: Type.TOptional<Type.TString>;
+    model: Type.TOptional<Type.TString>;
+    timezone: Type.TOptional<Type.TString>;
+    verboseLogging: Type.TOptional<Type.TBoolean>;
+    storage: Type.TOptional<Type.TObject<{
+        mode: Type.TOptional<Type.TUnion<[Type.TLiteral<"inline">, Type.TLiteral<"separate">, Type.TLiteral<"both">]>>;
+        separateReports: Type.TOptional<Type.TBoolean>;
+    }>>;
+    execution: Type.TOptional<Type.TObject<{
+        defaults: Type.TOptional<Type.TObject<{
+            model: Type.TOptional<Type.TString>;
+        }>>;
+    }>>;
+    phases: Type.TOptional<Type.TObject<{
+        light: Type.TOptional<Type.TObject<{
+            enabled: Type.TOptional<Type.TBoolean>;
+            lookbackDays: Type.TOptional<Type.TInteger>;
+            limit: Type.TOptional<Type.TInteger>;
+            dedupeSimilarity: Type.TOptional<Type.TNumber>;
+            execution: Type.TOptional<Type.TObject<{
+                model: Type.TOptional<Type.TString>;
+            }>>;
+        }>>;
+        deep: Type.TOptional<Type.TObject<{
+            enabled: Type.TOptional<Type.TBoolean>;
+            limit: Type.TOptional<Type.TInteger>;
+            minScore: Type.TOptional<Type.TNumber>;
+            minRecallCount: Type.TOptional<Type.TInteger>;
+            minUniqueQueries: Type.TOptional<Type.TInteger>;
+            recencyHalfLifeDays: Type.TOptional<Type.TInteger>;
+            maxAgeDays: Type.TOptional<Type.TInteger>;
+            maxPromotedSnippetTokens: Type.TOptional<Type.TInteger>;
+            maxPriorEntryLossFraction: Type.TOptional<Type.TNumber>;
+            execution: Type.TOptional<Type.TObject<{
+                model: Type.TOptional<Type.TString>;
+            }>>;
+        }>>;
+        rem: Type.TOptional<Type.TObject<{
+            enabled: Type.TOptional<Type.TBoolean>;
+            lookbackDays: Type.TOptional<Type.TInteger>;
+            limit: Type.TOptional<Type.TInteger>;
+            minPatternStrength: Type.TOptional<Type.TNumber>;
+            execution: Type.TOptional<Type.TObject<{
+                model: Type.TOptional<Type.TString>;
+            }>>;
+        }>>;
+    }>>;
+}>;
 export declare const PluginConfigSchema: Type.TObject<{
     operatorRead: Type.TOptional<Type.TBoolean>;
     writesEnabled: Type.TOptional<Type.TBoolean>;
@@ -142,6 +198,56 @@ export declare const PluginConfigSchema: Type.TObject<{
         enabled: Type.TOptional<Type.TBoolean>;
         schedule: Type.TOptional<Type.TString>;
         timezone: Type.TOptional<Type.TString>;
+    }>>;
+    dreaming: Type.TOptional<Type.TObject<{
+        enabled: Type.TOptional<Type.TBoolean>;
+        frequency: Type.TOptional<Type.TString>;
+        model: Type.TOptional<Type.TString>;
+        timezone: Type.TOptional<Type.TString>;
+        verboseLogging: Type.TOptional<Type.TBoolean>;
+        storage: Type.TOptional<Type.TObject<{
+            mode: Type.TOptional<Type.TUnion<[Type.TLiteral<"inline">, Type.TLiteral<"separate">, Type.TLiteral<"both">]>>;
+            separateReports: Type.TOptional<Type.TBoolean>;
+        }>>;
+        execution: Type.TOptional<Type.TObject<{
+            defaults: Type.TOptional<Type.TObject<{
+                model: Type.TOptional<Type.TString>;
+            }>>;
+        }>>;
+        phases: Type.TOptional<Type.TObject<{
+            light: Type.TOptional<Type.TObject<{
+                enabled: Type.TOptional<Type.TBoolean>;
+                lookbackDays: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                dedupeSimilarity: Type.TOptional<Type.TNumber>;
+                execution: Type.TOptional<Type.TObject<{
+                    model: Type.TOptional<Type.TString>;
+                }>>;
+            }>>;
+            deep: Type.TOptional<Type.TObject<{
+                enabled: Type.TOptional<Type.TBoolean>;
+                limit: Type.TOptional<Type.TInteger>;
+                minScore: Type.TOptional<Type.TNumber>;
+                minRecallCount: Type.TOptional<Type.TInteger>;
+                minUniqueQueries: Type.TOptional<Type.TInteger>;
+                recencyHalfLifeDays: Type.TOptional<Type.TInteger>;
+                maxAgeDays: Type.TOptional<Type.TInteger>;
+                maxPromotedSnippetTokens: Type.TOptional<Type.TInteger>;
+                maxPriorEntryLossFraction: Type.TOptional<Type.TNumber>;
+                execution: Type.TOptional<Type.TObject<{
+                    model: Type.TOptional<Type.TString>;
+                }>>;
+            }>>;
+            rem: Type.TOptional<Type.TObject<{
+                enabled: Type.TOptional<Type.TBoolean>;
+                lookbackDays: Type.TOptional<Type.TInteger>;
+                limit: Type.TOptional<Type.TInteger>;
+                minPatternStrength: Type.TOptional<Type.TNumber>;
+                execution: Type.TOptional<Type.TObject<{
+                    model: Type.TOptional<Type.TString>;
+                }>>;
+            }>>;
+        }>>;
     }>>;
 }>;
 export type RawPluginConfig = Static<typeof PluginConfigSchema>;
