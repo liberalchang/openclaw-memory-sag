@@ -25,8 +25,15 @@ function getContractToolOpNames(): string[] {
     .map(([name]) => name);
 }
 
-function checkOutput(op: string, value: unknown, violations: Violation[]): void {
-  observedToolOps.add(op);
+function checkOutput(
+  op: string,
+  value: unknown,
+  violations: Violation[],
+  observeToolPath = true,
+): void {
+  if (observeToolPath) {
+    observedToolOps.add(op);
+  }
   const { output } = operationSchema(op);
   if (Check(output, value)) {
     return;
@@ -199,6 +206,7 @@ describe("populated tools satisfy their output contracts", () => {
   let vaultId = "";
   let ontologyFingerprint = "";
   let chunkEvidence: any;
+  let libraryFile: any;
 
   beforeAll(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "sag-contract-populated-"));
@@ -258,8 +266,13 @@ describe("populated tools satisfy their output contracts", () => {
 
     const attached = await call(service, "library_attach_file", { filePath: "note.md" }, priv);
     checkOutput("library_attach_file", attached, violations);
+    libraryFile = attached;
+    expect(attached.absPath).toBeUndefined();
 
-    checkOutput("library_list", await call(service, "library_list", {}, priv), violations);
+    const list = await call(service, "library_list", {}, priv);
+    checkOutput("library_list", list, violations);
+    expect(list.files.length).toBeGreaterThan(0);
+    expect(list.files[0].absPath).toBeUndefined();
     checkOutput(
       "library_read",
       await call(
@@ -287,6 +300,7 @@ describe("populated tools satisfy their output contracts", () => {
       priv,
     );
     checkOutput("save_page", page1, violations);
+    expect(page1.gitToken).toBeUndefined();
 
     page2 = await call(
       service,
@@ -399,6 +413,40 @@ describe("populated tools satisfy their output contracts", () => {
       ),
       violations,
     );
+
+    const libraryEvidence = {
+      sourceKind: "library" as const,
+      fileId: libraryFile.fileId,
+      path: libraryFile.path,
+      sha256: libraryFile.sha256,
+      startLine: 1,
+      endLine: 2,
+    };
+    const libraryEvidencePage = await call(
+      service,
+      "save_page",
+      {
+        requestId: rid(),
+        type: "note",
+        title: "库证据页",
+        body: "引用了共享库附件。",
+        evidence: [libraryEvidence],
+      },
+      priv,
+    );
+    checkOutput("save_page", libraryEvidencePage, violations);
+    const libraryEvidenceRead = await call(
+      service,
+      "evidence_read",
+      {
+        id: libraryEvidencePage.id,
+        path: libraryEvidence.path,
+        sha256: libraryEvidence.sha256,
+      },
+      priv,
+    );
+    checkOutput("evidence_read", libraryEvidenceRead, violations);
+    expect(libraryEvidenceRead.text.trim().length).toBeGreaterThan(0);
 
     const withoutRecordedAt = structuredClone(records);
     delete withoutRecordedAt.records[0].recordedAt;
@@ -534,7 +582,20 @@ describe("populated tools satisfy their output contracts", () => {
     checkOutput("source_check", changed, violations);
     expect(changed.state).toBe("changed");
 
-    checkOutput("relink", await call(service, "relink", { dryRun: true }, priv), violations);
+    const relinkCandidate = await call(
+      service,
+      "remember",
+      {
+        requestId: rid(),
+        items: [{ kind: "event", text: "Relink 候选记录", infer_subject: false }],
+      },
+      priv,
+    );
+    checkOutput("remember", relinkCandidate, violations);
+
+    const relinkPreview = await call(service, "relink", { dryRun: true }, priv);
+    checkOutput("relink", relinkPreview, violations);
+    expect(relinkPreview.scanned).toBeGreaterThan(0);
     checkOutput("relink", await call(service, "relink", { dryRun: false }, priv), violations);
     expectClean(violations);
   });
@@ -704,11 +765,12 @@ describe("populated tools satisfy their output contracts", () => {
       violations,
     );
 
+    const versionsRequestId = rid();
     const versions = await call(
       service,
       "remember",
       {
-        requestId: rid(),
+        requestId: versionsRequestId,
         items: [
           { kind: "fact", text: "版本 A", entities: [page1.id] },
           { kind: "fact", text: "版本 B", entities: [page1.id] },
@@ -832,42 +894,60 @@ describe("populated tools satisfy their output contracts", () => {
     );
 
     checkOutput("history", await call(service, "history", { limit: 10 }, priv), violations);
-    checkOutput(
+    const mutationResult = await call(
+      service,
       "mutation",
-      await call(service, "mutation", { requestId: rid() }, priv),
-      violations,
+      { requestId: versionsRequestId },
+      priv,
     );
+    checkOutput("mutation", mutationResult, violations);
+    expect(mutationResult.receipt).not.toBeNull();
+    expect(mutationResult.receipt.requestId).toBe(versionsRequestId);
+    expect(mutationResult.files.length).toBeGreaterThan(0);
+    expect(mutationResult.files[0].path.length).toBeGreaterThan(0);
     expectClean(violations);
   });
 
   it("group 7 · timeline and chronicle reads", async () => {
     const violations: Violation[] = [];
-    checkOutput("timeline", await call(service, "timeline", {}, priv), violations);
-    checkOutput(
+    const timeline = await call(service, "timeline", {}, priv);
+    checkOutput("timeline", timeline, violations);
+    expect(timeline.items.length).toBeGreaterThan(0);
+
+    const day = await call(service, "chronicle_day", { date: "2026-12-01" }, priv);
+    checkOutput("chronicle_day", day, violations);
+    expect(day.items.length).toBeGreaterThan(0);
+
+    const week = await call(
+      service,
       "chronicle_day",
-      await call(service, "chronicle_day", { date: "2026-12-01" }, priv),
-      violations,
+      { date: "2026-12-01", week: true },
+      priv,
     );
-    checkOutput(
-      "chronicle_day",
-      await call(service, "chronicle_day", { date: "2026-12-01", week: true }, priv),
-      violations,
-    );
-    checkOutput(
-      "chronicle_since",
-      await call(service, "chronicle_since", { since: "2026-01-01" }, priv),
-      violations,
-    );
-    checkOutput(
+    checkOutput("chronicle_day", week, violations);
+    expect(week.items.length).toBeGreaterThan(0);
+
+    const since = await call(service, "chronicle_since", { since: "2026-01-01" }, priv);
+    checkOutput("chronicle_since", since, violations);
+    expect(since.items.length).toBeGreaterThan(0);
+
+    const lastSeen = await call(
+      service,
       "chronicle_last_seen",
-      await call(service, "chronicle_last_seen", { entity: page1.id }, priv),
-      violations,
+      { entity: page1.id },
+      priv,
     );
-    checkOutput(
+    checkOutput("chronicle_last_seen", lastSeen, violations);
+    expect(lastSeen.last).not.toBeNull();
+
+    const missingLastSeen = await call(
+      service,
       "chronicle_last_seen",
-      await call(service, "chronicle_last_seen", { entity: "missing-entity" }, priv),
-      violations,
+      { entity: "missing-entity" },
+      priv,
     );
+    checkOutput("chronicle_last_seen", missingLastSeen, violations);
+    expect(missingLastSeen.last).toBeNull();
     expectClean(violations);
   });
 
@@ -890,16 +970,14 @@ describe("populated tools satisfy their output contracts", () => {
       through: 1_000,
       lessons: [{ kind: "fact", text: "Contract lesson", excerpt: "Contract excerpt" }],
     };
-    checkOutput(
-      "scribe_finish_conversation",
-      await call(service, "scribe_finish_conversation", input, priv),
-      violations,
-    );
-    checkOutput(
-      "scribe_finish_conversation",
-      await call(service, "scribe_finish_conversation", input, priv),
-      violations,
-    );
+    const finished = await call(service, "scribe_finish_conversation", input, priv);
+    checkOutput("scribe_finish_conversation", finished, violations);
+    expect(finished.receipt.requestId.length).toBeGreaterThan(0);
+    expect(finished.requestId).toBeUndefined();
+
+    const replay = await call(service, "scribe_finish_conversation", input, priv);
+    checkOutput("scribe_finish_conversation", replay, violations);
+    expect(replay.alreadyPublished).toBe(true);
     expectClean(violations);
   });
 
@@ -927,7 +1005,7 @@ describe("populated tools satisfy their output contracts", () => {
       ["scribe_plan_conversations", { sources: [{ sessionKey: "agent:main:sess", updatedAt: 1 }] }],
     ];
     for (const [op, input] of reads) {
-      checkOutput(op, await call(service, op, input, admin), violations);
+      checkOutput(op, await call(service, op, input, admin), violations, false);
     }
     expectClean(violations);
   });
