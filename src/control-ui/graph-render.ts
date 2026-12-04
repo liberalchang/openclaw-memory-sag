@@ -279,7 +279,7 @@ export function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
 }
 
 function nodeRadius(degree: number): number {
-  return 5 + Math.min(8, Math.sqrt(Math.max(0, degree)) * 2.2);
+  return 3 + Math.min(4, Math.sqrt(Math.max(0, degree)) * 1.3);
 }
 
 function truncate(text: string, max = 18): string {
@@ -416,9 +416,9 @@ export function mountForceGraph(
       if (nodes.has(node.id) && (isSelected || options.nodes.length <= 60) && transform.scale >= 0.7) {
         context.globalAlpha = dimmed ? 0.42 : 1;
         context.fillStyle = labelColor;
-        context.font = "11px system-ui, sans-serif";
+        context.font = "10px system-ui, sans-serif";
         context.textAlign = "center";
-        context.fillText(truncate(node.title), screen.x, screen.y + radius + 13);
+        context.fillText(truncate(node.title, 14), screen.x, screen.y + radius + 10);
       }
       context.globalAlpha = 1;
     }
