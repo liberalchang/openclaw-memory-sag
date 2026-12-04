@@ -217,6 +217,44 @@ function resolveObservedTarget(canvas: HTMLCanvasElement): Element {
   return last;
 }
 
+/**
+ * Label colour for the canvas graph. Canvas cannot inherit CSS colour, so the
+ * hand-picked value used to be a fixed dark navy and vanished on dark themes.
+ * Resolve it from the nearest painted ancestor's background instead.
+ */
+export function labelColorForBackground(background: string): string | null {
+  const match = background.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
+  if (!match) {
+    return null;
+  }
+  const [, r, g, b] = match;
+  const luminance = (0.2126 * Number(r) + 0.7152 * Number(g) + 0.0722 * Number(b)) / 255;
+  return luminance < 0.5 ? "#e5e7eb" : "#0f172a";
+}
+
+function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
+  const dark = "#0f172a";
+  try {
+    const view = canvas.ownerDocument?.defaultView;
+    if (!view) {
+      return dark;
+    }
+    let element: Element | null = canvas;
+    let background = "";
+    while (element) {
+      const value = view.getComputedStyle(element).backgroundColor;
+      if (value && value !== "transparent" && !/^rgba\(\s*0,\s*0,\s*0,\s*0\s*\)$/.test(value)) {
+        background = value;
+        break;
+      }
+      element = element.parentElement;
+    }
+    return labelColorForBackground(background) ?? dark;
+  } catch {
+    return dark;
+  }
+}
+
 function nodeRadius(degree: number): number {
   return 5 + Math.min(8, Math.sqrt(Math.max(0, degree)) * 2.2);
 }
@@ -247,6 +285,7 @@ export function mountForceGraph(
   let cssHeight = 0;
   let transform: ViewTransform = { scale: 1, tx: 0, ty: 0 };
   let destroyed = false;
+  let labelColor = resolveGraphLabelColor(canvas);
   let layoutKey = "";
   let dragging = false;
   let moved = false;
@@ -262,6 +301,7 @@ export function mountForceGraph(
   }
 
   function resize(): void {
+    labelColor = resolveGraphLabelColor(canvas);
     if (destroyed) {
       return;
     }
@@ -347,12 +387,12 @@ export function mountForceGraph(
       context.fillStyle = NODE_COLORS[node.sourceKind] ?? NODE_COLORS.vault;
       context.fill();
       context.lineWidth = isSelected ? 3 : 1;
-      context.strokeStyle = isSelected ? "#0f172a" : "rgba(255, 255, 255, 0.85)";
+      context.strokeStyle = isSelected ? labelColor : "rgba(255, 255, 255, 0.85)";
       context.stroke();
 
       if (nodes.has(node.id) && (isSelected || options.nodes.length <= 60) && transform.scale >= 0.7) {
         context.globalAlpha = dimmed ? 0.42 : 1;
-        context.fillStyle = "#0f172a";
+        context.fillStyle = labelColor;
         context.font = "11px system-ui, sans-serif";
         context.textAlign = "center";
         context.fillText(truncate(node.title), screen.x, screen.y + radius + 13);
