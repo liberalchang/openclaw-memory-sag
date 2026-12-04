@@ -15,6 +15,7 @@ import {
 } from "./catalog.js";
 import type { ScribeHost } from "./host.js";
 import { SCRIBE_RPC } from "./rpc.js";
+import { ScribeSkillUnavailableError } from "./skills.js";
 import {
   ScribeQueueFullError,
   submitScribeRun,
@@ -65,6 +66,10 @@ async function classified<T>(run: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof ScribeActionError) {
       throw error;
+    }
+    if (error instanceof ScribeSkillUnavailableError) {
+      // The run failed before dispatching anything: surface the skill name as written.
+      throw new ScribeActionError(error.message, { cause: error });
     }
     if (error instanceof ScribeQueueFullError) {
       throw queueFullError(error);
@@ -222,6 +227,8 @@ export async function startScribe(
   options: ScribeRunOptions = {},
 ): Promise<ScribeRunAdmission | undefined> {
   return classified(async () => {
+    // No skill, no run: fail before creating a session, an automation or an agent turn.
+    await host.checkScribeSkill(setup.scribe);
     const trigger = options.trigger ?? "automatic";
     if (setup.mode === "once") {
       const admission = submitScribeRun({
@@ -407,15 +414,18 @@ export function runScribeNow(
   job: ScribeJob,
   options: ScribeRunOptions = {},
 ): Promise<ScribeRunAdmission> {
-  return classified(() =>
-    requestScribeRun(
+  const scribeId = options.scribeId ?? scribeIdFromJob(job);
+  return classified(async () => {
+    // A missing skill fails this run here, not in an agent turn that discovers it too late.
+    await host.checkScribeSkill(scribeId);
+    return requestScribeRun(
       host,
       job,
-      options.scribeId ?? scribeIdFromJob(job),
+      scribeId,
       options.agentId,
       options.trigger ?? "manual",
-    ),
-  );
+    );
+  });
 }
 
 async function dispatchCronRun(

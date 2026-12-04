@@ -8,5 +8,10 @@ export type ScribeHost = {
     sessions: {
         create: (input: Record<string, unknown>) => Promise<string | undefined>;
     };
+    /**
+     * Refuse a scribe run when its skill is not available to the host. The Control UI adapter asks
+     * the Gateway's package check; tests and other hosts provide their own.
+     */
+    checkScribeSkill: (scribeId: string) => Promise<void>;
 };
 //# sourceMappingURL=host.d.ts.map

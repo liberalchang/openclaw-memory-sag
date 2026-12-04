@@ -89,6 +89,11 @@ declare module "openclaw/plugin-sdk/plugin-entry" {
       };
     };
     registerService?: (service: OpenClawPluginServiceV2) => void;
+    registerGatewayMethod?: (
+      method: string,
+      handler: (opts: { params?: unknown }) => unknown,
+      opts?: { scope?: string; profileAccess?: "independent" | "required" },
+    ) => void;
     registerTool?: (tool: unknown, opts?: unknown) => void;
     registerCommand?: (command: unknown) => void;
     registerMemoryCapability?: (capability: unknown) => void;

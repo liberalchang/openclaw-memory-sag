@@ -7,6 +7,7 @@
  */
 import type { ScribeHost, ScribeRequest } from "../scribes/host.js";
 import { SCRIBE_RPC } from "../scribes/rpc.js";
+import { checkScribeSkill } from "../scribes/skills.js";
 import { isRecord } from "../scribes/util.js";
 import type { HostViewContextLike } from "./view-frame.js";
 
@@ -54,5 +55,6 @@ export function createScribeHost(ctx: HostViewContextLike): ScribeHost {
     sessions: {
       create: async (input) => sessionKeyFrom(await call(SCRIBE_RPC.sessionsCreate, input)),
     },
+    checkScribeSkill: (scribeId) => checkScribeSkill({ request: call }, scribeId),
   };
 }

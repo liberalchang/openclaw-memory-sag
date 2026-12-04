@@ -3,6 +3,15 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { contract } from "../src/contract.js";
+import {
+  defaultOptions,
+  RUN_WORDINGS,
+  runPrompt,
+  SCRIBES,
+  scribeSetup,
+  setupPrompt,
+  type ScribeId,
+} from "../src/scribes/catalog.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const skillsRoot = path.join(root, "skills");
@@ -18,6 +27,26 @@ const EXPECTED_SKILLS = [
   "sag-recall",
   "sag-source-ingest",
 ] as const;
+
+/** The skill each scribe's prompt must name. */
+const EXPECTED_SCRIBE_SKILLS: Record<ScribeId, string> = {
+  "claim-consolidation": "sag-claim-consolidation",
+  conversations: "sag-ingest",
+  granola: "sag-meeting-ingest",
+  mail: "sag-source-ingest",
+  memory: "sag-ingest",
+  slack: "sag-source-ingest",
+};
+
+/** The "Scribe runs" heading (or subsection) each scribe's work step names. */
+const EXPECTED_SCRIBE_SECTIONS: Record<ScribeId, string> = {
+  "claim-consolidation": "## Scribe runs",
+  conversations: "### Learn from conversations",
+  granola: "### Learn from Granola",
+  mail: "### Learn from Mail",
+  memory: "### Learn from Memory",
+  slack: "### Learn from Slack",
+};
 
 const SOURCE_INGEST_SCRIPTS = [
   "chat-transcript.mjs",
@@ -96,6 +125,50 @@ describe("memory-sag skills", () => {
       expect(frontmatter.name).toBe(skill);
       expect(frontmatter.description?.trim().length ?? 0).toBeGreaterThan(0);
     }
+  });
+
+  it("sends every scribe to a shipped skill with a Scribe runs section", () => {
+    for (const scribe of SCRIBES) {
+      const setup = setupPrompt(
+        scribeSetup(scribe.id, "once", defaultOptions(scribe.id), "UTC"),
+      );
+      const prompts = [setup];
+      if (scribe.modes.includes("ongoing")) {
+        prompts.push(
+          runPrompt(scribeSetup(scribe.id, "ongoing", defaultOptions(scribe.id), "UTC")),
+        );
+      }
+      for (const prompt of prompts) {
+        // A prompt may only name skills this plugin ships, and never the host's knowledge skills.
+        expect(prompt).toContain(EXPECTED_SCRIBE_SKILLS[scribe.id]);
+        expect(prompt).not.toMatch(/knowledge[_-]/i);
+        expect(prompt).not.toContain("skills_read");
+        expect(prompt).not.toContain("missing plugin");
+      }
+      const skillFile = path.join(skillsRoot, EXPECTED_SCRIBE_SKILLS[scribe.id], "SKILL.md");
+      expect(existsSync(skillFile), `missing ${EXPECTED_SCRIBE_SKILLS[scribe.id]}/SKILL.md`).toBe(true);
+      const skillText = readFileSync(skillFile, "utf8");
+      expect(skillText).toMatch(/^## Scribe runs$/m);
+      expect(skillText).toContain(EXPECTED_SCRIBE_SECTIONS[scribe.id]);
+    }
+  });
+
+  it("keeps the current run wording free of host-plugins skill names", () => {
+    const current = RUN_WORDINGS.at(-1)!;
+    for (const scribe of SCRIBES) {
+      const message = runPrompt(
+        scribeSetup(scribe.id, "ongoing", defaultOptions(scribe.id), "UTC"),
+        current,
+      );
+      expect(message).not.toMatch(/knowledge[_-]/i);
+      expect(message).not.toContain("missing plugin");
+      expect(message).toContain(EXPECTED_SCRIBE_SKILLS[scribe.id]);
+    }
+    // The 0.2.4 wording stays frozen so its messages are still recognizable.
+    const legacy = RUN_WORDINGS.at(-2)!;
+    expect(
+      runPrompt(scribeSetup("granola", "ongoing", defaultOptions("granola"), "UTC"), legacy),
+    ).toContain("knowledge-meeting-ingest");
   });
 
   it("references only tools that exist in the contract", () => {

@@ -74,7 +74,7 @@ function hostWith(
   request: ScribeHost["request"],
   create: ScribeHost["sessions"]["create"] = vi.fn(async () => "s-1"),
 ): ScribeHost {
-  return { request, sessions: { create } };
+  return { request, sessions: { create }, checkScribeSkill: vi.fn(async () => {}) };
 }
 
 beforeEach(() => {
@@ -119,6 +119,7 @@ describe("start scribe", () => {
         return {};
       }),
       sessions: { create: vi.fn(async () => "s-first") },
+      checkScribeSkill: vi.fn(async () => {}),
     };
     const secondCalls: Call[] = [];
     const secondHost = hostWith(

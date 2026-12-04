@@ -5,6 +5,7 @@ import controlUiPlugin from "../src/control-ui/control-ui.js";
 import { enMessages } from "../src/control-ui/i18n/en.js";
 import { zhCnMessages } from "../src/control-ui/i18n/zh-CN.js";
 import { resetScribeSchedulerForTests, submitScribeRun } from "../src/scribes/scheduler.js";
+import { SCRIBE_SKILL_RPC } from "../src/scribes/skills.js";
 import {
   CONVERSATIONS_SCHEDULE,
   defaultOptions,
@@ -218,6 +219,9 @@ function createScribesHost(world: World = {}) {
       }
       if (method === "plugins.inspect") {
         return pluginAnswer(String(params.pluginId));
+      }
+      if (method === SCRIBE_SKILL_RPC) {
+        return { available: true, missingSkills: [], problems: [] };
       }
       if (method === "channels.status") {
         return {

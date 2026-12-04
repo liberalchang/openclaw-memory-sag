@@ -10,4 +10,9 @@ export type ScribeRequest = <T = unknown>(
 export type ScribeHost = {
   request: ScribeRequest;
   sessions: { create: (input: Record<string, unknown>) => Promise<string | undefined> };
+  /**
+   * Refuse a scribe run when its skill is not available to the host. The Control UI adapter asks
+   * the Gateway's package check; tests and other hosts provide their own.
+   */
+  checkScribeSkill: (scribeId: string) => Promise<void>;
 };
