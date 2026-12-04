@@ -11,7 +11,7 @@ CONFIG_FILE=""
 RESTORE_CONFIG=0
 FORCE=0
 DRY_RUN=0
-TS="$(date -u +%Y%m%dT%H%M%SZ)"
+TS="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 
 usage() {
   cat <<'EOF'
@@ -125,13 +125,65 @@ elif [ "$SKIP_SHA" -eq 0 ]; then
 fi
 
 LISTING="$(tar -tzf "$ARCHIVE")" || die "cannot list archive: $ARCHIVE"
-printf '%s\n' "$LISTING" | grep -Eq '^/|^[A-Za-z]:' && die "archive contains absolute paths"
-printf '%s\n' "$LISTING" | grep -Eq '(^|/)\.\.(/|$)' && die "archive contains parent-directory paths"
-printf '%s\n' "$LISTING" | grep -Eq '(^|/)manifest\.json$' || die "archive is missing manifest.json"
-printf '%s\n' "$LISTING" | grep -Eq '(^|/)memory-sag/registry\.id$' || die "archive is missing memory-sag/registry.id"
+LIST_FILE="$(mktemp "${TMPDIR:-/tmp}/memory-sag-archive-list.XXXXXX")"
+STAGE=""
+cleanup() {
+  if [ -n "${STAGE:-}" ]; then
+    rm -rf "$STAGE"
+  fi
+  rm -f "$LIST_FILE"
+}
+trap cleanup EXIT INT TERM
+printf '%s\n' "$LISTING" > "$LIST_FILE"
+grep -E '^/|^[A-Za-z]:' "$LIST_FILE" >/dev/null && die "archive contains absolute paths"
+grep -E '(^|/)\.\.(/|$)' "$LIST_FILE" >/dev/null && die "archive contains parent-directory paths"
+grep -E '(^|/)manifest\.json$' "$LIST_FILE" >/dev/null || die "archive is missing manifest.json"
+grep -E '(^|/)memory-sag/registry\.id$' "$LIST_FILE" >/dev/null || die "archive is missing memory-sag/registry.id"
 
-if tar -tvzf "$ARCHIVE" | awk 'BEGIN {bad = 0} {c = substr($0, 1, 1); if (c == "l" || c == "h") bad = 1} END {exit (bad ? 0 : 1)}'; then
-  die "archive contains symbolic or hard links"
+if command -v node >/dev/null 2>&1; then
+  if scan_err="$(node -e "
+    const fs = require('fs');
+    const zlib = require('zlib');
+    const buf = zlib.gunzipSync(fs.readFileSync(process.argv[1]));
+    const unsafe = (name) => name.startsWith('/') || /^[A-Za-z]:/.test(name) || name.split('/').includes('..');
+    let off = 0;
+    let longName = null;
+    let bad = false;
+    while (off + 512 <= buf.length) {
+      const h = buf.subarray(off, off + 512);
+      let zero = true;
+      for (const b of h) { if (b !== 0) { zero = false; break; } }
+      if (zero) break;
+      const rawName = h.subarray(0, 100).toString('utf8').replace(/\u0000.*/, '');
+      const sizeField = h.subarray(124, 136).toString('ascii').replace(/\u0000.*/, '').trim();
+      const size = parseInt(sizeField || '0', 8) || 0;
+      const type = String.fromCharCode(h[156] || 48);
+      const data = buf.subarray(off + 512, off + 512 + size);
+      const name = longName || rawName;
+      if (type === 'L') {
+        longName = data.toString('utf8').replace(/\u0000.*/, '');
+      } else if (type === 'x' || type === 'g') {
+        // pax extended header; the next entry carries the real metadata
+      } else {
+        longName = null;
+        if (unsafe(name)) { console.error('unsafe archive path: ' + name); bad = true; }
+        if (type === '1' || type === '2' || type === 'l' || type === 'h') {
+          console.error('archive link entry: ' + name);
+          bad = true;
+        }
+      }
+      off += 512 + Math.ceil(size / 512) * 512;
+    }
+    process.exit(bad ? 2 : 0);
+  " "$(to_win "$ARCHIVE")" 2>&1)"; then
+    :
+  else
+    die "unsafe archive: $scan_err"
+  fi
+else
+  TV="$(tar -tvzf "$ARCHIVE")" || die "cannot list archive types: $ARCHIVE"
+  BAD_LINKS="$(printf '%s\n' "$TV" | awk 'BEGIN {bad = 0} {c = substr($0, 1, 1); if (c == "l" || c == "h") bad = 1} END {print bad}')"
+  [ "$BAD_LINKS" = "0" ] || die "archive contains symbolic or hard links"
 fi
 
 TARGET="$STATE_DIR/memory-sag"
@@ -146,11 +198,24 @@ if [ -f "$CONFIG_FILE" ] && [ "$RESTORE_CONFIG" -eq 1 ] && [ "$FORCE" -ne 1 ]; t
   die "target config exists (use --force with --restore-config): $CONFIG_FILE"
 fi
 
+HAS_ARCHIVE_CONFIG=0
+case "$LISTING" in
+  *"config/openclaw.json"*) HAS_ARCHIVE_CONFIG=1 ;;
+esac
+
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'Dry run: archive valid\n'
   printf 'Would restore memory-sag to: %s\n' "$TARGET"
-  if [ "$RESTORE_CONFIG" -eq 1 ]; then
-    printf 'Would restore config to: %s\n' "$CONFIG_FILE"
+  if [ "$HAS_ARCHIVE_CONFIG" -eq 1 ]; then
+    if [ -f "$CONFIG_FILE" ]; then
+      if [ "$RESTORE_CONFIG" -eq 1 ]; then
+        printf 'Would replace config and keep a backup: %s.pre-restore.<timestamp>-<pid>\n' "$CONFIG_FILE"
+      else
+        printf 'Would keep the existing config: %s (use --restore-config --force to replace)\n' "$CONFIG_FILE"
+      fi
+    else
+      printf 'Would restore config (target config is missing): %s\n' "$CONFIG_FILE"
+    fi
   fi
   exit 0
 fi
@@ -159,32 +224,26 @@ mkdir -p "$STATE_DIR"
 STAGE="$STATE_DIR/.memory-sag-restore-stage.$$"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-cleanup() {
-  rm -rf "$STAGE"
-}
-trap cleanup EXIT INT TERM
 
 tar -xzf "$ARCHIVE" -C "$STAGE"
 [ -d "$STAGE/memory-sag" ] || die "archive did not contain memory-sag/"
 [ -f "$STAGE/memory-sag/registry.id" ] || die "restored memory-sag is missing registry.id"
 
-METHOD=""
-if [ -f "$STAGE/manifest.json" ] && command -v node >/dev/null 2>&1; then
-  METHOD="$(node -e '
-    const fs = require("fs");
-    try {
-      const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-      process.stdout.write(String(m.sqliteSnapshotMethod || ""));
-    } catch (_) {}
-  ' "$(to_win "$STAGE/manifest.json")" 2>/dev/null || true)"
-fi
-if [ "$METHOD" != "raw-copy" ]; then
-  find "$STAGE/memory-sag" -type f \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) -exec rm -f {} +
-fi
+METHOD="$(tar -xOzf "$ARCHIVE" ./manifest.json 2>/dev/null | sed -n 's/.*"sqliteSnapshotMethod": *"\([^"]*\)".*/\1/p')"
+case "$METHOD" in
+  sqlite3|node-vacuum)
+    find "$STAGE/memory-sag" -type f \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) -exec rm -f {} +
+    ;;
+esac
 
 BACKUP_TARGET=""
 if [ "$TARGET_EXISTS" -eq 1 ]; then
   BACKUP_TARGET="$TARGET.pre-restore.$TS"
+  count=1
+  while [ -e "$BACKUP_TARGET" ]; do
+    BACKUP_TARGET="$TARGET.pre-restore.$TS.$count"
+    count=$((count + 1))
+  done
   mv "$TARGET" "$BACKUP_TARGET"
 fi
 if ! mv "$STAGE/memory-sag" "$TARGET"; then
@@ -198,8 +257,14 @@ SRC_CONFIG="$STAGE/config/openclaw.json"
 if [ -f "$SRC_CONFIG" ]; then
   if [ -f "$CONFIG_FILE" ]; then
     if [ "$RESTORE_CONFIG" -eq 1 ]; then
-      cp "$CONFIG_FILE" "$CONFIG_FILE.pre-restore.$TS"
-      chmod 600 "$CONFIG_FILE.pre-restore.$TS" 2>/dev/null || true
+      CONFIG_BACKUP="$CONFIG_FILE.pre-restore.$TS"
+      count=1
+      while [ -e "$CONFIG_BACKUP" ]; do
+        CONFIG_BACKUP="$CONFIG_FILE.pre-restore.$TS.$count"
+        count=$((count + 1))
+      done
+      cp "$CONFIG_FILE" "$CONFIG_BACKUP"
+      chmod 600 "$CONFIG_BACKUP" 2>/dev/null || true
       cp "$SRC_CONFIG" "$CONFIG_FILE"
       chmod 600 "$CONFIG_FILE" 2>/dev/null || true
     else
@@ -220,7 +285,14 @@ for store in "$TARGET"/stores/*; do
   [ -d "$store" ] || continue
   vault="$store/vault"
   [ -f "$vault/vault.json" ] || die "store $(basename "$store") is missing vault/vault.json"
-  [ -f "$vault/.git/HEAD" ] || die "store $(basename "$store") is missing vault/.git/HEAD"
+  if [ ! -d "$vault/.git" ]; then
+    warn "store $(basename "$store"): no vault/.git in backup; restored without local Git history"
+    continue
+  fi
+  if [ ! -f "$vault/.git/HEAD" ]; then
+    warn "store $(basename "$store"): vault/.git has no HEAD; local Git history may be incomplete"
+    continue
+  fi
   if command -v git >/dev/null 2>&1; then
     if ! git -C "$vault" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       warn "store $(basename "$store"): vault/.git is not readable by git"

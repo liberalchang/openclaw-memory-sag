@@ -74,27 +74,29 @@ snapshot_sqlite() {
   rm -f "$dst" "$dst-wal" "$dst-shm" "$dst-journal"
   mkdir -p "$(dirname "$dst")"
   if command -v sqlite3 >/dev/null 2>&1; then
-    if sqlite3 "$src" ".timeout 5000" ".backup '$dst'" >/dev/null 2>&1; then
+    if sqlite_err="$(sqlite3 "$src" ".timeout 5000" ".backup '$dst'" 2>&1 >/dev/null)"; then
       if [ "$SNAPSHOT_METHOD" != "raw-copy" ]; then
         SNAPSHOT_METHOD="sqlite3"
       fi
       return 0
     fi
-    warn "sqlite3 snapshot failed for $src; trying node"
+    warn "sqlite3 snapshot failed for $src: $sqlite_err"
   fi
   if command -v node >/dev/null 2>&1; then
-    if node -e '
-      const { DatabaseSync } = require("node:sqlite");
+    if node_err="$(node -e "
+      const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1], { readOnly: true });
-      db.exec("VACUUM INTO " + JSON.stringify(process.argv[2]));
+      const q = String.fromCharCode(39);
+      const target = process.argv[2].split(q).join(q + q);
+      db.exec('VACUUM INTO ' + q + target + q);
       db.close();
-    ' "$(to_win "$src")" "$(to_win "$dst")" >/dev/null 2>&1; then
+    " "$(to_win "$src")" "$(to_win "$dst")" 2>&1 >/dev/null)"; then
       if [ "$SNAPSHOT_METHOD" != "raw-copy" ]; then
         SNAPSHOT_METHOD="node-vacuum"
       fi
       return 0
     fi
-    warn "node VACUUM INTO failed for $src; falling back to raw copy"
+    warn "node VACUUM INTO failed for $src: $node_err"
   fi
   cp "$src" "$dst"
   for side in "$src-wal" "$src-shm" "$src-journal"; do
@@ -103,7 +105,10 @@ snapshot_sqlite() {
     fi
   done
   SNAPSHOT_METHOD="raw-copy"
-  warn "copied live SQLite files without a snapshot; stop the Gateway for a crash-consistent backup"
+  if [ -s "$src-wal" ]; then
+    warn "non-empty WAL captured at $src-wal; stop the Gateway and rerun for a crash-consistent backup"
+  fi
+  warn "copied live SQLite files without a snapshot; manifest marks raw-copy"
 }
 
 while [ $# -gt 0 ]; do
@@ -133,13 +138,18 @@ SRC_ROOT="$STATE_DIR/memory-sag"
 [ -d "$SRC_ROOT" ] || die "missing memory-sag state directory: $SRC_ROOT"
 [ -n "$(ls -A "$SRC_ROOT" 2>/dev/null)" ] || die "memory-sag state directory is empty: $SRC_ROOT"
 
+USED_DEFAULT_OUTPUT=0
 if [ -z "$OUTPUT" ]; then
+  USED_DEFAULT_OUTPUT=1
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   OUTPUT="$OUT_DIR/memory-sag-backup-$stamp.tar.gz"
 else
   OUTPUT="$(to_posix "$OUTPUT")"
 fi
-mkdir -p "$OUT_DIR" "$(dirname "$OUTPUT")"
+if [ "$USED_DEFAULT_OUTPUT" -eq 1 ]; then
+  mkdir -p "$OUT_DIR"
+fi
+mkdir -p "$(dirname "$OUTPUT")"
 if [ -e "$OUTPUT" ] && [ "$FORCE" -ne 1 ]; then
   die "refusing to overwrite existing output (use --force): $OUTPUT"
 fi
@@ -148,8 +158,12 @@ if [ -e "$OUTPUT.sha256" ] && [ "$FORCE" -ne 1 ]; then
 fi
 
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/memory-sag-backup.XXXXXX")"
+TMP_ARCHIVE=""
 cleanup() {
   rm -rf "$STAGE"
+  if [ -n "${TMP_ARCHIVE:-}" ]; then
+    rm -f "$TMP_ARCHIVE"
+  fi
 }
 trap cleanup EXIT INT TERM
 
@@ -203,8 +217,9 @@ if command -v node >/dev/null 2>&1; then
     if (fs.existsSync(storesDir)) {
       for (const name of fs.readdirSync(storesDir).sort()) {
         const vault = path.join(storesDir, name, "vault");
+        const hasGit = fs.existsSync(path.join(vault, ".git"));
         let gitHead = null;
-        if (fs.existsSync(path.join(vault, ".git"))) {
+        if (hasGit) {
           try {
             gitHead = cp.execFileSync("git", ["-C", vault, "rev-parse", "HEAD"], {
               encoding: "utf8",
@@ -214,7 +229,7 @@ if command -v node >/dev/null 2>&1; then
             gitHead = null;
           }
         }
-        stores.push({ vaultId: name, gitHead });
+        stores.push({ vaultId: name, hasGit, gitHead });
       }
     }
     let fileCount = 0;
