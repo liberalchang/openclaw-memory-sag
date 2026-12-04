@@ -48,6 +48,15 @@ The **Learn from conversations** and **Learn from Memory** scribes run this skil
 unattended. Their prompts check access and list their settings; this section is
 only the work. Do not ask questions.
 
+### Manual vs scheduled runs
+
+Scheduled runs follow the automation's `idleOnly` gate. A manual "Run now"
+(`trigger: manual`) may bypass that gate: when the host refuses the scheduled
+slot because the Gateway is busy, the plugin runs the same scribe directly in
+its own conversation instead. Both paths still run one scribe at a time and
+apply the same read-only, deduplication and `Scribe status:` rules. Never ask
+the host to disable `idleOnly` on the automation.
+
 ### Learn from conversations
 
 Task: learn from the conversations in the settings. Follow

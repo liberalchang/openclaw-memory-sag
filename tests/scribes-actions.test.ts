@@ -25,7 +25,7 @@ import {
   setupIdempotencyKey,
 } from "../src/scribes/catalog.js";
 import type { ScribeHost } from "../src/scribes/host.js";
-import { resetScribeSchedulerForTests } from "../src/scribes/scheduler.js";
+import { resetScribeSchedulerForTests, scribeRunHistory } from "../src/scribes/scheduler.js";
 import type { ScribeJob, ScribeSnapshot } from "../src/scribes/state.js";
 
 const conversations = scribeById("conversations")!;
@@ -406,6 +406,92 @@ describe("run now", () => {
       { method: "memory-sag.scribes.recordTotal", params: {} },
       { method: "cron.run", params: { id: "job-9", mode: "force" } },
     ]);
+  });
+});
+
+describe("manual vs automatic idle-only gating", () => {
+  it("falls back to chat.send when a manual run is refused as not-idle", async () => {
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.run") {
+        return { ok: true, ran: false, reason: "not-idle" };
+      }
+      if (method === "chat.send") {
+        return { runId: "run-fallback" };
+      }
+      if (method === "agent.wait") {
+        return { status: "completed" };
+      }
+      return {};
+    });
+    const admission = await runScribeNow(
+      hostWith(request),
+      job({ id: "job-manual", sessionKey: "s-manual", agentId: "main" }),
+    );
+
+    expect(admission.entry.degraded).toEqual({
+      kind: "idle-only-chat-fallback",
+      hostReason: "not-idle",
+    });
+    const chatSend = calls.find((call) => call.method === "chat.send");
+    expect(chatSend?.params).toMatchObject({
+      sessionKey: "s-manual",
+      agentId: "main",
+      message: "RUN MESSAGE",
+    });
+    expect(String(chatSend?.params?.idempotencyKey)).toContain("manual");
+    expect(calls.some((call) => call.method === "cron.update")).toBe(false);
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.method === "agent.wait")).toBe(true);
+    });
+  });
+
+  it("never falls back to chat.send for an automatic run refused as not-idle", async () => {
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.add") {
+        return { created: true, job: { id: "job-auto", enabled: true } };
+      }
+      if (method === "cron.run") {
+        return { reason: "not-idle" };
+      }
+      return {};
+    });
+    const setup = scribeSetup(
+      "conversations",
+      "ongoing",
+      { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
+      "UTC",
+    );
+    await expect(
+      startScribe(hostWith(request), snapshot(), "main", setup, "RUN MESSAGE", "a-auto"),
+    ).rejects.toThrow(ScribeActionError);
+
+    expect(calls.some((call) => call.method === "chat.send")).toBe(false);
+    expect(calls.some((call) => call.method === "cron.update")).toBe(false);
+    const entry = scribeRunHistory("conversations", "main")[0]!;
+    expect(entry.trigger).toBe("automatic");
+    expect(entry.degraded).toEqual({
+      kind: "idle-only-blocked",
+      hostReason: "not-idle",
+    });
+  });
+
+  it("classifies a manual idle-only refusal without a session as not-idle", async () => {
+    const { request, calls } = recorder((method) =>
+      method === "cron.run" ? { ok: true, ran: false, reason: "not-idle" } : {},
+    );
+    await expect(
+      runScribeNow(
+        hostWith(request),
+        job({ id: "job-no-session", sessionKey: undefined }),
+      ),
+    ).rejects.toThrow(/idle|busy|gateway/i);
+
+    expect(calls.some((call) => call.method === "chat.send")).toBe(false);
+    const entry = scribeRunHistory("job-no-session")[0]!;
+    expect(entry.degraded).toEqual({
+      kind: "idle-only-blocked",
+      hostReason: "not-idle",
+    });
   });
 });
 
