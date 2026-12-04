@@ -84,10 +84,22 @@ describe("records summary lifecycle chain fields", () => {
 
     expect(lean.records[0]).toMatchObject({
       id: "rec-a",
+      recordedAt: baseRecord.recordedAt,
       supersededBy: "rec-new",
       mergedInto: "rec-survivor",
       mergedFrom: ["rec-source"],
     });
+    // The lean projection is what a tool call returns, so it must satisfy the same contract.
+    expect(
+      Check(contract.operations.records.output, {
+        records: lean.records,
+        total: 1,
+        offset: 0,
+        nextOffset: null,
+        facets: { kinds: { page: 1 }, origins: {} },
+        issues: [],
+      }),
+    ).toBe(true);
   });
 
   it("keeps the records_detail contract valid with the new optional fields", () => {

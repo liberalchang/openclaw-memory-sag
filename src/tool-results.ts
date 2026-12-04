@@ -130,6 +130,8 @@ export function projectLeanToolResult<K extends ContractOperationName>(
             revision: r.revision,
             hash: r.hash,
             updatedAt: r.updatedAt,
+            recordedAt: r.recordedAt,
+            assertionOrigin: r.assertionOrigin,
             aliases: r.aliases,
             tags: r.tags,
             claimKind: r.claimKind,
