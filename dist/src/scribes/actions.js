@@ -99,12 +99,22 @@ async function declareScribe(host, snapshot, agentId, declaration) {
         await turnOffScribe(host, job);
     }
     const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
+    // Host-level serialization: an automation created by this page runs only while the Gateway is
+    // idle, so a scheduled trigger cannot overlap an active turn. An explicit false is the owner's
+    // choice and is carried over untouched; anything else gets the safe default.
+    const savedIdleOnly = declaration.saved?.job.idleOnly;
+    const idleOnly = savedIdleOnly === false || keep?.idleOnly === false
+        ? false
+        : true;
     const definition = {
         name: scribeAutomationName(scribe),
         sessionKey,
         sessionTarget: SCRIBE_SESSION_TARGET,
         enabled,
         schedule: declaration.schedule,
+        // Omitting the field on an update/keep leaves an explicit false in place; a new automation
+        // and one without a stored choice both get the default.
+        ...(idleOnly ? { idleOnly: true } : {}),
     };
     const result = keep
         ? await host.request(SCRIBE_RPC.cronUpdate, {

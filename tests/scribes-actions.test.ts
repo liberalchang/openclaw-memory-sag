@@ -224,6 +224,7 @@ describe("start scribe", () => {
       sessionKey: "s-1",
       sessionTarget: "current",
       enabled: true,
+      idleOnly: true,
       schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "UTC" },
       agentId: "main",
       declarationKey: "knowledge:scribe:conversations",
@@ -264,6 +265,7 @@ describe("start scribe", () => {
           sessionTarget: "current",
           enabled: true,
           schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "Europe/Paris" },
+          idleOnly: true,
           payload: { kind: "agentTurn", message: "NEW MESSAGE" },
         },
         expectedConfigRevision: "rev-2",
@@ -483,6 +485,44 @@ describe("update and upgrade", () => {
     };
     expect(patch.schedule.expr).toBe(REVIEW_NIGHTLY_SCHEDULE);
     expect(patch.payload.message).toContain("retire 10 written Timelines and review 5 pages");
+  });
+
+  it("defaults new automations to idle-only and preserves an owner's explicit false", async () => {
+    // Editing a job whose owner turned idle-only off must not put the default back.
+    const idleOff = job({ id: "job-idle", idleOnly: false });
+    const snap = snapshot({
+      status: "on",
+      session: { key: "s-1", displayName: label },
+      jobs: [idleOff],
+    });
+    const update = recorder(() => ({ id: "job-idle", enabled: true }));
+    await updateScribe(hostWith(update.request), snap, idleOff, "main", {
+      runMessage: "EDITED",
+    });
+    const patch = update.calls[0]!.params!.patch as Record<string, unknown>;
+    expect(patch).not.toHaveProperty("idleOnly");
+    expect(patch.idleOnly).not.toBe(true);
+
+    // A replacement carries the explicit false into the freshly added automation.
+    const turnCreated = job({
+      id: "job-turn",
+      idleOnly: false,
+      sessionKey: "s-other",
+      scheduledToolPolicy: { mode: "account" },
+    });
+    const replaced = snapshot({
+      status: "on",
+      session: { key: "s-other", displayName: label },
+      jobs: [turnCreated],
+    });
+    const add = recorder((method) =>
+      method === "cron.add"
+        ? { created: true, job: { id: "job-new", enabled: true } }
+        : {},
+    );
+    await updateScribe(hostWith(add.request), replaced, turnCreated, "main");
+    const added = add.calls.find((call) => call.method === "cron.add")!;
+    expect(added.params).toMatchObject({ idleOnly: false });
   });
 
   it("applies an explicit run message override", async () => {

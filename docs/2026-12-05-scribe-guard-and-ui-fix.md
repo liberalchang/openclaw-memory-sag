@@ -119,13 +119,45 @@ Knowledge 插件被门禁禁用，这些 skill 与 `knowledge_*` 工具都不存
   - 透明/不可解析的 computed color 回退到亮度启发式；
   - 原有深/浅背景启发式用例保留。
 
+## 4. 宿主层兜底：定时触发的 idleOnly
+
+### 缺口
+
+插件队列只覆盖 `actions.ts` 的启动/立即运行路径。ongoing scribe 的 automation 到点后由宿主直接
+拉起 agent 回合，不经过插件代码，因此“手动运行 + 定时到点”仍可能同时运行两个抄写员。
+
+### 修改
+
+- `declareScribe` 新建 automation 时默认写入 `idleOnly: true`，使用主机的 “idle only” 语义：
+  Gateway 有活动运行时跳过本次定时触发。
+- 若用户已明确把该 automation 的 `idleOnly` 设为 `false`，编辑时不再写入该字段（保持 false），
+  替换 automation 时通过保存的选项把 `false` 带到新 automation；只有缺失或为 `true` 时才写入
+  默认值 `true`。
+- 启动 scribe 时的“立即运行一次”仍只经过现有插件队列，不额外增加插件侧 idle 判断，避免双重限制
+  导致首次运行永远无法派发。
+
+### 未覆盖情形
+
+- 两个不同 agent 的 scribe 同时到点时，宿主的 idleOnly 判断与插件队列都不共享同一把锁，仍可能并发；
+  插件队列是 Control UI 模块级状态，而宿主定时器不受其约束。
+- 宿主版本若不支持/忽略 `idleOnly`，该兜底不生效；本次未做真机定时触发验证。
+- 其他路径（例如宿主 CLI 直接 `cron run --force`、其他客户端或另一标签页）绕过本插件队列时，
+  idleOnly 是唯一的宿主层保护，且其“活动运行”范围由宿主定义。
+
+### 验证
+
+- `tests/scribes-actions.test.ts`：
+  - 新建 automation 的 `cron.add` 参数包含 `idleOnly: true`；
+  - 已存在 `idleOnly: false` 的 automation 被编辑时，`cron.update` 不写回 `idleOnly`；
+  - 替换该 automation 时，新 `cron.add` 仍携带 `idleOnly: false`。
+
 ## 命令与结果
 
 | 命令 | 结果 |
 | --- | --- |
 | `npx tsc --noEmit` | 通过 |
 | `npx tsc -p tsconfig.ui.json --noEmit` | 通过 |
-| `TMPDIR=/tmp npx vitest run` | 38 个测试文件、432 个测试全部通过 |
+| `TMPDIR=/tmp npx vitest run` | 38 个测试文件、433 个测试全部通过 |
 | `npm run build` | 通过（tsc + Control UI bundle 重新生成） |
 
 ## 未覆盖风险
