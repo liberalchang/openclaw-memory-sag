@@ -792,7 +792,7 @@ export function createMemorySagService(
     full: ContractOutput<K>,
   ): ContractOutput<K> => {
     if (context.source === "tool") {
-      return projectLeanToolResult(opName, full) as ContractOutput<K>;
+      return projectLeanToolResult(opName, full);
     }
     return full;
   };
