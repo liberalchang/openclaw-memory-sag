@@ -90,6 +90,7 @@ export function createMemorySagProviderRuntime(stores, federated) {
                         },
                         async health() {
                             return {
+                                status: "ready",
                                 ok: true,
                                 providerId: PLUGIN_ID,
                                 storeKey: initialPrincipal.storeKey,
@@ -291,8 +292,11 @@ export function createMemorySagProviderRuntime(stores, federated) {
                         const st = await store.enqueue(() => client.status(access), {
                             assertCurrent: access.assertCurrent,
                         });
+                        const healthy = st.conflictMutations === 0;
                         return {
-                            ok: st.conflictMutations === 0,
+                            status: healthy ? "ready" : "degraded",
+                            ...(healthy ? {} : { message: `${st.conflictMutations} conflicting memory mutation(s) pending` }),
+                            ok: healthy,
                             providerId: PLUGIN_ID,
                             storeKey: access.storeKey,
                             vaultId: st.vaultId,

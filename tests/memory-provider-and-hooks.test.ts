@@ -470,6 +470,7 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       expect(snapBefore.stores).toHaveLength(0);
       const health = await statusOpen.provider!.health!();
       expect(health.ok).toBe(true);
+      expect(health.status).toBe("ready");
       expect(health.initialized).toBe(false);
       const statusSearch = await statusOpen.provider!.search({ query: "anything" });
       expect(statusSearch.hits).toEqual([]);
@@ -487,6 +488,7 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
         });
         const hostHealth = await hostStatus.provider!.health!();
         expect(hostHealth.ok).toBe(true);
+        expect(hostHealth.status).toBe("ready");
         expect(hostHealth.purpose).toBe("status");
         const hostSearch = await hostStatus.provider!.search({ query: "anything" });
         expect(hostSearch.hits).toEqual([]);
