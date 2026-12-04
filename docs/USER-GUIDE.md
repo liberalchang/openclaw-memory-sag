@@ -1,0 +1,315 @@
+# memory-sag 用户手册
+
+> 面向使用者：怎么装、它内部怎么运作、每个功能怎么用。
+> 面向开发者的实现细节见 README.md 与 docs/ 下的设计文档。
+
+- 插件 ID：memory-sag　版本：0.2.1
+- 依赖：OpenClaw ≥ 2026.12.1，Node ≥ 22
+- 平台：macOS / Linux / Windows，无原生编译依赖（node:sqlite + WASM jieba）
+
+---
+
+## 1. 它解决什么问题
+
+OpenClaw 默认的记忆是「把对话切片存起来，按相似度捞回来」。适合闲聊，不适合当资料库：
+
+- 捞回来的是一段对话，你不知道它是谁说的、依据哪份文件；
+- 文件改了、挪了，旧引用看不出失效；
+- 没有「这条结论是错的，我要更正/撤回」的动作。
+
+memory-sag 把记忆拆成两层：
+
+| 层 | 存什么 | 类比 |
+|---|---|---|
+| **Vault（私人知识库）** | 结构化条目：Page（页面）、Claim（断言）、Relationship（关系），每条可追证据 | 你自己的笔记本 |
+| **Library（共享资料库）** | 外部文档：PDF、DOCX、PPTX、XLSX、EPUB、MD、HTML、TXT、JSON、YAML、CSV | 团队的文件柜 |
+
+检索时两层一起搜，命中的每一条都能回溯到「哪份文件、第几行」。
+
+---
+
+## 2. 安装与启用
+
+### 2.1 安装
+
+```bash
+# 从 npm / ClawHub
+openclaw plugins install openclaw-memory-sag
+
+# 或从本地源码
+cd openclaw-memory-sag
+npm install && npm run build && npm test
+openclaw plugins install .
+```
+
+### 2.2 抢占记忆槽位（关键一步）
+
+装完不等于启用。OpenClaw 的记忆由**槽位**决定，同一时刻只能有一个插件拥有：
+
+```bash
+openclaw config set plugins.slots.memory memory-sag
+openclaw config validate
+```
+
+再确保插件本身是启用状态：
+
+```bash
+openclaw plugins enable memory-sag
+```
+
+> plugins.allow 只是权限白名单，**不负责加载**。真正开关是 plugins.slots.memory。
+
+### 2.3 验证装好了
+
+三种确认方式，从轻到重：
+
+1. **Control UI 的「记忆」页**：应显示「记忆已唤醒 / Memory SAG」，四个页签（概览 / 记忆 / 梦境 / 设置）都能点开。
+2. **插件自己的面板**：/plugin?plugin=memory-sag&id=overview，七个页面都在。
+3. **Agent 里问答**：让它搜一条你知道的旧事，能带出处返回即正常。
+
+### 2.4 卸载 / 回滚
+
+```bash
+openclaw config set plugins.slots.memory memory-lancedb   # 先切回原提供者
+openclaw plugins disable memory-sag
+```
+
+数据不会被删，仍在 ~/.openclaw/memory-sag/，想彻底清掉需要手动删该目录。
+
+---
+## 3. 技术架构
+
+### 3.1 总览
+
+```
+         Agent 工具调用 ─┐          Control UI（七页面板） ─┐
+                        ▼                                 ▼
+                ┌───────────────────────────────────────────────┐
+                │  service.ts  注册 39 个工具 / 宿主契约适配      │
+                └───────┬───────────────────────┬───────────────┘
+                        ▼                       ▼
+                ┌───────────────┐       ┌───────────────┐
+                │ Vault 写入链路 │       │ Library 导入  │
+                │ 分片→校验→原子 │       │ 解析→切块→索引│
+                └───────┬───────┘       └───────┬───────┘
+                        └───────────┬───────────┘
+                                    ▼
+                        ┌───────────────────────┐
+                        │ 检索层 SAG2            │
+                        │ jieba 分词 + FTS5 BM25  │
+                        │   ↓ 重排器（rerank）    │
+                        │   ↓ 失败则降级 bm25     │
+                        └───────────┬───────────┘
+                                    ▼
+                带证据锚点的结果（intact/moved/changed/missing/unverified）
+```
+
+### 3.2 磁盘布局
+
+```
+~/.openclaw/memory-sag/
+├── registry.id                 # 本机唯一标识
+├── registry.sqlite             # 有哪些 store、各自状态
+├── library/
+│   ├── library.sqlite          # 共享资料库索引
+│   └── uploads/                # 上传的原始文件
+└── stores/
+    └── <storeKey>-<hash>/      # 每个 store 一个 vault
+        ├── state.sqlite        # 条目、关系、证据、生命周期
+        └── vault/              # 渲染出的 Markdown 与本地 Git 历史
+```
+
+**为什么用 SQLite + Markdown 双写**：Markdown 是人能直接读、能进 Git 的正文；SQLite 是检索与事务用的索引。两者由「五段式原子提交」保持一致，不会只写一半。
+
+### 3.3 Vault：结构化记忆
+
+三类实体：
+
+- **Page**：一段有主题的正文（Markdown），可挂证据。
+- **Claim**：一条可判真假的断言，带类型（事实 / 偏好）与状态（active / superseded / withdrawn）。
+- **Relationship**：条目之间的关系（支持、矛盾、源自…），用于多跳检索。
+
+**生命周期可逆**，这是它和普通记忆最大的区别：
+
+| 动作 | 效果 |
+|---|---|
+| correct | 更正内容，旧版本留在历史里 |
+| withdraw | 撤回，标记失效但**不删除** |
+| supersede | 新条目取代旧的，旧的标记 superseded |
+| merge | 合并重复条目，保留来源链 |
+
+被推翻的结论会留着。这是刻意的：让后来的判断能看到「当初为什么错」。
+
+### 3.4 Library：共享资料库
+
+- 两条来源：**上传**（≤ 48 KiB 分片）与**挂载目录**（mountedRoots，只读）。
+- 挂载目录受严格保护：realpath 校验、禁止指向文件系统根 / 家目录 / 系统目录 / 状态目录，越界直接拒绝。
+- 上传文件解析为纯文本再切块（默认 512 字 / 重叠 80 字）进索引；原件留在 uploads/。
+- **OCR 目前是预留位**：0.2.1 只做配置与连通性校验，扫描版 PDF 不会被识别，请先自行转文本。
+
+### 3.5 检索：SAG2 三种模式
+
+| 模式 | 做什么 | 什么时候用 |
+|---|---|---|
+| **Fast** | 分词 + FTS5 BM25，纯本地 | 记得关键词，要快 |
+| **Deep** | Fast + 重排器精排 + 多跳扩展 | 只记得意思，要准 |
+| **Match** | 结构化匹配（类型、状态、时间范围） | 要列清单，不要相似度 |
+
+分词用 WASM 版 jieba（中文）+ Porter 词干（英文），每个分区（private / conversation）独立建 FTS5 临时表，互不串味。
+
+重排器支持四路，按配置优先级降级：
+
+1. host-decisions：用 OpenClaw 宿主自带的决策接口
+2. rerank-http：任何 OpenAI / TEI / vLLM / Infinity 兼容的 /v1/rerank
+3. jev-http：Zleap /v1/systemone
+4. bm25-only：以上都不可用时的兜底，结果仍可用，但标记 degraded: true
+
+### 3.6 证据锚点：五态
+
+每条引用记录「哪份文件、起止行、内容哈希」。检索时重新核对：
+
+| 状态 | 含义 |
+|---|---|
+| intact | 文件没动，行号对得上 |
+| moved | 内容还在，位置变了 |
+| changed | 那块内容被改过 |
+| missing | 文件没了 |
+| unverified | 没法核对（如远程源） |
+
+非 intact 的引用会在 UI 上带警告徽章，不会静静消失。
+
+### 3.7 与宿主的契约（排错必读）
+
+memory-sag 是**记忆槽位的所有者**，必须满足宿主三条硬校验，否则 Control UI 会显示「记忆不可用 / 需要关注」：
+
+1. **status 权限**：宿主做健康探测时用的是 authority.kind = host，不是 session。provider 必须接受这种调用，且不泄露内容。
+2. **handle 形状**：必须提供 search / get / health / close 四个函数，外加 capabilities（sources 非空、pagination 布尔、candidates 与 candidates() 匹配、store 标记与 store() 匹配）。
+3. **health 字段**：返回值里的 status 必须是 ready / degraded / unavailable 字符串——宿主只认这个，认不出就判为异常。
+
+0.2.1 之前这三点都不满足，现已修复（见 docs/ 下的修复记录）。
+
+---
+## 4. 功能手册
+
+### 4.1 七个页面
+
+| 页面 | 用途 |
+|---|---|
+| **最近动态** | 按时间看新增/修改，判断最近记了什么 |
+| **分类浏览** | 按类型看 Page / Claim / 关系，带 superseded、withdrawn 标记与来源链 |
+| **外部文件库** | 上传、预览、查看解析状态；一键「沉淀为知识页」 |
+| **检索** | Fast / Deep / Match 三档；Deep 会展示扩展词与每一跳 |
+| **关联探索** | 力导向图（首屏 100 节点），点边看共同出现的原文片段 |
+| **知识抄写员** | 从对话或外部源抽取知识的定时任务：启动 / 暂停 / 立即跑 / 修复 |
+| **设置** | Stores、打分器与 OCR（含一键连通测试）、词表、Vault 与库状态、维护 |
+
+另有「条目 / 文件详情页」（证据锚点、本体类型、时间线）和侧边栏「会话活动」。
+
+> UI 是**只读优先**：写操作引导到 Agent（Ask Agent），避免在浏览器里误改权威数据。
+
+### 4.2 工具清单（39 个，按用途）
+
+| 用途 | 工具 |
+|---|---|
+| 检索 | sag_search / sag_lookup / sag_query_fts |
+| 写入 | sag_remember / sag_record / sag_save_page / sag_publish_batch / sag_create_claim / sag_create_relationship / sag_annotate |
+| 生命周期 | sag_correct / sag_withdraw / sag_lifecycle / sag_mutation / sag_history |
+| 证据 | sag_evidence_read / sag_source_check / sag_reconcile_evidence / sag_relink |
+| 库 | sag_library_list / sag_library_read / sag_library_attach / sag_library_attach_file |
+| 探索 | sag_explore / sag_explore_evidence / sag_connections |
+| 编年 | sag_timeline / sag_chronicle_day / sag_chronicle_since / sag_chronicle_last_seen |
+| 抄写员 | sag_scribe_status / sag_scribe_plan_conversations / sag_scribe_finish_conversation |
+| 结构 | sag_schema / sag_ontology / sag_records / sag_extract_section / sag_edit_body / sag_attach_file |
+| 状态 | sag_status |
+
+### 4.3 /learn
+
+在主会话发 `/learn 记住：……`，会把这条内容交给当前记忆提供者（也就是 memory-sag）落成结构化条目。
+
+### 4.4 维护任务
+
+默认每天 **03:30**（宿主时区）跑一轮：清理过期分片、重建索引、重算锚点、写 Git 提交。可在「设置 → 维护」里手动触发或改时间。
+
+---
+
+## 5. 配置速查
+
+plugins.entries.memory-sag.config 下的常用项：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| writesEnabled | true | 关掉后所有写入被拒（只读模式） |
+| operatorRead | true | 允许运营端只读访问 |
+| scoring.provider | auto | auto / host-decisions / rerank-http / jev-http / bm25-only |
+| scoring.baseUrl | 空 | 重排服务地址；空则用宿主决策或降级 |
+| scoring.path | /v1/rerank | 兼容 OpenAI 的 /reranks 也可以 |
+| scoring.model | BAAI/bge-reranker-v2-m3 | 换成你的重排模型名 |
+| scoring.allowPrivateNetwork | false | 允许访问内网地址（自建重排器时才开） |
+| library.maxUploadBytes | 52428800 | 单文件上限 |
+| library.chunkChars / overlapChars | 512 / 80 | 切块大小与重叠 |
+| library.mountedRoots | 空 | 只读挂载目录列表（id / path / label / stores / excludeGlobs） |
+| recallGate.mode | off | off / shadow（只观察）/ live（自动注入召回） |
+| maintenance.schedule | 30 3 * * * | 维护时间（cron） |
+
+改配置后在「设置 → 打分器与 OCR → 一键测试连通」可立即验证，不必重启网关。
+
+---
+## 6. 常见任务
+
+**记一条结论**
+> 让它「记住：AGV 急停继电器型号是 XX，来源是那份规格书第 2 页。」
+
+Agent 会落成 Claim 并挂证据；之后搜型号能带出处返回。
+
+**把一份规格书变成可检索**
+> 上传到「外部文件库」→ 看解析状态是否「就绪」→ 在检索页搜关键词验证。
+
+**发现记错了**
+> 让它 correct，而不是重记一条。
+
+重记会让新旧两条并存，将来检索可能同时命中互相矛盾的版本。
+
+**搜不到**
+> 先看检索页返回的 backend。
+
+- 是 bm25-only：重排器没连上，去设置页点连通测试；
+- 是 rerank-http 还搜不到：换 Deep 模式或补关键词。
+
+---
+
+## 7. 排错
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| 记忆页显示「记忆不可用」 | 槽位没指向本插件，或插件未启用 | plugins.slots.memory 设为 memory-sag，再 plugins enable |
+| 记忆页显示「需要关注」 | provider 契约不满足（见 3.7） | 升级到含修复的版本；旧版按 3.7 三条自查 |
+| 检索结果 degraded: true | 重排器不可达 | 设置页测试连通；检查 baseUrl / key / 内网开关 |
+| 上传大文件失败 | 超过 maxUploadBytes | 调大配置或先拆分 |
+| 扫描版 PDF 搜不到 | OCR 未实现（Phase 3 预留） | 先做文本化再上传 |
+| 挂载目录被拒 | 命中路径保护（根目录 / 家目录 / 系统目录） | 换一个具体的子目录 |
+| 插件加载报 ERR_REQUIRE_ASYNC_MODULE | 0.2.0 的已知缺陷 | 升到 0.2.1 |
+
+---
+
+## 8. 边界与未实现
+
+明确不做或还没做的，避免误期待：
+
+- **OCR / VLM 扫描件识别**：配置项存在，但 0.2.1 无实现。
+- **在线源抄写员**（Notion / GitHub / RSS）：界面占位，依赖缺失时显示不可用。
+- **Document Fold 分层阅读**、完整 22 语言 i18n：Phase 3。
+- **多用户权限体系**：目前是「本机使用者 + Agent」两级，没有跨人 ACL。
+
+---
+
+## 9. 路径速查
+
+| 内容 | 路径 |
+|---|---|
+| 数据根 | ~/.openclaw/memory-sag/ |
+| 某个 store 的库 | ~/.openclaw/memory-sag/stores/<storeKey>-<hash>/ |
+| 共享资料库 | ~/.openclaw/memory-sag/library/ |
+| 运行时装的那份 | ~/.openclaw/extensions/memory-sag/dist/ |
+| 源码仓库 | /Volumes/E/libercode/openclaw-memory-sag |
+
+> 改代码只在源码仓库改，npm run build 后把 dist/ 同步到扩展目录，再重载插件才生效。

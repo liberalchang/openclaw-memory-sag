@@ -2,6 +2,8 @@
 
 Evidence-backed structured memory (`Vault`) and user-level shared external document knowledge base (`Library`) plugin for OpenClaw (`>= 2026.12.1`, Node `>= 22`). Zero native C/C++/Rust build dependencies — runs cleanly on Windows and Linux via `node:sqlite`, `node:worker_threads`, and WASM `jieba-wasm`.
 
+> **用户手册（中文）**：安装、技术架构、功能与排错 → [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md)
+
 ## Key Features
 
 - **Dual-Layer Storage**:
