@@ -10,6 +10,7 @@ export const SCRIBE_RPC = {
     sessionsPatch: "sessions.patch",
     chatSend: "chat.send",
     chatHistory: "chat.history",
+    agentWait: "agent.wait",
     cronList: "cron.list",
     cronAdd: "cron.add",
     cronUpdate: "cron.update",

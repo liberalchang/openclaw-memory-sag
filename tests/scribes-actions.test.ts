@@ -25,6 +25,7 @@ import {
   setupIdempotencyKey,
 } from "../src/scribes/catalog.js";
 import type { ScribeHost } from "../src/scribes/host.js";
+import { resetScribeSchedulerForTests } from "../src/scribes/scheduler.js";
 import type { ScribeJob, ScribeSnapshot } from "../src/scribes/state.js";
 
 const conversations = scribeById("conversations")!;
@@ -50,6 +51,16 @@ const snapshot = (over: Partial<ScribeSnapshot> = {}): ScribeSnapshot => ({
 
 type Call = { method: string; params?: Record<string, unknown> };
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function recorder(answer: (method: string, params?: Record<string, unknown>) => unknown) {
   const calls: Call[] = [];
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -68,6 +79,7 @@ function hostWith(
 
 beforeEach(() => {
   bindLocale({ locale: "en" });
+  resetScribeSchedulerForTests();
 });
 
 describe("start scribe", () => {
@@ -95,6 +107,58 @@ describe("start scribe", () => {
       },
     ]);
     expect(snap.session).toEqual({ key: "s-new", displayName: label });
+  });
+
+  it("queues a second start instead of spawning two agent turns at once", async () => {
+    const firstSend = deferred<unknown>();
+    const firstHost: ScribeHost = {
+      request: vi.fn(async (method: string) => {
+        if (method === "chat.send") {
+          return firstSend.promise;
+        }
+        return {};
+      }),
+      sessions: { create: vi.fn(async () => "s-first") },
+    };
+    const secondCalls: Call[] = [];
+    const secondHost = hostWith(
+      vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        secondCalls.push({ method, params });
+        return {};
+      }),
+      vi.fn(async () => "s-second"),
+    );
+    const memory = scribeById("memory")!;
+
+    const first = startScribe(
+      firstHost,
+      snapshot(),
+      "main",
+      scribeSetup("conversations", "once", { scope: "active", since: "30d" }, "UTC"),
+      "FIRST",
+      "a-first",
+    );
+    const second = await startScribe(
+      secondHost,
+      snapshot({ scribe: memory }),
+      "main",
+      scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC"),
+      "SECOND",
+      "a-second",
+    );
+
+    // The second start was admitted to the queue and has not touched the Gateway.
+    expect(first).toBeInstanceOf(Promise);
+    expect(second?.entry.state).toBe("queued");
+    expect(second?.position).toBe(1);
+    expect(second?.entry.reason).toBe("another scribe is running: conversations");
+    expect(secondCalls).toEqual([]);
+
+    firstSend.resolve({});
+    await first;
+    await vi.waitFor(() => {
+      expect(secondCalls.some((call) => call.method === "chat.send")).toBe(true);
+    });
   });
 
   it("reuses an existing conversation and restores an archived one", async () => {
@@ -291,7 +355,10 @@ describe("run now", () => {
     "accepts a queued, run or already-running answer %j",
     async (answer) => {
       const { request } = recorder(() => answer);
-      await expect(runScribeNow(hostWith(request), job())).resolves.toBeUndefined();
+      await expect(runScribeNow(hostWith(request), job())).resolves.toHaveProperty(
+        "entry.id",
+        expect.any(String),
+      );
     },
   );
 

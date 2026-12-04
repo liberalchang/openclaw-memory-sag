@@ -213,7 +213,61 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in src/scribes/catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("99594f4913f9a95a6043db03a03328e51e5dc1de6782b2e27ac8d266370d758c");
+    expect(digest).toBe("74a7257e3172c1cdfaf46b0cdf0d3095e70f04ca75a3ec0b9e7422a1ac118c3e");
+  });
+
+  it("makes the conversations and memory prompts self-contained", () => {
+    for (const id of ["conversations", "memory"] as const) {
+      const prompts = [
+        setupPrompt(scribeSetup(id, "once", defaultOptions(id), "UTC")),
+        runPrompt(scribeSetup(id, "ongoing", defaultOptions(id), "UTC")),
+      ];
+      for (const prompt of prompts) {
+        // No knowledge-plugin tools or skill names: when memory-sag owns the memory slot those
+        // plugins are gated off.
+        expect(prompt).not.toMatch(/knowledge_/);
+        expect(prompt).not.toMatch(
+          /knowledge-(?:ingest|source-ingest|meeting-ingest|claim-consolidation)/,
+        );
+        expect(prompt).not.toContain("skills_read");
+        // The plugin's own tools do the work, with a duplicate check before every write.
+        expect(prompt).toContain("sag_search");
+        expect(prompt).toContain("sag_records");
+        expect(prompt).toContain("sag_remember");
+        expect(prompt).toContain("sag_publish_batch");
+        expect(prompt).toMatch(/0 /);
+      }
+    }
+
+    const memory = setupPrompt(
+      scribeSetup("memory", "once", { sources: ["memory-md", "daily-notes"] }, "UTC"),
+    );
+    expect(memory).toContain("MEMORY.md");
+    expect(memory).toContain("memory/YYYY-MM-DD.md");
+    expect(memory).toContain("never invent content");
+    expect(memory).not.toContain("Knowledge");
+
+    const conversations = runPrompt(
+      scribeSetup("conversations", "ongoing", defaultOptions("conversations"), "UTC"),
+    );
+    expect(conversations).toContain("transcripts tool");
+    expect(conversations).toContain("from the last 30 days");
+    expect(conversations).toContain("0 conversations");
+    expect(conversations).toContain("never invent content");
+  });
+
+  it("starts the other scribes with a missing-skill guard", () => {
+    for (const id of ["claim-consolidation", "granola", "mail", "slack"] as const) {
+      const prompts = [
+        runPrompt(scribeSetup(id, "ongoing", defaultOptions(id), "UTC")),
+        setupPrompt(scribeSetup(id, "once", defaultOptions(id), "UTC")),
+      ];
+      for (const prompt of prompts) {
+        expect(prompt).toContain("missing plugin: Knowledge");
+        expect(prompt).toContain("do not call tools that do not exist");
+        expect(prompt).toContain("do not retry in a loop");
+      }
+    }
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {

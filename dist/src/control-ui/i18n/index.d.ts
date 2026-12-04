@@ -536,6 +536,22 @@ export declare function selectMessages(locale: string): {
                 readonly runBody: string;
                 readonly runConfirm: string;
             };
+            readonly queue: {
+                readonly full: string;
+                readonly running: string;
+                readonly queued: string;
+                readonly queuedBehind: string;
+                readonly startedText: string;
+                readonly queuedText: string;
+                readonly skippedText: string;
+                readonly failedText: string;
+                readonly skipStartupGrace: string;
+                readonly skipSameRunning: string;
+                readonly skipSameQueued: string;
+                readonly skipOtherRunning: string;
+                readonly queuedNotice: string;
+                readonly skippedNotice: string;
+            };
             readonly dialog: {
                 readonly startTitle: string;
                 readonly settingsTitle: string;

@@ -528,16 +528,32 @@ export declare const enMessages: {
             };
             readonly confirm: {
                 readonly startTitle: "Start {scribe}?";
-                readonly startBody: "Starting this scribe runs an agent turn that reads the selected sources and writes to Knowledge. Continue?";
+                readonly startBody: "Starting this scribe runs an agent turn that reads the selected sources and saves to memory. Continue?";
                 readonly startConfirm: "Start scribe";
                 readonly runTitle: "Run {scribe} now?";
                 readonly runBody: "Run now starts an agent turn immediately, in addition to the saved schedule. Continue?";
                 readonly runConfirm: "Run now";
             };
+            readonly queue: {
+                readonly full: "The scribe queue is full ({limit}). Wait for the running scribe to finish.";
+                readonly running: "Running";
+                readonly queued: "Queued";
+                readonly queuedBehind: "Queued behind {scribe}";
+                readonly startedText: "Running now.";
+                readonly queuedText: "Queued behind {scribe}; it starts automatically when that run finishes.";
+                readonly skippedText: "Skipped: {reason}";
+                readonly failedText: "Run failed: {error}";
+                readonly skipStartupGrace: "automatic runs wait {seconds}s after the plugin starts";
+                readonly skipSameRunning: "this scribe is already running";
+                readonly skipSameQueued: "this scribe is already queued";
+                readonly skipOtherRunning: "another scribe is running: {scribe}";
+                readonly queuedNotice: "Queued behind {scribe}. It starts automatically when that run finishes.";
+                readonly skippedNotice: "Run skipped: {reason}";
+            };
             readonly dialog: {
                 readonly startTitle: "Set up {scribe}";
                 readonly settingsTitle: "Settings · {scribe}";
-                readonly description: "Saved settings control what each run reads. The agent turn runs unattended and writes only through Knowledge tools.";
+                readonly description: "Saved settings control what each run reads. The agent turn runs unattended and writes only through this plugin's memory tools.";
                 readonly optionsUnreadable: "The saved run instructions were edited, so these settings cannot be read. Change the instructions below to alter what the next run reads.";
                 readonly modeLabel: "Run";
                 readonly modes: {

@@ -33,6 +33,43 @@ export function resultSummary(snapshot) {
     const key = savedRecords.morePossible ? "atLeastSaved" : "saved";
     return plural(`sag.scribes.${key}.${savedRecords.kind}`, savedRecords.count);
 }
+/** The page's words for why the scheduler skipped a request. */
+export function queueSkipReasonText(reason) {
+    if (!reason) {
+        return "";
+    }
+    switch (reason.kind) {
+        case "startup-grace":
+            return t("sag.scribes.queue.skipStartupGrace", {
+                seconds: String(Math.round(reason.graceMs / 1000)),
+            });
+        case "other-scribe-running":
+            return t("sag.scribes.queue.skipOtherRunning", { scribe: reason.scribeId });
+        case "same-scribe-running":
+            return t("sag.scribes.queue.skipSameRunning");
+        case "same-scribe-queued":
+            return t("sag.scribes.queue.skipSameQueued");
+    }
+}
+/** One scheduler-history line: running, queued, skipped or a dispatch failure. */
+export function queueEntryText(entry) {
+    switch (entry.state) {
+        case "running":
+            return t("sag.scribes.queue.startedText");
+        case "queued":
+            return t("sag.scribes.queue.queuedText", { scribe: entry.queuedBehind ?? "" });
+        case "skipped":
+            return t("sag.scribes.queue.skippedText", {
+                reason: queueSkipReasonText(entry.skipReason),
+            });
+        case "failed":
+            return t("sag.scribes.queue.failedText", { error: entry.error ?? "" });
+        default:
+            return "";
+    }
+}
+/** The scheduler entries worth showing above the Gateway's run history. */
+export const visibleQueueEntries = (entries) => entries.filter((entry) => entry.state !== "succeeded").slice(0, 5);
 // Keep diagnostic failure details in the run's own view.
 export function runText(run) {
     if (run.status === "skipped") {

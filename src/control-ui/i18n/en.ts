@@ -547,18 +547,34 @@ export const enMessages = {
       confirm: {
         startTitle: "Start {scribe}?",
         startBody:
-          "Starting this scribe runs an agent turn that reads the selected sources and writes to Knowledge. Continue?",
+          "Starting this scribe runs an agent turn that reads the selected sources and saves to memory. Continue?",
         startConfirm: "Start scribe",
         runTitle: "Run {scribe} now?",
         runBody:
           "Run now starts an agent turn immediately, in addition to the saved schedule. Continue?",
         runConfirm: "Run now",
       },
+      queue: {
+        full: "The scribe queue is full ({limit}). Wait for the running scribe to finish.",
+        running: "Running",
+        queued: "Queued",
+        queuedBehind: "Queued behind {scribe}",
+        startedText: "Running now.",
+        queuedText: "Queued behind {scribe}; it starts automatically when that run finishes.",
+        skippedText: "Skipped: {reason}",
+        failedText: "Run failed: {error}",
+        skipStartupGrace: "automatic runs wait {seconds}s after the plugin starts",
+        skipSameRunning: "this scribe is already running",
+        skipSameQueued: "this scribe is already queued",
+        skipOtherRunning: "another scribe is running: {scribe}",
+        queuedNotice: "Queued behind {scribe}. It starts automatically when that run finishes.",
+        skippedNotice: "Run skipped: {reason}",
+      },
       dialog: {
         startTitle: "Set up {scribe}",
         settingsTitle: "Settings · {scribe}",
         description:
-          "Saved settings control what each run reads. The agent turn runs unattended and writes only through Knowledge tools.",
+          "Saved settings control what each run reads. The agent turn runs unattended and writes only through this plugin's memory tools.",
         optionsUnreadable:
           "The saved run instructions were edited, so these settings cannot be read. Change the instructions below to alter what the next run reads.",
         modeLabel: "Run",

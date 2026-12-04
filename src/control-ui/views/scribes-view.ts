@@ -1,7 +1,14 @@
 /** The Scribes page: six cards, their dependency state, actions and run history. */
 import { needsUpdate, repairScribe, setScribePaused } from "../../scribes/actions.js";
 import type { ScribeId, ScribeOptions } from "../../scribes/catalog.js";
-import { resultSummary, runsSummary, runText } from "../../scribes/run-history.js";
+import {
+  queueEntryText,
+  resultSummary,
+  runsSummary,
+  runText,
+  visibleQueueEntries,
+} from "../../scribes/run-history.js";
+import { scribeRunHistory, type ScribeQueueEntry } from "../../scribes/scheduler.js";
 import {
   detectSources,
   loadRuns,
@@ -144,11 +151,19 @@ function formatRunTime(run: ScribeRun): string {
   return new Date(at).toLocaleString();
 }
 
+function queueEntryKind(entry: ScribeQueueEntry): "running" | "queued" | "skipped" | "error" {
+  if (entry.state === "running" || entry.state === "queued") {
+    return entry.state;
+  }
+  return entry.state === "failed" ? "error" : "skipped";
+}
+
 function renderRuns(
   ui: SagUiController,
   snapshot: ScribeSnapshot,
   runs: ScribeRun[],
   runsError: string,
+  queueEntries: readonly ScribeQueueEntry[],
 ): HTMLElement {
   const section = el("section", undefined, "sag-scribe-runs sag-panel");
   section.setAttribute("aria-label", t("sag.scribes.runs.heading"));
@@ -162,19 +177,32 @@ function renderRuns(
   if (runsError) {
     section.append(el("p", runsError, "sag-error sag-scribe-runs-error"));
   }
-  if (!snapshot.job) {
-    section.append(
-      el("p", t("sag.scribes.runs.empty"), "sag-muted"),
-      el("p", t("sag.scribes.runs.noAutomation"), "sag-muted"),
-    );
-    return section;
-  }
-  if (runs.length === 0) {
-    section.append(el("p", t("sag.scribes.runs.empty"), "sag-muted"));
-    return section;
-  }
 
+  const local = visibleQueueEntries(queueEntries);
   const list = el("ol", undefined, "sag-scribe-run-list");
+  for (const entry of local) {
+    const kind = queueEntryKind(entry);
+    const item = el("li", undefined, "sag-scribe-run sag-scribe-run-queue");
+    item.dataset.queueState = entry.state;
+    const row = el("div", undefined, "sag-scribe-run-header");
+    const at = entry.startedAt ?? entry.queuedAt;
+    row.append(
+      el("time", formatRunTime({ ts: at }), "sag-scribe-run-time"),
+      chip(
+        t(
+          kind === "running" || kind === "queued"
+            ? `sag.scribes.queue.${kind}`
+            : `sag.scribes.runs.statuses.${kind}`,
+        ),
+        kind === "error" ? "sag-chip sag-chip-warning" : "sag-chip",
+      ),
+    );
+    item.append(row, el("p", queueEntryText(entry), "sag-scribe-run-text"));
+    if (entry.error) {
+      item.append(el("p", entry.error, "sag-error sag-scribe-run-error"));
+    }
+    list.append(item);
+  }
   for (const run of runs) {
     const kind = runKind(run);
     const item = el("li", undefined, "sag-scribe-run");
@@ -194,7 +222,15 @@ function renderRuns(
     }
     list.append(item);
   }
-  section.append(list);
+
+  if (local.length === 0 && runs.length === 0) {
+    section.append(el("p", t("sag.scribes.runs.empty"), "sag-muted"));
+  } else {
+    section.append(list);
+  }
+  if (!snapshot.job) {
+    section.append(el("p", t("sag.scribes.runs.noAutomation"), "sag-muted"));
+  }
   return section;
 }
 
@@ -307,7 +343,23 @@ export async function renderScribesView(
       `sag-scribe-badge sag-scribe-status-${snapshot.status}`,
     );
     badge.dataset.status = snapshot.status;
-    cardHeader.append(iconWrap, heading, badge);
+    const queueEntry = scribeRunHistory(scribe.id, agentId).find(
+      (entry) => entry.state === "running" || entry.state === "queued",
+    );
+    const queueBadge = queueEntry
+      ? chip(
+          t(
+            queueEntry.state === "running"
+              ? "sag.scribes.queue.running"
+              : "sag.scribes.queue.queued",
+          ),
+          "sag-chip sag-scribe-queue",
+        )
+      : undefined;
+    if (queueBadge && queueEntry) {
+      queueBadge.dataset.queue = queueEntry.state;
+    }
+    cardHeader.append(iconWrap, heading, badge, ...(queueBadge ? [queueBadge] : []));
     card.append(cardHeader);
 
     if (blocked && scribe.plugin) {
@@ -415,7 +467,9 @@ export async function renderScribesView(
   wrap.append(grid);
 
   if (selected) {
-    wrap.append(renderRuns(ui, selected, runs, runsError));
+    wrap.append(
+      renderRuns(ui, selected, runs, runsError, scribeRunHistory(selected.scribe.id, agentId)),
+    );
   }
   target.replaceChildren(wrap);
 }
