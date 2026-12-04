@@ -29,6 +29,8 @@ export type ForceGraphOptions = {
   ariaLabel: string;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (edge: GraphEdge) => void;
+  /** Localised source-kind label for the hover tooltip. Falls back to the raw kind. */
+  kindLabel?: (kind: GraphNode["sourceKind"]) => string;
 };
 
 export type ForceGraphController = {
@@ -39,12 +41,64 @@ export type ForceGraphController = {
   destroy: () => void;
 };
 
+/** Node plus its world-space position, the input for pointer hit testing. */
+export type GraphPickNode = {
+  id: string;
+  degree: number;
+  x: number;
+  y: number;
+};
+
+/** One label candidate for the current frame, in screen coordinates. */
+export type GraphLabelEntry = {
+  id: string;
+  title: string;
+  /** Node centre x in screen pixels. */
+  x: number;
+  /** Node centre y in screen pixels. */
+  y: number;
+  /** Node radius in screen pixels. */
+  radius: number;
+  degree: number;
+  /** Selected/hovered labels use 3/2; every other label uses 1. */
+  priority: number;
+  fontSize: number;
+  /** Rendered titles are truncated to this many characters; the tooltip keeps the full title. */
+  maxChars?: number;
+};
+
+export type GraphLabelPlacement = {
+  id: string;
+  title: string;
+  /** Text baseline position in screen pixels, centred under the node. */
+  x: number;
+  y: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  priority: number;
+};
+
+/** Injected text measurement so collision layout can be tested without a canvas. */
+export type GraphLabelMeasure = (text: string, fontSize: number) => number;
+
 const NODE_COLORS = {
   vault: "#2563eb",
   library: "#15803d",
 } as const;
 
 const MIN_MARGIN = 24;
+
+const LABEL_FONT_BASE = 10;
+const LABEL_FONT_MIN = 8;
+const LABEL_FONT_MAX = 14;
+const LABEL_FONT_FAMILY = "system-ui, sans-serif";
+const LABEL_BASELINE_GAP = 10;
+const LABEL_COLLISION_PADDING = 2;
+const LABEL_DEFAULT_MAX_CHARS = 18;
+const LABEL_FOCUS_MAX_CHARS = 30;
 
 /**
  * Deterministic force-directed layout. Zero or non-finite dimensions fall back to
@@ -158,9 +212,9 @@ export function computeForceLayout(
 
 type ViewTransform = { scale: number; tx: number; ty: number };
 
-function safeRect(canvas: HTMLCanvasElement): DOMRect {
+function safeRect(element: Element): DOMRect {
   try {
-    return canvas.getBoundingClientRect();
+    return element.getBoundingClientRect();
   } catch {
     return { left: 0, top: 0, width: 0, height: 0 } as DOMRect;
   }
@@ -278,12 +332,146 @@ export function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
   }
 }
 
-function nodeRadius(degree: number): number {
+export function graphNodeRadius(degree: number): number {
   return 3 + Math.min(4, Math.sqrt(Math.max(0, degree)) * 1.3);
 }
 
-function truncate(text: string, max = 18): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+function truncateLabel(text: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars) || maxChars <= 0) {
+    return text;
+  }
+  const limit = Math.floor(maxChars);
+  return text.length > limit ? `${text.slice(0, Math.max(0, limit - 1))}…` : text;
+}
+
+/** Font size in screen pixels, clamped to [8, 14] around a 10px baseline. */
+export function graphLabelFontSize(scale: number): number {
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return Math.min(LABEL_FONT_MAX, Math.max(LABEL_FONT_MIN, LABEL_FONT_BASE * safeScale));
+}
+
+/** Label priority tiers: selected (3) > hovered (2) > every other node (1). */
+export function graphLabelPriority(selected: boolean, hovered: boolean): number {
+  if (selected) {
+    return 3;
+  }
+  if (hovered) {
+    return 2;
+  }
+  return 1;
+}
+
+/**
+ * Hit test in world coordinates. The threshold is the larger of 1.8 node radii and an
+ * 8 screen-pixel floor converted back to world units, so small nodes stay easy to hover
+ * at any zoom. Returns the nearest matching node id.
+ */
+export function pickGraphNode(
+  worldX: number,
+  worldY: number,
+  nodes: readonly GraphPickNode[],
+  scale: number,
+): string | null {
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  let bestId: string | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const node of nodes) {
+    const distance = Math.hypot(node.x - worldX, node.y - worldY);
+    const threshold = Math.max(graphNodeRadius(node.degree) * 1.8, 8 / safeScale);
+    if (distance <= threshold && distance < bestDistance) {
+      bestId = node.id;
+      bestDistance = distance;
+    }
+  }
+  return bestId;
+}
+
+/** The hovered node plus every directly connected neighbour (self included). */
+export function neighborHighlight(nodeId: string, edges: readonly GraphEdge[]): Set<string> {
+  const ids = new Set<string>([nodeId]);
+  for (const edge of edges) {
+    if (edge.from === nodeId) {
+      ids.add(edge.to);
+    } else if (edge.to === nodeId) {
+      ids.add(edge.from);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Greedy label layout: sort by priority, then degree, then id; place each label below its
+ * node and keep it only when its rectangle does not overlap an already accepted label.
+ * The first candidate is always accepted, so a non-empty graph never renders zero labels.
+ */
+export function layoutGraphLabels(
+  entries: readonly GraphLabelEntry[],
+  measure: GraphLabelMeasure,
+  padding = LABEL_COLLISION_PADDING,
+): GraphLabelPlacement[] {
+  const ordered = entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      if (b.entry.priority !== a.entry.priority) {
+        return b.entry.priority - a.entry.priority;
+      }
+      if (b.entry.degree !== a.entry.degree) {
+        return b.entry.degree - a.entry.degree;
+      }
+      if (a.entry.id !== b.entry.id) {
+        return a.entry.id < b.entry.id ? -1 : 1;
+      }
+      return a.index - b.index;
+    });
+
+  const placements: GraphLabelPlacement[] = [];
+  const occupied: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+  const safePadding =
+    Number.isFinite(padding) && padding >= 0 ? padding : LABEL_COLLISION_PADDING;
+
+  for (const { entry } of ordered) {
+    const fontSize =
+      Number.isFinite(entry.fontSize) && entry.fontSize > 0 ? entry.fontSize : LABEL_FONT_BASE;
+    const title = truncateLabel(entry.title, entry.maxChars ?? LABEL_DEFAULT_MAX_CHARS);
+    const measured = measure(title, fontSize);
+    const width = Number.isFinite(measured) ? Math.max(0, measured) : 0;
+    const baseline = entry.y + entry.radius + LABEL_BASELINE_GAP;
+    const left = entry.x - width / 2;
+    const right = entry.x + width / 2;
+    const top = baseline - fontSize;
+    const bottom = baseline + 2;
+
+    let collides = false;
+    for (const box of occupied) {
+      if (
+        left < box.right + safePadding &&
+        right > box.left - safePadding &&
+        top < box.bottom + safePadding &&
+        bottom > box.top - safePadding
+      ) {
+        collides = true;
+        break;
+      }
+    }
+    if (collides) {
+      continue;
+    }
+
+    occupied.push({ left, right, top, bottom });
+    placements.push({
+      id: entry.id,
+      title,
+      x: entry.x,
+      y: baseline,
+      left,
+      top,
+      width,
+      height: fontSize + 2,
+      fontSize,
+      priority: entry.priority,
+    });
+  }
+  return placements;
 }
 
 /**
@@ -314,13 +502,39 @@ export function mountForceGraph(
   let moved = false;
   let lastX = 0;
   let lastY = 0;
+  let hoveredId: string | null = null;
+  let nodeLookup = new Map<string, GraphNode>();
+  let adjacency = new Map<string, Set<string>>();
+  let pickNodes: GraphPickNode[] = [];
+  let tooltip: HTMLDivElement | null = null;
+  let tooltipTitle: HTMLDivElement | null = null;
+  let tooltipKind: HTMLDivElement | null = null;
 
-  const nodesById = () => new Map(options.nodes.map((node) => [node.id, node]));
+  /**
+   * Rebuild the lookups used by hover and tooltips. Adjacency includes each node itself so
+   * the highlight set can be used directly while drawing.
+   */
+  function refreshDerived(): void {
+    nodeLookup = new Map(options.nodes.map((node) => [node.id, node]));
+    adjacency = new Map(options.nodes.map((node) => [node.id, new Set<string>([node.id])]));
+    for (const edge of options.edges) {
+      adjacency.get(edge.from)?.add(edge.to);
+      adjacency.get(edge.to)?.add(edge.from);
+    }
+    pickNodes = [];
+    for (const node of options.nodes) {
+      const point = positions.get(node.id);
+      if (point) {
+        pickNodes.push({ id: node.id, degree: node.degree, x: point.x, y: point.y });
+      }
+    }
+  }
 
   function relayout(width = cssWidth, height = cssHeight): void {
     cssWidth = Number.isFinite(width) && width > 0 ? width : 600;
     cssHeight = Number.isFinite(height) && height > 0 ? height : 400;
     positions = computeForceLayout(options.nodes, options.edges, cssWidth, cssHeight);
+    refreshDerived();
   }
 
   function resize(): void {
@@ -363,6 +577,126 @@ export function mountForceGraph(
     };
   }
 
+  function measureLabelWidth(text: string, fontSize: number): number {
+    if (context) {
+      context.font = `${fontSize}px ${LABEL_FONT_FAMILY}`;
+      try {
+        const measured = context.measureText(text).width;
+        if (Number.isFinite(measured) && measured > 0) {
+          return measured;
+        }
+      } catch {
+        // Fall through to the approximate width below.
+      }
+    }
+    return Math.max(1, text.length) * fontSize * 0.6;
+  }
+
+  function ensureTooltip(): HTMLDivElement | null {
+    if (tooltip) {
+      return tooltip;
+    }
+    const doc = canvas.ownerDocument;
+    const host = canvas.parentElement;
+    if (!doc || !host) {
+      return null;
+    }
+    const tip = doc.createElement("div");
+    tip.className = "sag-explore-tooltip";
+    tip.hidden = true;
+    tip.setAttribute("role", "tooltip");
+    const title = doc.createElement("div");
+    title.className = "sag-explore-tooltip-title";
+    const kind = doc.createElement("div");
+    kind.className = "sag-explore-tooltip-kind";
+    tip.append(title, kind);
+    host.append(tip);
+    tooltip = tip;
+    tooltipTitle = title;
+    tooltipKind = kind;
+    return tip;
+  }
+
+  function hideTooltip(): void {
+    if (tooltip) {
+      tooltip.hidden = true;
+    }
+  }
+
+  function showTooltip(node: GraphNode): void {
+    const tip = ensureTooltip();
+    if (!tip || !tooltipTitle || !tooltipKind) {
+      return;
+    }
+    tooltipTitle.textContent = node.title;
+    tooltipKind.textContent = options.kindLabel?.(node.sourceKind) ?? node.sourceKind;
+    tip.hidden = false;
+  }
+
+  function positionTooltip(clientX: number, clientY: number): void {
+    if (!tooltip || tooltip.hidden) {
+      return;
+    }
+    const host = tooltip.parentElement;
+    if (!host) {
+      return;
+    }
+    const hostRect = safeRect(host);
+    const offset = 14;
+    const localX = clientX - hostRect.left;
+    const localY = clientY - hostRect.top;
+    let left = localX + offset;
+    let top = localY + offset;
+    const tipRect = safeRect(tooltip);
+    if (tipRect.width > 0 && tipRect.height > 0) {
+      if (left + tipRect.width > hostRect.width - 4) {
+        left = localX - tipRect.width - offset;
+      }
+      if (top + tipRect.height > hostRect.height - 4) {
+        top = localY - tipRect.height - offset;
+      }
+    }
+    tooltip.style.left = `${Math.max(4, left)}px`;
+    tooltip.style.top = `${Math.max(4, top)}px`;
+  }
+
+  function updateCursor(): void {
+    canvas.style.cursor = dragging ? "grabbing" : hoveredId ? "pointer" : "grab";
+  }
+
+  function nodeAtClient(clientX: number, clientY: number): string | null {
+    const rect = safeRect(canvas);
+    const world = toWorld(clientX - rect.left, clientY - rect.top);
+    return pickGraphNode(world.x, world.y, pickNodes, transform.scale);
+  }
+
+  function applyHover(nextId: string | null, clientX: number, clientY: number): void {
+    if (nextId !== hoveredId) {
+      hoveredId = nextId;
+      updateCursor();
+      if (nextId) {
+        const node = nodeLookup.get(nextId);
+        if (node) {
+          showTooltip(node);
+        } else {
+          hideTooltip();
+        }
+      } else {
+        hideTooltip();
+      }
+      draw();
+    }
+    if (nextId) {
+      if (!tooltip || tooltip.hidden) {
+        const node = nodeLookup.get(nextId);
+        if (node) {
+          showTooltip(node);
+        }
+      }
+      positionTooltip(clientX, clientY);
+    }
+  }
+
   function draw(): void {
     if (!context || destroyed) {
       return;
@@ -375,7 +709,8 @@ export function mountForceGraph(
     context.clearRect(0, 0, cssWidth, cssHeight);
 
     const selected = options.selectedId ?? null;
-    const nodes = nodesById();
+    const hovered = hoveredId;
+    const hoverFocus = hovered ? adjacency.get(hovered) ?? new Set([hovered]) : null;
 
     for (const edge of options.edges) {
       const from = positions.get(edge.from);
@@ -385,7 +720,9 @@ export function mountForceGraph(
       }
       const a = toScreen(from);
       const b = toScreen(to);
-      const incident = !selected || edge.from === selected || edge.to === selected;
+      const incident = hovered
+        ? edge.from === hovered || edge.to === hovered
+        : !selected || edge.from === selected || edge.to === selected;
       context.beginPath();
       context.moveTo(a.x, a.y);
       context.lineTo(b.x, b.y);
@@ -400,28 +737,84 @@ export function mountForceGraph(
         continue;
       }
       const screen = toScreen(point);
-      const radius = nodeRadius(node.degree) * transform.scale;
+      const radius = graphNodeRadius(node.degree) * transform.scale;
       const isSelected = selected === node.id;
-      const dimmed = Boolean(selected && !isSelected);
+      const isHovered = hovered === node.id;
+      let alpha = 1;
+      if (hoverFocus) {
+        alpha = hoverFocus.has(node.id) ? 1 : 0.24;
+      } else if (selected && !isSelected) {
+        alpha = 0.42;
+      }
 
-      context.globalAlpha = dimmed ? 0.42 : 1;
+      if (isHovered) {
+        context.globalAlpha = alpha * 0.9;
+        context.beginPath();
+        context.arc(screen.x, screen.y, radius + 4, 0, Math.PI * 2);
+        context.strokeStyle = labelColor;
+        context.lineWidth = 2;
+        context.stroke();
+      }
+
+      context.globalAlpha = alpha;
       context.beginPath();
       context.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
       context.fillStyle = NODE_COLORS[node.sourceKind] ?? NODE_COLORS.vault;
       context.fill();
-      context.lineWidth = isSelected ? 3 : 1;
-      context.strokeStyle = isSelected ? labelColor : "rgba(255, 255, 255, 0.85)";
+      context.lineWidth = isSelected || isHovered ? 3 : 1;
+      context.strokeStyle = isSelected || isHovered ? labelColor : "rgba(255, 255, 255, 0.85)";
       context.stroke();
-
-      if (nodes.has(node.id) && (isSelected || options.nodes.length <= 60) && transform.scale >= 0.7) {
-        context.globalAlpha = dimmed ? 0.42 : 1;
-        context.fillStyle = labelColor;
-        context.font = "10px system-ui, sans-serif";
-        context.textAlign = "center";
-        context.fillText(truncate(node.title, 14), screen.x, screen.y + radius + 10);
-      }
       context.globalAlpha = 1;
     }
+
+    const fontSize = graphLabelFontSize(transform.scale);
+    const margin = LABEL_FONT_MAX + LABEL_BASELINE_GAP + 12;
+    const entries: GraphLabelEntry[] = [];
+    for (const node of options.nodes) {
+      const point = positions.get(node.id);
+      if (!point) {
+        continue;
+      }
+      const screen = toScreen(point);
+      if (
+        screen.x < -margin ||
+        screen.x > cssWidth + margin ||
+        screen.y < -margin ||
+        screen.y > cssHeight + margin
+      ) {
+        continue;
+      }
+      const isSelected = selected === node.id;
+      const isHovered = hovered === node.id;
+      entries.push({
+        id: node.id,
+        title: node.title,
+        x: screen.x,
+        y: screen.y,
+        radius: graphNodeRadius(node.degree) * transform.scale,
+        degree: node.degree,
+        priority: graphLabelPriority(isSelected, isHovered),
+        fontSize,
+        maxChars: isSelected || isHovered ? LABEL_FOCUS_MAX_CHARS : LABEL_DEFAULT_MAX_CHARS,
+      });
+    }
+
+    const placements = layoutGraphLabels(entries, measureLabelWidth);
+    for (const placement of placements) {
+      let alpha = 1;
+      if (hoverFocus) {
+        alpha = hoverFocus.has(placement.id) ? 1 : 0.22;
+      } else if (selected && placement.id !== selected) {
+        alpha = 0.42;
+      }
+      context.globalAlpha = alpha;
+      context.fillStyle = labelColor;
+      context.font = `${placement.fontSize}px ${LABEL_FONT_FAMILY}`;
+      context.textAlign = "center";
+      context.textBaseline = "alphabetic";
+      context.fillText(placement.title, placement.x, placement.y);
+    }
+    context.globalAlpha = 1;
   }
 
   function distanceToSegment(
@@ -454,7 +847,7 @@ export function mountForceGraph(
       }
       const screen = toScreen(point);
       const distance = Math.hypot(screen.x - localX, screen.y - localY);
-      const radius = nodeRadius(node.degree) * transform.scale + 4;
+      const radius = graphNodeRadius(node.degree) * transform.scale + 4;
       if (distance <= radius && (!bestNode || distance < bestNode.distance)) {
         bestNode = { id: node.id, distance };
       }
@@ -485,6 +878,9 @@ export function mountForceGraph(
     moved = false;
     lastX = ev.clientX;
     lastY = ev.clientY;
+    hoveredId = null;
+    hideTooltip();
+    updateCursor();
     try {
       canvas.setPointerCapture?.(ev.pointerId);
     } catch {
@@ -494,6 +890,7 @@ export function mountForceGraph(
 
   function onPointerMove(ev: PointerEvent): void {
     if (!dragging) {
+      applyHover(nodeAtClient(ev.clientX, ev.clientY), ev.clientX, ev.clientY);
       return;
     }
     const dx = ev.clientX - lastX;
@@ -519,6 +916,8 @@ export function mountForceGraph(
       // Pointer capture is best-effort.
     }
     if (moved) {
+      applyHover(nodeAtClient(ev.clientX, ev.clientY), ev.clientX, ev.clientY);
+      updateCursor();
       return;
     }
     const hit = pick(ev.clientX, ev.clientY);
@@ -529,6 +928,15 @@ export function mountForceGraph(
     } else {
       options.onSelectNode(null);
     }
+    applyHover(nodeAtClient(ev.clientX, ev.clientY), ev.clientX, ev.clientY);
+    updateCursor();
+  }
+
+  function onPointerLeave(): void {
+    hoveredId = null;
+    hideTooltip();
+    updateCursor();
+    draw();
   }
 
   function onWheel(ev: WheelEvent): void {
@@ -542,12 +950,14 @@ export function mountForceGraph(
     transform.tx = localX - (localX - transform.tx) * ratio;
     transform.ty = localY - (localY - transform.ty) * ratio;
     transform.scale = nextScale;
+    applyHover(nodeAtClient(ev.clientX, ev.clientY), ev.clientX, ev.clientY);
     draw();
   }
 
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
+  canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("wheel", onWheel, { passive: false });
 
   let observer: ResizeObserver | null = null;
@@ -579,6 +989,13 @@ export function mountForceGraph(
       if (nextKey !== previousKey) {
         layoutKey = nextKey;
         relayout();
+      } else {
+        refreshDerived();
+      }
+      if (hoveredId && !nodeLookup.has(hoveredId)) {
+        hoveredId = null;
+        hideTooltip();
+        updateCursor();
       }
       draw();
     },
@@ -602,12 +1019,19 @@ export function mountForceGraph(
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("wheel", onWheel);
       if (observer) {
         observer.disconnect();
         observer = null;
       } else if (typeof window !== "undefined") {
         window.removeEventListener("resize", onWindowResize);
+      }
+      if (tooltip) {
+        tooltip.remove();
+        tooltip = null;
+        tooltipTitle = null;
+        tooltipKind = null;
       }
     },
   };

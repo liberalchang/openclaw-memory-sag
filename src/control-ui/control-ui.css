@@ -974,6 +974,31 @@
   cursor: grab;
 }
 
+.sag-explore-tooltip {
+  position: absolute;
+  z-index: 5;
+  max-width: 260px;
+  padding: 6px 9px;
+  border: 1px solid var(--sag-hairline);
+  border-radius: 7px;
+  background: var(--sag-surface);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.2);
+  color: var(--text, inherit);
+  font-size: 12px;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.sag-explore-tooltip-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sag-explore-tooltip-kind {
+  color: var(--muted, #6b7280);
+  font-size: 11px;
+}
+
 .sag-explore-canvas:focus-visible {
   outline: 2px solid var(--accent, #2563eb);
   outline-offset: -2px;
