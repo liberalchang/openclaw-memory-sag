@@ -1,4 +1,4 @@
-import { AccessDeniedError, resolveMemoryPrincipal } from "../access.js";
+import { AccessDeniedError, resolveMemoryPrincipal, resolveStatusPrincipal } from "../access.js";
 import { PLUGIN_ID } from "../config/defaults.js";
 const DEFAULT_GET_LINES = 100;
 const MAX_GET_LINES = 200;
@@ -39,16 +39,23 @@ export function createMemorySagProviderRuntime(stores, federated) {
             if (aud?.kind === "conversation" && aud.sessionKey) {
                 await stores.grantFor(aud.sessionKey);
             }
-            const initialPrincipal = resolveMemoryPrincipal({
-                agentId: input.agentId,
-                authority: ctx.authority,
-                purpose: input.purpose,
-                grantLookup: (key) => stores.getCachedGrant(key),
-                storeKey: stores.resolveStore(input.agentId),
-                write: false,
-                writesEnabled: stores.currentConfig.writesEnabled,
-                sandboxed: Boolean(ctx.sandboxed),
-            });
+            const storeKey = stores.resolveStore(input.agentId);
+            const initialPrincipal = input.purpose === "status" && ctx.authority?.kind !== "session"
+                ? resolveStatusPrincipal({
+                    agentId: input.agentId,
+                    storeKey,
+                    sandboxed: Boolean(ctx.sandboxed),
+                })
+                : resolveMemoryPrincipal({
+                    agentId: input.agentId,
+                    authority: ctx.authority,
+                    purpose: input.purpose,
+                    grantLookup: (key) => stores.getCachedGrant(key),
+                    storeKey,
+                    write: false,
+                    writesEnabled: stores.currentConfig.writesEnabled,
+                    sandboxed: Boolean(ctx.sandboxed),
+                });
             if (input.purpose === "status") {
                 const snap = await stores.snapshot();
                 const initialized = snap.stores.some((s) => s.storeKey === initialPrincipal.storeKey && s.status === "active");

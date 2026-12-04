@@ -338,6 +338,33 @@ function resolveOperatorAccess(params: {
  * Resolve a caller principal from OpenClaw's `memory-host-core` provider authority.
  * Fails closed when sandboxed, missing session authority, or missing audience.
  */
+/**
+ * Resolve a content-free principal for host `purpose: "status"` opens.
+ * The provider contract requires `health()` to work for every authenticated
+ * caller, including host/operator authority that carries no session audience.
+ * This principal can read nothing; it exists so status probes succeed.
+ */
+export function resolveStatusPrincipal(input: {
+  agentId: string;
+  storeKey: string;
+  sandboxed?: boolean;
+}): VaultAccess {
+  if (input.sandboxed) {
+    throw new AccessDeniedError("Sandboxed callers cannot access memory-sag.");
+  }
+  const agentId = requireNormalizedAgentId(input.agentId);
+  return {
+    agentId,
+    scope: { visibility: "private" },
+    readOnly: true,
+    fromConversation: false,
+    storeKey: input.storeKey,
+    canReadLibrary: false,
+    assertCurrent: () => { },
+    activity: { source: "service", agentId },
+  } as VaultAccess;
+}
+
 export function resolveMemoryPrincipal(input: ResolveMemoryPrincipalInput): VaultAccess {
   if (input.sandboxed) {
     throw new AccessDeniedError("Sandboxed callers cannot access memory-sag.");

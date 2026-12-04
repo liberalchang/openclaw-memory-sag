@@ -96,6 +96,17 @@ export declare function partitionKey(partition: Partition): string;
  * Resolve a caller principal from OpenClaw's `memory-host-core` provider authority.
  * Fails closed when sandboxed, missing session authority, or missing audience.
  */
+/**
+ * Resolve a content-free principal for host `purpose: "status"` opens.
+ * The provider contract requires `health()` to work for every authenticated
+ * caller, including host/operator authority that carries no session audience.
+ * This principal can read nothing; it exists so status probes succeed.
+ */
+export declare function resolveStatusPrincipal(input: {
+    agentId: string;
+    storeKey: string;
+    sandboxed?: boolean;
+}): VaultAccess;
 export declare function resolveMemoryPrincipal(input: ResolveMemoryPrincipalInput): VaultAccess;
 /**
  * Resolve and enforce ACL boundaries for feature tools, session actions, CLI, and internal callers.

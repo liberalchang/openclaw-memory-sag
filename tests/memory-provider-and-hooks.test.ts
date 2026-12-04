@@ -459,6 +459,23 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
         statusOpen.provider!.get({ reference: { providerId: "memory-sag", id: "p1" } }),
       ).rejects.toThrow(AccessDeniedError);
 
+      // 1b. host/operator status authority (no session audience) must still answer health
+      for (const kind of ["host", "operator"]) {
+        const hostStatus = await runtime.open({
+          agentId: "main",
+          context: { authority: { kind } },
+          purpose: "status",
+        });
+        const hostHealth = await hostStatus.provider!.health!();
+        expect(hostHealth.ok).toBe(true);
+        expect(hostHealth.purpose).toBe("status");
+        const hostSearch = await hostStatus.provider!.search({ query: "anything" });
+        expect(hostSearch.hits).toEqual([]);
+        await expect(
+          hostStatus.provider!.get({ reference: { providerId: "memory-sag", id: "p1" } }),
+        ).rejects.toThrow(AccessDeniedError);
+      }
+
       // 2. Seed private Vault page + Library file, then verify fast search & 1-based get (max 200 lines)
       const { resolveFeaturePrincipal } = await import("../src/access.js");
       const priv = await stores.forPrincipal(

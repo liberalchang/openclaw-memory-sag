@@ -1,5 +1,5 @@
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
-import { AccessDeniedError, resolveMemoryPrincipal, type VaultAccess } from "../access.js";
+import { AccessDeniedError, resolveMemoryPrincipal, resolveStatusPrincipal, type VaultAccess } from "../access.js";
 import { PLUGIN_ID } from "../config/defaults.js";
 import type { EvidenceAnchorRow } from "../evidence/anchor.js";
 import type { LibraryClient } from "../library/client.js";
@@ -65,16 +65,24 @@ export function createMemorySagProviderRuntime(
         await stores.grantFor(aud.sessionKey);
       }
 
-      const initialPrincipal = resolveMemoryPrincipal({
-        agentId: input.agentId,
-        authority: ctx.authority,
-        purpose: input.purpose,
-        grantLookup: (key) => stores.getCachedGrant(key),
-        storeKey: stores.resolveStore(input.agentId),
-        write: false,
-        writesEnabled: stores.currentConfig.writesEnabled,
-        sandboxed: Boolean(ctx.sandboxed),
-      });
+      const storeKey = stores.resolveStore(input.agentId);
+      const initialPrincipal =
+        input.purpose === "status" && ctx.authority?.kind !== "session"
+          ? resolveStatusPrincipal({
+              agentId: input.agentId,
+              storeKey,
+              sandboxed: Boolean(ctx.sandboxed),
+            })
+          : resolveMemoryPrincipal({
+              agentId: input.agentId,
+              authority: ctx.authority,
+              purpose: input.purpose,
+              grantLookup: (key) => stores.getCachedGrant(key),
+              storeKey,
+              write: false,
+              writesEnabled: stores.currentConfig.writesEnabled,
+              sandboxed: Boolean(ctx.sandboxed),
+            });
 
       if (input.purpose === "status") {
         const snap = await stores.snapshot();
