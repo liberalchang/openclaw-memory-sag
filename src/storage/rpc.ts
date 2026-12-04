@@ -173,7 +173,13 @@ export class WorkerRpcTransport {
           ...(msg.payload !== undefined ? { payload: msg.payload } : {}),
         };
         for (const listener of this.changeListeners) {
-          listener(event);
+          try {
+            listener(event);
+          } catch {
+            // Worker `message` handlers run on the main thread event loop: letting a
+            // change listener throw here would surface as an uncaught exception and
+            // terminate the gateway. Upper layers log delivery failures.
+          }
         }
         return;
       }

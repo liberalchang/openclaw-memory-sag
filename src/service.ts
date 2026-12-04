@@ -45,7 +45,7 @@ import { isSchedulable, parseCron } from "./scribes/cron.js";
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import type { StoreRuntime } from "./stores/runtime.js";
-import { Stores } from "./stores/stores.js";
+import { Stores, type StoresChangedEvent } from "./stores/stores.js";
 import { projectLeanToolResult } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
 import { loadEffectiveOntology, type Ontology } from "./vault/ontology.js";
@@ -54,6 +54,35 @@ import { toRememberInput } from "./vault/structured-ops.js";
 
 const SERVICE_ID = "memory-sag:live-state";
 const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
+
+/**
+ * Startup store changes retained until the plugin's Gateway service has started.
+ * The queue is bounded because change notifications are advisory: consumers can
+ * always recover current state through the operator read APIs.
+ */
+const STARTUP_CHANGE_QUEUE_LIMIT = 64;
+
+/** Payload shape forwarded to the host `changed` feature event. */
+type ChangedEventPayload = {
+  type: StoresChangedEvent["type"];
+  storeKey?: string;
+  scope?: string;
+  reason?: string;
+  payload?: unknown;
+  at: string;
+};
+
+/** Observable startup-event delivery counters (regression tests and diagnostics). */
+export type ChangeEventDeliveryStats = {
+  /** True once the plugin Gateway service `start()` has completed. */
+  ready: boolean;
+  /** Events currently held in the pre-ready queue. */
+  queued: number;
+  /** Events successfully handed to the host feature event emitter. */
+  emitted: number;
+  /** Events discarded (queue overflow, emitter failure, or teardown). */
+  dropped: number;
+};
 
 export type CreateMemorySagServiceOptions = {
   /** Optional DNS lookup override (primarily for SSRF unit tests). */
@@ -67,6 +96,7 @@ export type MemorySagService = {
   handlers: FeatureHandlers<FullOutputContract>;
   getScorer: () => Scorer;
   getConfig: () => MemorySagConfig;
+  getChangeEventStats: () => ChangeEventDeliveryStats;
   dispose: () => Promise<void>;
 };
 
@@ -338,6 +368,88 @@ export function createMemorySagService(
   let currentConfig = parsePluginConfig(api.pluginConfig);
   let currentScorer: Scorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
 
+  // ---------------------------------------------------------------------------
+  // Startup event-delivery gate.
+  //
+  // `defineFeaturePlugin` hands us an emitter backed by the host's
+  // `${pluginId}:feature-events` Gateway service. Until that service starts,
+  // `emit()` throws "Feature event emitter is unavailable until its Gateway
+  // service starts". Store/Library workers can report changes during gateway
+  // startup inside a worker `message` handler, where an escaping exception
+  // terminates the process (the 2026-12-04 crash loop).
+  //
+  // The host starts plugin services sequentially in registration order and
+  // registers its feature-events service before calling `setup()` (which
+  // registers our `memory-sag:live-state` service), so our own `start()`
+  // completing is a reliable readiness point. Events seen before then are kept
+  // in a bounded FIFO and flushed afterwards. Every emit is additionally
+  // guarded: a late/failed emit is logged at warn level and counted, never
+  // rethrown.
+  // ---------------------------------------------------------------------------
+  let eventsReady = false;
+  let eventsDisposed = false;
+  let emittedChangeEvents = 0;
+  let droppedChangeEvents = 0;
+  let queuedChangeEvents: ChangedEventPayload[] = [];
+
+  const warnEventDelivery = (message: string, error: unknown): void => {
+    const detail = error instanceof Error ? error.message : String(error);
+    try {
+      api.logger?.warn?.(`${message}: ${detail}`);
+    } catch {
+      /* Logging must never throw back into a worker message handler. */
+    }
+  };
+
+  const deliverChangeEvent = (payload: ChangedEventPayload): void => {
+    if (!events || eventsDisposed) {
+      droppedChangeEvents += 1;
+      return;
+    }
+    if (!eventsReady) {
+      if (queuedChangeEvents.length >= STARTUP_CHANGE_QUEUE_LIMIT) {
+        queuedChangeEvents.shift();
+        droppedChangeEvents += 1;
+      }
+      queuedChangeEvents.push(payload);
+      return;
+    }
+    try {
+      events.emit("changed", payload);
+      emittedChangeEvents += 1;
+    } catch (error) {
+      droppedChangeEvents += 1;
+      warnEventDelivery("memory-sag: failed to emit changed event", error);
+    }
+  };
+
+  const flushQueuedChangeEvents = (): void => {
+    const pending = queuedChangeEvents;
+    queuedChangeEvents = [];
+    if (!events || eventsDisposed) {
+      droppedChangeEvents += pending.length;
+      return;
+    }
+    let failures = 0;
+    let firstError: unknown;
+    for (const payload of pending) {
+      try {
+        events.emit("changed", payload);
+        emittedChangeEvents += 1;
+      } catch (error) {
+        failures += 1;
+        firstError ??= error;
+      }
+    }
+    if (failures > 0) {
+      droppedChangeEvents += failures;
+      warnEventDelivery(
+        `memory-sag: failed to flush ${failures} queued changed event(s)`,
+        firstError,
+      );
+    }
+  };
+
   const libraryClient = new LibraryClient({
     stateDir,
     config: currentConfig.library,
@@ -350,6 +462,13 @@ export function createMemorySagService(
     defaultAgent: "main",
     sdkUrls,
     libraryClient,
+    onChangeListenerError: (error, event) => {
+      droppedChangeEvents += 1;
+      warnEventDelivery(
+        `memory-sag: store change listener failed (${event.type})`,
+        error,
+      );
+    },
     createStoreClient: (record) =>
       new StorageClient({
         storeKey: record.storeKey,
@@ -366,30 +485,35 @@ export function createMemorySagService(
   });
 
   const storesUnsub = stores.onChanged((ev) => {
-    const rawPayload =
-      ev.type === "grant"
-        ? { sessionKey: ev.sessionKey, access: ev.access }
-        : ev.type === "cutover"
-          ? {
-              cutoverId: ev.cutoverId,
-              generation: ev.generation,
-              retiredStoreKeys: ev.retiredStoreKeys,
-            }
-          : "payload" in ev
-            ? ev.payload
-            : undefined;
-    const scope =
-      rawPayload && typeof rawPayload === "object" && "scope" in rawPayload
-        ? String((rawPayload as { scope?: unknown }).scope ?? "") || undefined
-        : undefined;
-    events?.emit("changed", {
-      type: ev.type,
-      ...("storeKey" in ev && ev.storeKey ? { storeKey: ev.storeKey } : {}),
-      ...(scope ? { scope } : {}),
-      ...("reason" in ev && ev.reason ? { reason: ev.reason } : {}),
-      ...(rawPayload !== undefined ? { payload: rawPayload } : {}),
-      at: new Date().toISOString(),
-    });
+    try {
+      const rawPayload =
+        ev.type === "grant"
+          ? { sessionKey: ev.sessionKey, access: ev.access }
+          : ev.type === "cutover"
+            ? {
+                cutoverId: ev.cutoverId,
+                generation: ev.generation,
+                retiredStoreKeys: ev.retiredStoreKeys,
+              }
+            : "payload" in ev
+              ? ev.payload
+              : undefined;
+      const scope =
+        rawPayload && typeof rawPayload === "object" && "scope" in rawPayload
+          ? String((rawPayload as { scope?: unknown }).scope ?? "") || undefined
+          : undefined;
+      deliverChangeEvent({
+        type: ev.type,
+        ...("storeKey" in ev && ev.storeKey ? { storeKey: ev.storeKey } : {}),
+        ...(scope ? { scope } : {}),
+        ...("reason" in ev && ev.reason ? { reason: ev.reason } : {}),
+        ...(rawPayload !== undefined ? { payload: rawPayload } : {}),
+        at: new Date().toISOString(),
+      });
+    } catch (error) {
+      droppedChangeEvents += 1;
+      warnEventDelivery("memory-sag: failed to prepare changed event", error);
+    }
   });
 
   const runOnStore = async <T>(
@@ -2401,6 +2525,14 @@ export function createMemorySagService(
       return disposingPromise;
     }
     disposingPromise = (async () => {
+      // Stop forwarding before teardown so shutdown-time worker notifications do
+      // not attempt emits against a stopped feature-events service.
+      eventsReady = false;
+      eventsDisposed = true;
+      if (queuedChangeEvents.length > 0) {
+        droppedChangeEvents += queuedChangeEvents.length;
+        queuedChangeEvents = [];
+      }
       await maintenance.stop();
       storesUnsub();
       await stores.dispose();
@@ -2413,6 +2545,12 @@ export function createMemorySagService(
     id: SERVICE_ID,
     async start(ctx) {
       maintenance.start(ctx?.scheduler);
+      // The host registers its feature-events service before calling setup()
+      // and starts plugin services in registration order, so the emitter is
+      // ready by the time our own start() settles.
+      eventsDisposed = false;
+      eventsReady = true;
+      flushQueuedChangeEvents();
     },
     stop() {
       return dispose();
@@ -2428,6 +2566,12 @@ export function createMemorySagService(
     handlers,
     getScorer: () => currentScorer,
     getConfig: () => currentConfig,
+    getChangeEventStats: () => ({
+      ready: eventsReady,
+      queued: queuedChangeEvents.length,
+      emitted: emittedChangeEvents,
+      dropped: droppedChangeEvents,
+    }),
     dispose,
   };
 }
