@@ -35,6 +35,7 @@ export type ScribeOptions = {
     };
     memory: {
         sources: MemorySource[];
+        schedule?: string;
     };
     /**
      * `userToken` also reads the channels the owner's Slack user token can access; `dms` also reads
@@ -88,6 +89,8 @@ export type ScribeDefinition = {
 };
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
 export declare const CONVERSATIONS_SCHEDULE = "0 4 * * *";
+/** Schedule an ongoing Memory scribe uses: daily at 4:15 AM, after that day's conversations run. */
+export declare const MEMORY_SCHEDULE = "15 4 * * *";
 /** Schedule an ongoing Granola scribe uses: weekdays at 10 AM, 2 PM and 6 PM. */
 export declare const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 /** Schedule an ongoing Slack scribe uses: weekdays at 9:30 AM, 1:30 PM and 5:30 PM. */

@@ -19,10 +19,12 @@ import { ScribeSkillUnavailableError } from "./skills.js";
 import {
   ScribeQueueFullError,
   submitScribeRun,
+  type ScribeQueueEntry,
   type ScribeRunAdmission,
   type ScribeRunDispatch,
   type ScribeRunTrigger,
 } from "./scheduler.js";
+import { readRecordTotal } from "./saved-records.js";
 import {
   isTurnCreated,
   jobConversationKey,
@@ -235,8 +237,8 @@ export async function startScribe(
         scribeId: snapshot.scribe.id,
         agentId,
         trigger,
-        task: ({ dispatched }) =>
-          sendOnceRun(host, snapshot, agentId, text, attempt, dispatched),
+        task: ({ dispatched, entry }) =>
+          sendOnceRun(host, snapshot, agentId, text, attempt, dispatched, entry),
       });
       return settleAdmission(admission);
     }
@@ -279,8 +281,12 @@ async function sendOnceRun(
   text: string,
   attempt: string,
   dispatched: ScribeRunDispatch["dispatched"],
+  entry: ScribeQueueEntry,
 ) {
   const sessionKey = await conversation(host, snapshot, agentId);
+  // Read before the turn starts: the Scribes page can fall back to the total difference when
+  // the run's own activity rows cannot be counted.
+  entry.recordTotalBefore = await readRecordTotal(host, agentId);
   const answer = await host.request(SCRIBE_RPC.chatSend, {
     sessionKey,
     agentId,
@@ -292,6 +298,8 @@ async function sendOnceRun(
     isRecord(answer) && typeof answer.runId === "string" ? answer.runId : undefined;
   if (runId) {
     await waitForAgentRun(host, runId);
+    // After the turn ended: the record-total fallback for the Scribes page.
+    entry.recordTotalAfter = await readRecordTotal(host, agentId);
   }
 }
 
@@ -399,7 +407,7 @@ async function requestScribeRun(
     scribeId,
     agentId,
     trigger,
-    task: ({ dispatched }) => dispatchCronRun(host, job, agentId, dispatched),
+    task: ({ dispatched, entry }) => dispatchCronRun(host, job, agentId, dispatched, entry),
   });
   return settleAdmission(admission);
 }
@@ -433,7 +441,10 @@ async function dispatchCronRun(
   job: ScribeJob,
   agentId: string | undefined,
   dispatched: ScribeRunDispatch["dispatched"],
+  entry: ScribeQueueEntry,
 ): Promise<void> {
+  // Before the run starts, for the saved-record total fallback in the Scribes page.
+  entry.recordTotalBefore = await readRecordTotal(host, agentId ?? job.agentId);
   const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });
   if (
     !isRecord(answer) ||
@@ -450,17 +461,21 @@ async function dispatchCronRun(
   }
   dispatched();
   if (answer.reason === "already-running") {
-    // Another run of this automation holds the lane; wait for the job to go idle before the next
-    // queued scribe may start.
+    // Another run of this automation holds the lane; the before total is not this run's and a
+    // difference would count that run's writes. Wait for it, but leave saves uncounted.
+    entry.recordTotalBefore = undefined;
     await waitForJobIdle(host, job.id, agentId);
     return;
   }
   if (answer.finished === true) {
+    entry.recordTotalAfter = await readRecordTotal(host, agentId ?? job.agentId);
     return;
   }
   const runId = typeof answer.runId === "string" ? answer.runId : undefined;
   if (runId) {
     await waitForCronRun(host, job.id, runId);
+    // After the run reached a terminal entry: the record-total fallback for the Scribes page.
+    entry.recordTotalAfter = await readRecordTotal(host, agentId ?? job.agentId);
   }
 }
 

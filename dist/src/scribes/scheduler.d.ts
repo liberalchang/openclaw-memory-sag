@@ -47,12 +47,22 @@ export type ScribeQueueEntry = {
     reason?: string;
     /** A dispatch or task failure. */
     error?: string;
+    /**
+     * The store's record total read just before dispatch, and again after the run completed. When
+     * the run's own writes cannot be counted, the difference is reported as an "at least" count.
+     */
+    recordTotalBefore?: number;
+    recordTotalAfter?: number;
 };
 /** The task calls `dispatched()` once the gateway accepted the run, before it waits for the end. */
 export type ScribeRunDispatch = {
     dispatched: () => void;
 };
-export type ScribeRunTask = (dispatch: ScribeRunDispatch) => Promise<void>;
+/** The task also gets its own history entry, so it can record run-time facts such as a count. */
+export type ScribeRunTaskContext = ScribeRunDispatch & {
+    entry: ScribeQueueEntry;
+};
+export type ScribeRunTask = (context: ScribeRunTaskContext) => Promise<void>;
 /** What `submit` decided: started now, queued, or skipped. */
 export type ScribeRunAdmission = {
     entry: ScribeQueueEntry;

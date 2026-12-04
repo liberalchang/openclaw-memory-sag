@@ -19,8 +19,15 @@ export const SCRIBE_RPC = {
   cronRuns: "cron.runs",
   cronHistory: "cron.history",
   pluginsInspect: "plugins.inspect",
+  pluginsSessionAction: "plugins.sessionAction",
   channelsStatus: "channels.status",
   agentsFilesList: "agents.files.list",
 } as const;
+
+/**
+ * Gateway method this plugin registers for the Scribes page's cheap record total, used as the
+ * before/after fallback when a run's saved records cannot be projected from `session_activity`.
+ */
+export const SCRIBE_RECORD_TOTAL_RPC = "memory-sag.scribes.recordTotal";
 
 export type ScribeRpcName = (typeof SCRIBE_RPC)[keyof typeof SCRIBE_RPC];

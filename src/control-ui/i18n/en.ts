@@ -516,7 +516,7 @@ export const enMessages = {
         conversations: "Learn from conversations",
         granola: "Learn from Granola",
         mail: "Learn from Mail",
-        memory: "Learn from Memory",
+        memory: "Keep Memory in sync",
         slack: "Learn from Slack",
       },
       empty: {

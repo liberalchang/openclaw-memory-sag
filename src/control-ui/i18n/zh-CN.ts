@@ -516,7 +516,7 @@ export const zhCnMessages: DeepString<SagMessages> = {
         conversations: "从对话中学习",
         granola: "从 Granola 中学习",
         mail: "从邮件中学习",
-        memory: "从 Memory 中学习",
+        memory: "持续同步记忆",
         slack: "从 Slack 中学习",
       },
       empty: {

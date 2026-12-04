@@ -500,7 +500,7 @@ export declare const enMessages: {
                 readonly conversations: "Learn from conversations";
                 readonly granola: "Learn from Granola";
                 readonly mail: "Learn from Mail";
-                readonly memory: "Learn from Memory";
+                readonly memory: "Keep Memory in sync";
                 readonly slack: "Learn from Slack";
             };
             readonly empty: {

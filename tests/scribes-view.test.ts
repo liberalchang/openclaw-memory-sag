@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import controlUiPlugin from "../src/control-ui/control-ui.js";
 import { enMessages } from "../src/control-ui/i18n/en.js";
 import { zhCnMessages } from "../src/control-ui/i18n/zh-CN.js";
-import { resetScribeSchedulerForTests, submitScribeRun } from "../src/scribes/scheduler.js";
+import { resetScribeSchedulerForTests, scribeRunHistory, submitScribeRun } from "../src/scribes/scheduler.js";
 import { SCRIBE_SKILL_RPC } from "../src/scribes/skills.js";
 import {
   CONVERSATIONS_SCHEDULE,
@@ -31,6 +31,8 @@ type World = {
   cronRunsFail?: boolean;
   cronUpdateFails?: boolean;
   cronRunAnswer?: unknown;
+  /** Total records the plugin's recordTotal RPC answers with. */
+  recordTotal?: number;
 };
 
 function deferred<T = void>() {
@@ -178,6 +180,9 @@ function createScribesHost(world: World = {}) {
           };
         }
         return { ok: false, error: `Unknown op ${op}` };
+      }
+      if (method === "memory-sag.scribes.recordTotal") {
+        return { total: world.recordTotal ?? 3 };
       }
       if (method === "cron.list") {
         if (cronListFailures > 0) {
@@ -636,6 +641,31 @@ describe("Scribes Control UI page", () => {
 
     action(root, "conversations", "scribe-conversation")!.click();
     expect(mock.openedSessions).toEqual([{ sessionKey: "s-conv", agentId: "main" }]);
+  });
+
+  it("shows an at-least saved count when the activity query fails but totals are readable", async () => {
+    const mock = createScribesHost({ jobs: [defaultJob("claim-consolidation")] });
+    submitScribeRun({
+      scribeId: "memory",
+      agentId: "main",
+      trigger: "manual",
+      task: async ({ entry }) => {
+        entry.recordTotalBefore = 0;
+      },
+    });
+    await vi.waitFor(() => {
+      expect(scribeRunHistory("memory", "main")[0]?.state).toBe("succeeded");
+    });
+
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    await vi.waitFor(() => {
+      expect(card(root, "memory").textContent).toContain("At least 3 records saved");
+    });
+    expect(mock.requests.some((call) => call.method === "memory-sag.scribes.recordTotal")).toBe(
+      true,
+    );
   });
 
   it("does not claim saved counts it cannot read and shows an empty history without a job", async () => {
