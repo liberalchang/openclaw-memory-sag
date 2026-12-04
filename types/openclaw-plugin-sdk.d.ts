@@ -42,6 +42,27 @@ declare module "openclaw/plugin-sdk/plugin-entry" {
     error?: (message: string, ...args: unknown[]) => void;
   };
 
+  export type LearnMedium = "skills" | "memory";
+
+  export type LearnGuidance = {
+    lines: readonly string[];
+    appendix?: readonly string[];
+  };
+
+  export type LearnSubcommand = Record<string, unknown>;
+
+  export type LearnContribution = {
+    medium: LearnMedium;
+    toolNames: readonly string[];
+    requiredToolNames?: readonly string[];
+    buildGuidance: (params: {
+      availableTools: Set<string>;
+      media: ReadonlySet<LearnMedium>;
+    }) => LearnGuidance;
+    subcommands?: readonly LearnSubcommand[];
+    unavailableText?: string;
+  };
+
   export type OpenClawPluginApi = {
     id?: string;
     pluginConfig?: Record<string, unknown>;
@@ -71,7 +92,7 @@ declare module "openclaw/plugin-sdk/plugin-entry" {
     registerTool?: (tool: unknown, opts?: unknown) => void;
     registerCommand?: (command: unknown) => void;
     registerMemoryCapability?: (capability: unknown) => void;
-    registerLearnContribution?: (contribution: unknown) => void;
+    registerLearnContribution?: (contribution: LearnContribution) => void;
     on?: (hookName: string, handler: (...args: unknown[]) => unknown) => void;
     [key: string]: unknown;
   };

@@ -12,7 +12,6 @@ import {
 } from "./access.js";
 import { validateOutboundUrl, type HostLookup } from "./client/network-policy.js";
 import { emptyChronicle, emptyLastSeen, lastSeenOutput } from "./chronicle/chronicle.js";
-import { PLUGIN_ID } from "./config/defaults.js";
 import {
   parsePluginConfig,
   redactConfigSecrets,
@@ -2378,15 +2377,18 @@ export function createMemorySagService(
   };
   api.registerMemoryCapability?.(memoryCapability);
 
+  const learnWritesEnabled = currentConfig.writesEnabled;
   api.registerLearnContribution?.({
-    id: PLUGIN_ID,
-    providerId: PLUGIN_ID,
-    title: "Memory SAG",
-    tools: [...RECALL_TOOL_NAMES],
-    prompt: buildMemoryPrompt({
-      availableTools: new Set(RECALL_TOOL_NAMES),
-      writesEnabled: currentConfig.writesEnabled,
-    }),
+    medium: "memory",
+    toolNames: [...RECALL_TOOL_NAMES],
+    buildGuidance: ({ availableTools }) => {
+      const prompt = buildMemoryPrompt({
+        availableTools,
+        writesEnabled: learnWritesEnabled,
+      });
+      const lines = prompt.split(/\r?\n/).filter((line) => line.length > 0);
+      return { lines: lines.length > 1 ? lines : [] };
+    },
   });
 
   registerMemoryIndexHook(api, stores);

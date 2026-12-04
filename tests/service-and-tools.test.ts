@@ -8,6 +8,7 @@ import { NOOP_RELOAD_PREFIXES } from "../src/config/defaults.js";
 import { contract } from "../src/contract.js";
 import { browserContract } from "../src/browser-contract.js";
 import { projectLeanToolResult } from "../src/tool-results.js";
+import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "../src/memory/prompt.js";
 import { createMemorySagService } from "../src/service.js";
 import { AUTHORITY_REVOKED } from "../src/stores/protocol.js";
 
@@ -202,6 +203,39 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     try {
       expect(memoryCap).toBeDefined();
       expect(learnContrib).toBeDefined();
+      const contrib = learnContrib as {
+        medium?: unknown;
+        toolNames?: unknown;
+        buildGuidance?: (params: {
+          availableTools: Set<string>;
+          media: ReadonlySet<"skills" | "memory">;
+        }) => { lines: readonly string[] };
+        id?: unknown;
+        providerId?: unknown;
+        title?: unknown;
+        tools?: unknown;
+        prompt?: unknown;
+      };
+      expect(contrib.medium).toBe("memory");
+      expect(contrib.toolNames).toEqual([...RECALL_TOOL_NAMES]);
+      expect(typeof contrib.buildGuidance).toBe("function");
+      expect(contrib.id).toBeUndefined();
+      expect(contrib.providerId).toBeUndefined();
+      expect(contrib.title).toBeUndefined();
+      expect(contrib.tools).toBeUndefined();
+      expect(contrib.prompt).toBeUndefined();
+      const guidance = contrib.buildGuidance!({
+        availableTools: new Set(RECALL_TOOL_NAMES),
+        media: new Set(["memory"]),
+      });
+      expect(guidance.lines).toEqual(
+        buildMemoryPrompt({
+          availableTools: new Set(RECALL_TOOL_NAMES),
+          writesEnabled: true,
+        })
+          .split(/\r?\n/)
+          .filter((line) => line.length > 0),
+      );
       expect(registeredServices.some((s) => s.id === "memory-sag:live-state" && s.apiVersion === 2)).toBe(true);
       expect(registeredHooks.filter((h) => h.name === "before_prompt_build")).toHaveLength(2);
 
@@ -1346,4 +1380,91 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 25_000);
+
+  it("registers LearnContribution with deterministic captured writesEnabled and tolerates missing registerLearnContribution", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-learn-contrib-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    let capturedRO:
+      | {
+          medium: string;
+          toolNames: readonly string[];
+          buildGuidance: (params: {
+            availableTools: Set<string>;
+            media: ReadonlySet<"skills" | "memory">;
+          }) => { lines: readonly string[] };
+        }
+      | undefined;
+
+    const serviceRO = createMemorySagService({
+      id: "memory-sag",
+      pluginConfig: { writesEnabled: false },
+      runtime: { stateDir: path.join(stateDir, "ro") },
+      registerLearnContribution: (contrib: unknown) => {
+        capturedRO = contrib as typeof capturedRO;
+      },
+    } as never);
+
+    const serviceRW = createMemorySagService({
+      id: "memory-sag",
+      pluginConfig: { writesEnabled: true },
+      runtime: { stateDir: path.join(stateDir, "rw") },
+      registerLearnContribution: undefined,
+    } as never);
+
+    let capturedForMutation: typeof capturedRO;
+    const serviceMut = createMemorySagService({
+      id: "memory-sag",
+      pluginConfig: { writesEnabled: true },
+      runtime: { stateDir: path.join(stateDir, "mut") },
+      registerLearnContribution: (contrib: unknown) => {
+        capturedForMutation = contrib as typeof capturedRO;
+      },
+    } as never);
+
+    try {
+      expect(capturedRO).toBeDefined();
+      expect(capturedRO!.medium).toBe("memory");
+      expect(capturedRO!.toolNames).toEqual([...RECALL_TOOL_NAMES]);
+
+      const toolsWithWrites = new Set([...RECALL_TOOL_NAMES, "sag_remember", "sag_save_page"]);
+      const media = new Set<"skills" | "memory">(["memory"]);
+
+      const roGuidance = capturedRO!.buildGuidance({ availableTools: toolsWithWrites, media });
+      expect(roGuidance.lines.join("\n")).toContain("sag_search");
+      expect(roGuidance.lines.join("\n")).not.toContain("sag_remember");
+      expect(roGuidance.lines.join("\n")).not.toContain("sag_save_page");
+
+      const emptyGuidance = capturedRO!.buildGuidance({ availableTools: new Set(), media });
+      expect(emptyGuidance.lines).toEqual([]);
+
+      const unrelatedGuidance = capturedRO!.buildGuidance({
+        availableTools: new Set(["unrelated_tool"]),
+        media,
+      });
+      expect(unrelatedGuidance.lines).toEqual([]);
+
+      // Deterministic even if the live config object is mutated after registration
+      const beforeUpdate = capturedForMutation!.buildGuidance({
+        availableTools: toolsWithWrites,
+        media,
+      });
+      expect(beforeUpdate.lines.join("\n")).toContain("sag_remember");
+
+      (serviceMut.getConfig() as { writesEnabled: boolean }).writesEnabled = false;
+      expect(serviceMut.getConfig().writesEnabled).toBe(false);
+
+      const afterUpdate = capturedForMutation!.buildGuidance({
+        availableTools: toolsWithWrites,
+        media,
+      });
+      expect(afterUpdate).toEqual(beforeUpdate);
+    } finally {
+      await serviceRO.dispose();
+      await serviceRW.dispose();
+      await serviceMut.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
