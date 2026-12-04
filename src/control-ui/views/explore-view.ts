@@ -590,6 +590,7 @@ export async function renderExploreView(
     edges,
     selectedId: s.exploreSelectedId || null,
     ariaLabel: canvas.getAttribute("aria-label") ?? "",
+    kindLabel: (kind) => sourceLabel(kind),
     onSelectNode: (id) => selectNode(id),
     onSelectEdge: (edge) => void openEvidence(edge.from, edge.to, edge.terms[0]?.term),
   });
