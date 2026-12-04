@@ -120,9 +120,68 @@ describe("audit-startup-logs.sh", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/Cold starts:\s+3/);
     expect(result.stdout).toMatch(/uncaught_exception:\s+2\s+\(target == 0: FAIL\)/);
-    expect(result.stdout).toMatch(/OPENCLAW_RESTART_ABORT: 1\s+\(last: 2026-12-11T10:00:00Z|OPENCLAW_RESTART_ABORT: 1\s+\(last: 2026-12-11T09:00:00;/);
-    expect(result.stdout).toMatch(/days since: 1;/);
+    expect(result.stdout).toMatch(
+      /OPENCLAW_RESTART_ABORT: 1\s+\(last: 2026-12-11T09:00:00; days since: 1;/,
+    );
     expect(result.stdout).toMatch(/Overall: FAIL/);
+  });
+
+  it("reports an unknown abort time without losing the hit file", () => {
+    const dir = makeLogDir({
+      "crash.log": [
+        "2026-12-10T08:00:00Z Starting OpenClaw Gateway",
+        "OPENCLAW_RESTART_ABORT no timestamp on this line",
+      ].join("\n"),
+    });
+    const text = runText(dir);
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toMatch(/OPENCLAW_RESTART_ABORT: 1\s+\(last: unknown; days since: n\/a;/);
+    expect(text.stdout).toMatch(/Overall: FAIL/);
+
+    const json = runText(dir, ["--format", "json"]);
+    const parsed = JSON.parse(json.stdout) as Record<string, unknown>;
+    expect(parsed.lastRestartAbort).toBe("unknown");
+    expect(String(parsed.lastRestartAbortFile)).toMatch(/crash\.log$/);
+    expect(parsed.daysSinceLastAbort).toBeNull();
+    expect(parsed.restartAbortsOk).toBe(false);
+  });
+
+  it("does not count crash, failure or hot-reload lines as cold starts", () => {
+    const dir = makeLogDir({
+      "gateway.log": [
+        ...coldStarts(9).trim().split("\n"),
+        "ERROR gateway failed while starting",
+        "gateway restarting after crash",
+        "2026-12-11 08:00:00 gateway cold start after crash",
+        "gateway starting (hot reload noop)",
+        "gateway started",
+      ].join("\n"),
+    });
+    const result = runText(dir);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/Cold starts:\s+9\s+\(target >= 10: INSUFFICIENT\)/);
+    expect(result.stdout).toMatch(/Overall: INSUFFICIENT/);
+  });
+
+  it("counts spaced and hyphenated uncaught exception variants but not prose", () => {
+    const dir = makeLogDir({
+      "crash.log": [
+        "2026-12-10 08:00:00 Uncaught Exception: one",
+        "2026-12-10T09:00:00Z uncaught-exception: two",
+        "2026-12-10T10:00:00Z uncaught_exception: three",
+        "2026-12-10T11:00:00Z no uncaught exceptions observed",
+        ...coldStarts(10).trim().split("\n"),
+      ].join("\n"),
+    });
+    const result = runText(dir);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/uncaught_exception:\s+3\s+\(target == 0: FAIL\)/);
+    expect(result.stdout).toMatch(/Overall: FAIL/);
+
+    const json = runText(dir, ["--format", "json"]);
+    const parsed = JSON.parse(json.stdout) as Record<string, unknown>;
+    expect(parsed.uncaughtExceptions).toBe(3);
+    expect(parsed.lastUncaughtException).toBe("2026-12-10T10:00:00Z");
   });
 
   it("accepts an abort older than the clean-day window", () => {

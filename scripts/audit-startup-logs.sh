@@ -96,17 +96,21 @@ find "$LOG_DIR" -type f \( -name '*.log' -o -name '*.txt' -o -name '*.jsonl' \) 
         {
           low = tolower($0)
           cold = 0
-          if (low ~ /gateway/ && low ~ /(cold.?start|starting|started|listening)/) cold = 1
           if (low ~ /starting openclaw gateway/) cold = 1
-          if (low ~ /memory-sag:live-state/ && low ~ /start/) cold = 1
-          if (low ~ /(noop|hot.?reload)/) cold = 0
+          if (low ~ /gateway.*cold.?start/ || low ~ /cold.?start.*gateway/) cold = 1
+          if (low ~ /memory-sag:live-state/ && low ~ /(^|[^a-z])start/) cold = 1
+          if (low ~ /(restarting after crash|restart after crash|after crash|failed while starting|failed to start)/) cold = 0
+          if (low ~ /(hot.?reload|noop)/) cold = 0
+          if (low ~ /(^|[^a-z])error([^a-z]|$)/) cold = 0
           if (cold) coldCount++
-          if (low ~ /(uncaught_exception|uncaughtexception)/) {
-            uncaughtCount++
-            ts = timestamp($0)
-            if (ts != "" && (lastUncaught == "" || ts > lastUncaught)) {
-              lastUncaught = ts
-              lastUncaughtFile = file
+          if (low ~ /uncaught[ _-]?exception/) {
+            if (low !~ /(^|[^a-z0-9])(no|zero|0) uncaught/) {
+              uncaughtCount++
+              ts = timestamp($0)
+              if (ts != "" && (lastUncaught == "" || ts > lastUncaught)) {
+                lastUncaught = ts
+                lastUncaughtFile = file
+              }
             }
           }
           if (index($0, "OPENCLAW_RESTART_ABORT") > 0) {
@@ -115,34 +119,42 @@ find "$LOG_DIR" -type f \( -name '*.log' -o -name '*.txt' -o -name '*.jsonl' \) 
             if (ts != "" && (lastAbort == "" || ts > lastAbort)) {
               lastAbort = ts
               lastAbortFile = file
+            } else if (ts == "" && abortFallbackFile == "") {
+              abortFallbackFile = file
             }
           }
         }
         END {
-          printf "%d|%d|%d|%s|%s|%s|%s\n", coldCount, uncaughtCount, abortCount, lastUncaught, lastAbort, lastUncaughtFile, lastAbortFile
+          printf "%d|%d|%d|%s|%s|%s|%s|%s\n", coldCount, uncaughtCount, abortCount, lastUncaught, lastUncaughtFile, lastAbort, lastAbortFile, abortFallbackFile
         }
       ' "$file"
     done > "$SCAN_FILE"
 
 AGGREGATE="$(awk -F '|' '
-  BEGIN { cold = 0; uncaught = 0; abort = 0; lastU = ""; lastA = ""; lastUF = ""; lastAF = ""; files = 0 }
+  BEGIN { cold = 0; uncaught = 0; abort = 0; lastU = ""; lastA = ""; lastUF = ""; lastAF = ""; fallback = ""; files = 0 }
   {
     files++
     cold += $1
     uncaught += $2
     abort += $3
-    if ($4 != "" && (lastU == "" || $4 > lastU)) { lastU = $4; lastUF = $6 }
-    if ($5 != "" && (lastA == "" || $5 > lastA)) { lastA = $5; lastAF = $7 }
+    if ($4 != "" && (lastU == "" || $4 > lastU)) { lastU = $4; lastUF = $5 }
+    if ($6 != "" && (lastA == "" || $6 > lastA)) { lastA = $6; lastAF = $7 }
+    if ($8 != "" && fallback == "") { fallback = $8 }
   }
-  END { printf "%d|%d|%d|%d|%s|%s|%s|%s\n", files, cold, uncaught, abort, lastU, lastA, lastUF, lastAF }
+  END { printf "%d|%d|%d|%d|%s|%s|%s|%s|%s\n", files, cold, uncaught, abort, lastU, lastA, lastUF, lastAF, fallback }
 ' "$SCAN_FILE")"
 
-IFS='|' read -r FILES COLD UNC ABORT LAST_UNC LAST_ABORT LAST_UNC_FILE LAST_ABORT_FILE <<EOF
+IFS='|' read -r FILES COLD UNC ABORT LAST_UNC LAST_ABORT LAST_UNC_FILE LAST_ABORT_FILE ABORT_FALLBACK_FILE <<EOF
 $AGGREGATE
 EOF
 
+if [ "$ABORT" -gt 0 ] && [ -z "$LAST_ABORT" ]; then
+  LAST_ABORT="unknown"
+  LAST_ABORT_FILE="$ABORT_FALLBACK_FILE"
+fi
+
 DAYS_SINCE=""
-if [ -n "$LAST_ABORT" ]; then
+if [ -n "$LAST_ABORT" ] && [ "$LAST_ABORT" != "unknown" ]; then
   ABORT_DATE="${LAST_ABORT%%T*}"
   DAYS_SINCE="$(awk -v from="$ABORT_DATE" -v to="$NOW" '
     function jdn(y, m, d, a, y2, m2) {
