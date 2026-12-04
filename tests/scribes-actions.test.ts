@@ -495,6 +495,137 @@ describe("manual vs automatic idle-only gating", () => {
   });
 });
 
+describe("three-scribe concurrent stress (actions + fake host)", () => {
+  it("serializes once, ongoing and run-now scribes and isolates record totals", async () => {
+    const releases = [deferred(), deferred(), deferred()];
+    let activeTurns = 0;
+    let maxActiveTurns = 0;
+    let total = 0;
+    let createCount = 0;
+    let waitIndex = 0;
+    const calls: Call[] = [];
+    const beginTurn = () => {
+      activeTurns += 1;
+      maxActiveTurns = Math.max(maxActiveTurns, activeTurns);
+    };
+    const endTurn = () => {
+      activeTurns -= 1;
+    };
+
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params });
+      switch (method) {
+        case "sessions.create":
+          return `s-${++createCount}`;
+        case "cron.add":
+          return { created: true, job: { id: "job-memory", enabled: true } };
+        case "memory-sag.scribes.recordTotal":
+          return { total: total++ };
+        case "chat.send":
+          beginTurn();
+          return { runId: "run-once" };
+        case "agent.wait":
+          await releases[waitIndex++].promise;
+          endTurn();
+          return { status: "completed" };
+        case "cron.run":
+          beginTurn();
+          return {
+            enqueued: true,
+            runId: params?.id === "job-memory" ? "run-memory" : "run-consolidation",
+          };
+        case "cron.runs": {
+          const index = params?.runId === "run-memory" ? 1 : 2;
+          await releases[index].promise;
+          endTurn();
+          return { entries: [{ status: "ok" }] };
+        }
+        default:
+          return {};
+      }
+    });
+    const host = hostWith(request);
+
+    const onceSetup = scribeSetup(
+      "conversations",
+      "once",
+      { scope: "active", since: "30d" },
+      "UTC",
+    );
+    const onceAdmission = await startScribe(host, snapshot(), "main", onceSetup, "ONCE", "a-once");
+
+    const memory = scribeById("memory")!;
+    const ongoingSetup = scribeSetup(
+      "memory",
+      "ongoing",
+      { schedule: CONVERSATIONS_SCHEDULE },
+      "UTC",
+    );
+    const ongoingAdmission = await startScribe(
+      host,
+      snapshot({ scribe: memory, status: "available", jobs: [] }),
+      "main",
+      ongoingSetup,
+      "ONGOING",
+      "a-ongoing",
+    );
+
+    const runNowAdmission = await runScribeNow(
+      host,
+      job({
+        id: "job-cons",
+        declarationKey: "knowledge:scribe:claim-consolidation",
+        sessionKey: "s-cons",
+        payload: { kind: "agentTurn", message: "CONS" },
+      }),
+      { agentId: "main" },
+    );
+
+    expect(activeTurns).toBe(1);
+    expect(maxActiveTurns).toBe(1);
+    expect(calls.filter((call) => call.method === "chat.send")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "cron.run")).toHaveLength(0);
+    expect(ongoingAdmission!.entry.state).toBe("queued");
+    expect(runNowAdmission.entry.state).toBe("queued");
+
+    releases[0]!.resolve();
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.method === "cron.run" && call.params?.id === "job-memory")).toBe(
+        true,
+      );
+      expect(activeTurns).toBe(1);
+    });
+    expect(calls.some((call) => call.method === "cron.run" && call.params?.id === "job-cons")).toBe(
+      false,
+    );
+
+    releases[1]!.resolve();
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.method === "cron.run" && call.params?.id === "job-cons")).toBe(
+        true,
+      );
+      expect(activeTurns).toBe(1);
+    });
+
+    releases[2]!.resolve();
+    await vi.waitFor(() => {
+      expect(onceAdmission.entry.state).toBe("succeeded");
+      expect(ongoingAdmission!.entry.state).toBe("succeeded");
+      expect(runNowAdmission.entry.state).toBe("succeeded");
+      expect(activeTurns).toBe(0);
+    });
+
+    expect(maxActiveTurns).toBe(1);
+    expect(onceAdmission.entry.recordTotalBefore).toBe(0);
+    expect(onceAdmission.entry.recordTotalAfter).toBe(1);
+    expect(ongoingAdmission!.entry.recordTotalBefore).toBe(2);
+    expect(ongoingAdmission!.entry.recordTotalAfter).toBe(3);
+    expect(runNowAdmission.entry.recordTotalBefore).toBe(4);
+    expect(runNowAdmission.entry.recordTotalAfter).toBe(5);
+    expect(calls.filter((call) => call.method === "chat.send")).toHaveLength(1);
+  });
+});
+
 describe("pause, turn off and repair", () => {
   it("patch-disables an automation, fenced by its revision", async () => {
     const { request, calls } = recorder(() => ({}));

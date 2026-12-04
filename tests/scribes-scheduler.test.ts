@@ -24,6 +24,173 @@ const task = (log: string[], name: string, done?: Promise<void>) => ({
   },
 });
 
+describe("three-scribe concurrent stress (scheduler)", () => {
+  it("runs three scribes strictly FIFO with one in flight", async () => {
+    const scheduler = new ScribeScheduler({ startedAt: 0 });
+    const order: string[] = [];
+    const gates = [deferred(), deferred(), deferred()];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const ids = ["conversations", "memory", "claim-consolidation"] as const;
+
+    const admissions = ids.map((scribeId, index) =>
+      scheduler.submit({
+        scribeId,
+        trigger: "manual",
+        task: async () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          order.push(scribeId);
+          await gates[index]!.promise;
+          inFlight -= 1;
+        },
+      }),
+    );
+
+    expect(order).toEqual(["conversations"]);
+    expect(admissions[0]!.entry.state).toBe("running");
+    expect(admissions[1]!.entry.state).toBe("queued");
+    expect(admissions[1]!.position).toBe(1);
+    expect(admissions[1]!.entry.queuedBehind).toBe("conversations");
+    expect(admissions[2]!.entry.state).toBe("queued");
+    expect(admissions[2]!.position).toBe(2);
+    expect(scheduler.active?.scribeId).toBe("conversations");
+    expect(scheduler.queued.map((entry) => entry.scribeId)).toEqual([
+      "memory",
+      "claim-consolidation",
+    ]);
+    expect(inFlight).toBe(1);
+
+    gates[0]!.resolve();
+    await vi.waitFor(() => {
+      expect(order).toEqual(["conversations", "memory"]);
+    });
+    expect(scheduler.active?.scribeId).toBe("memory");
+
+    gates[1]!.resolve();
+    await vi.waitFor(() => {
+      expect(order).toEqual(["conversations", "memory", "claim-consolidation"]);
+    });
+
+    gates[2]!.resolve();
+    await vi.waitFor(() => {
+      expect(scheduler.active).toBeUndefined();
+      expect(scheduler.queued).toHaveLength(0);
+    });
+    expect(maxInFlight).toBe(1);
+    expect(ids.map((scribeId) => scheduler.history(scribeId)[0]?.state)).toEqual([
+      "succeeded",
+      "succeeded",
+      "succeeded",
+    ]);
+  });
+
+  it("keeps draining after the middle of three runs fails", async () => {
+    const scheduler = new ScribeScheduler({ startedAt: 0 });
+    const order: string[] = [];
+    const first = deferred();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const track = (name: string, gate?: Promise<void>) => async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      order.push(name);
+      if (gate) {
+        await gate;
+      }
+      inFlight -= 1;
+    };
+
+    scheduler.submit({
+      scribeId: "conversations",
+      trigger: "manual",
+      task: track("conversations", first.promise),
+    });
+    scheduler.submit({
+      scribeId: "memory",
+      trigger: "manual",
+      task: async () => {
+        order.push("memory");
+        throw new Error("gateway refused");
+      },
+    });
+    scheduler.submit({
+      scribeId: "claim-consolidation",
+      trigger: "manual",
+      task: track("claim-consolidation"),
+    });
+
+    first.resolve();
+    await vi.waitFor(() => {
+      expect(order).toEqual(["conversations", "memory", "claim-consolidation"]);
+      expect(scheduler.active).toBeUndefined();
+    });
+    expect(maxInFlight).toBe(1);
+    expect(scheduler.history("conversations")[0]?.state).toBe("succeeded");
+    expect(scheduler.history("memory")[0]?.state).toBe("failed");
+    expect(scheduler.history("memory")[0]?.error).toBe("gateway refused");
+    expect(scheduler.history("claim-consolidation")[0]?.state).toBe("succeeded");
+  });
+
+  it("skips running and queued duplicates and rejects overflow without disturbing the queue", async () => {
+    const scheduler = new ScribeScheduler({ startedAt: 0, queueLimit: 2 });
+    const order: string[] = [];
+    const first = deferred();
+    const gateFor = (name: string, gate?: Promise<void>) => async () => {
+      order.push(name);
+      if (gate) {
+        await gate;
+      }
+    };
+
+    scheduler.submit({
+      scribeId: "conversations",
+      trigger: "manual",
+      task: gateFor("conversations", first.promise),
+    });
+    scheduler.submit({ scribeId: "memory", trigger: "manual", task: gateFor("memory") });
+    scheduler.submit({
+      scribeId: "claim-consolidation",
+      trigger: "manual",
+      task: gateFor("claim-consolidation"),
+    });
+
+    const runningDuplicate = scheduler.submit({
+      scribeId: "conversations",
+      trigger: "manual",
+      task: async () => {},
+    });
+    expect(runningDuplicate.entry.state).toBe("skipped");
+    expect(runningDuplicate.skipped).toMatchObject({ kind: "same-scribe-running" });
+
+    const queuedDuplicate = scheduler.submit({
+      scribeId: "memory",
+      trigger: "manual",
+      task: async () => {},
+    });
+    expect(queuedDuplicate.entry.state).toBe("skipped");
+    expect(queuedDuplicate.skipped).toMatchObject({ kind: "same-scribe-queued" });
+
+    expect(() =>
+      scheduler.submit({ scribeId: "granola", trigger: "manual", task: async () => {} }),
+    ).toThrow(ScribeQueueFullError);
+    expect(scheduler.queued.map((entry) => entry.scribeId)).toEqual([
+      "memory",
+      "claim-consolidation",
+    ]);
+
+    first.resolve();
+    await vi.waitFor(() => {
+      expect(order).toEqual(["conversations", "memory", "claim-consolidation"]);
+      expect(scheduler.active).toBeUndefined();
+      expect(scheduler.queued).toHaveLength(0);
+    });
+    expect(scheduler.history("granola")).toHaveLength(0);
+    expect(scheduler.history("memory").some((entry) => entry.state === "succeeded")).toBe(true);
+    expect(scheduler.history("claim-consolidation")[0]?.state).toBe("succeeded");
+  });
+});
+
 describe("scribe run scheduler", () => {
   it("starts one scribe and queues a second until the first finishes", async () => {
     const scheduler = new ScribeScheduler({ startedAt: 0 });
