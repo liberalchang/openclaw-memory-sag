@@ -25,6 +25,7 @@ import {
   setupIdempotencyKey,
 } from "../src/scribes/catalog.js";
 import type { ScribeHost } from "../src/scribes/host.js";
+import { resetScribeSchedulerForTests } from "../src/scribes/scheduler.js";
 import type { ScribeJob, ScribeSnapshot } from "../src/scribes/state.js";
 
 const conversations = scribeById("conversations")!;
@@ -50,6 +51,16 @@ const snapshot = (over: Partial<ScribeSnapshot> = {}): ScribeSnapshot => ({
 
 type Call = { method: string; params?: Record<string, unknown> };
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function recorder(answer: (method: string, params?: Record<string, unknown>) => unknown) {
   const calls: Call[] = [];
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -68,6 +79,7 @@ function hostWith(
 
 beforeEach(() => {
   bindLocale({ locale: "en" });
+  resetScribeSchedulerForTests();
 });
 
 describe("start scribe", () => {
@@ -95,6 +107,58 @@ describe("start scribe", () => {
       },
     ]);
     expect(snap.session).toEqual({ key: "s-new", displayName: label });
+  });
+
+  it("queues a second start instead of spawning two agent turns at once", async () => {
+    const firstSend = deferred<unknown>();
+    const firstHost: ScribeHost = {
+      request: vi.fn(async (method: string) => {
+        if (method === "chat.send") {
+          return firstSend.promise;
+        }
+        return {};
+      }),
+      sessions: { create: vi.fn(async () => "s-first") },
+    };
+    const secondCalls: Call[] = [];
+    const secondHost = hostWith(
+      vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        secondCalls.push({ method, params });
+        return {};
+      }),
+      vi.fn(async () => "s-second"),
+    );
+    const memory = scribeById("memory")!;
+
+    const first = startScribe(
+      firstHost,
+      snapshot(),
+      "main",
+      scribeSetup("conversations", "once", { scope: "active", since: "30d" }, "UTC"),
+      "FIRST",
+      "a-first",
+    );
+    const second = await startScribe(
+      secondHost,
+      snapshot({ scribe: memory }),
+      "main",
+      scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC"),
+      "SECOND",
+      "a-second",
+    );
+
+    // The second start was admitted to the queue and has not touched the Gateway.
+    expect(first).toBeInstanceOf(Promise);
+    expect(second?.entry.state).toBe("queued");
+    expect(second?.position).toBe(1);
+    expect(second?.entry.reason).toBe("another scribe is running: conversations");
+    expect(secondCalls).toEqual([]);
+
+    firstSend.resolve({});
+    await first;
+    await vi.waitFor(() => {
+      expect(secondCalls.some((call) => call.method === "chat.send")).toBe(true);
+    });
   });
 
   it("reuses an existing conversation and restores an archived one", async () => {
@@ -160,6 +224,7 @@ describe("start scribe", () => {
       sessionKey: "s-1",
       sessionTarget: "current",
       enabled: true,
+      idleOnly: true,
       schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "UTC" },
       agentId: "main",
       declarationKey: "knowledge:scribe:conversations",
@@ -200,6 +265,7 @@ describe("start scribe", () => {
           sessionTarget: "current",
           enabled: true,
           schedule: { kind: "cron", expr: CONVERSATIONS_SCHEDULE, tz: "Europe/Paris" },
+          idleOnly: true,
           payload: { kind: "agentTurn", message: "NEW MESSAGE" },
         },
         expectedConfigRevision: "rev-2",
@@ -291,7 +357,10 @@ describe("run now", () => {
     "accepts a queued, run or already-running answer %j",
     async (answer) => {
       const { request } = recorder(() => answer);
-      await expect(runScribeNow(hostWith(request), job())).resolves.toBeUndefined();
+      await expect(runScribeNow(hostWith(request), job())).resolves.toHaveProperty(
+        "entry.id",
+        expect.any(String),
+      );
     },
   );
 
@@ -416,6 +485,44 @@ describe("update and upgrade", () => {
     };
     expect(patch.schedule.expr).toBe(REVIEW_NIGHTLY_SCHEDULE);
     expect(patch.payload.message).toContain("retire 10 written Timelines and review 5 pages");
+  });
+
+  it("defaults new automations to idle-only and preserves an owner's explicit false", async () => {
+    // Editing a job whose owner turned idle-only off must not put the default back.
+    const idleOff = job({ id: "job-idle", idleOnly: false });
+    const snap = snapshot({
+      status: "on",
+      session: { key: "s-1", displayName: label },
+      jobs: [idleOff],
+    });
+    const update = recorder(() => ({ id: "job-idle", enabled: true }));
+    await updateScribe(hostWith(update.request), snap, idleOff, "main", {
+      runMessage: "EDITED",
+    });
+    const patch = update.calls[0]!.params!.patch as Record<string, unknown>;
+    expect(patch).not.toHaveProperty("idleOnly");
+    expect(patch.idleOnly).not.toBe(true);
+
+    // A replacement carries the explicit false into the freshly added automation.
+    const turnCreated = job({
+      id: "job-turn",
+      idleOnly: false,
+      sessionKey: "s-other",
+      scheduledToolPolicy: { mode: "account" },
+    });
+    const replaced = snapshot({
+      status: "on",
+      session: { key: "s-other", displayName: label },
+      jobs: [turnCreated],
+    });
+    const add = recorder((method) =>
+      method === "cron.add"
+        ? { created: true, job: { id: "job-new", enabled: true } }
+        : {},
+    );
+    await updateScribe(hostWith(add.request), replaced, turnCreated, "main");
+    const added = add.calls.find((call) => call.method === "cron.add")!;
+    expect(added.params).toMatchObject({ idleOnly: false });
   });
 
   it("applies an explicit run message override", async () => {

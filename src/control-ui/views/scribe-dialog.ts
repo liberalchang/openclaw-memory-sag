@@ -11,6 +11,8 @@ import {
 } from "../../scribes/catalog.js";
 import { runScribeNow, startScribe, updateScribe } from "../../scribes/actions.js";
 import { createScribeHost } from "../host-rpc.js";
+import { queueSkipReasonText } from "../../scribes/run-history.js";
+import type { ScribeRunAdmission } from "../../scribes/scheduler.js";
 import type { ScribeSnapshot } from "../../scribes/state.js";
 import {
   button,
@@ -49,6 +51,30 @@ function addField(
 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+/** The notice shown after a run was started, queued or skipped. */
+function admissionNotice(
+  admission: ScribeRunAdmission | undefined,
+  startedKey: string,
+): { text: string; tone: "ok" | "error" } {
+  if (admission?.skipped) {
+    return {
+      text: t("sag.scribes.queue.skippedNotice", {
+        reason: queueSkipReasonText(admission.skipped),
+      }),
+      tone: "error",
+    };
+  }
+  if (admission?.entry.state === "queued") {
+    return {
+      text: t("sag.scribes.queue.queuedNotice", {
+        scribe: admission.entry.queuedBehind ?? "",
+      }),
+      tone: "ok",
+    };
+  }
+  return { text: t(startedKey), tone: "ok" };
 }
 
 /** Open the Scribes settings dialog for starting a scribe or changing its saved settings. */
@@ -411,9 +437,10 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
         body: t("sag.scribes.confirm.startBody"),
         confirmLabel: t("sag.scribes.confirm.startConfirm"),
         onConfirm: async () => {
-          await startScribe(host, snapshot, s.agentId, setup, runMessage, attempt);
+          const admission = await startScribe(host, snapshot, s.agentId, setup, runMessage, attempt);
           dismiss();
-          ui.flashNotice(t("sag.scribes.dialog.started"));
+          const notice = admissionNotice(admission, "sag.scribes.dialog.started");
+          ui.flashNotice(notice.text, notice.tone);
           void ui.refresh(true);
         },
       });
@@ -486,8 +513,12 @@ export function confirmRunNow(ui: SagUiController, snapshot: ScribeSnapshot): vo
     body: t("sag.scribes.confirm.runBody"),
     confirmLabel: t("sag.scribes.confirm.runConfirm"),
     onConfirm: async () => {
-      await runScribeNow(host, job);
-      ui.flashNotice(t("sag.scribes.dialog.runStarted"));
+      const admission = await runScribeNow(host, job, {
+        scribeId: snapshot.scribe.id,
+        agentId: s.agentId,
+      });
+      const notice = admissionNotice(admission, "sag.scribes.dialog.runStarted");
+      ui.flashNotice(notice.text, notice.tone);
       void ui.refresh(true);
     },
   });

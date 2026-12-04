@@ -10,6 +10,7 @@ export declare const SCRIBE_RPC: {
     readonly sessionsPatch: "sessions.patch";
     readonly chatSend: "chat.send";
     readonly chatHistory: "chat.history";
+    readonly agentWait: "agent.wait";
     readonly cronList: "cron.list";
     readonly cronAdd: "cron.add";
     readonly cronUpdate: "cron.update";

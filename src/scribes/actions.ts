@@ -16,6 +16,13 @@ import {
 import type { ScribeHost } from "./host.js";
 import { SCRIBE_RPC } from "./rpc.js";
 import {
+  ScribeQueueFullError,
+  submitScribeRun,
+  type ScribeRunAdmission,
+  type ScribeRunDispatch,
+  type ScribeRunTrigger,
+} from "./scheduler.js";
+import {
   isTurnCreated,
   jobConversationKey,
   type ScribeJob,
@@ -59,12 +66,30 @@ async function classified<T>(run: () => Promise<T>): Promise<T> {
     if (error instanceof ScribeActionError) {
       throw error;
     }
+    if (error instanceof ScribeQueueFullError) {
+      throw queueFullError(error);
+    }
     throw new ScribeActionError(t("sag.scribes.actionFailed"), {
       cause: error,
       gatewayCode: gatewayCodeOf(error),
     });
   }
 }
+
+// The queue's explicit refusal, in the page's words, not the generic action failure.
+function queueFullError(error: ScribeQueueFullError): ScribeActionError {
+  return new ScribeActionError(
+    t("sag.scribes.queue.full", { limit: String(error.queueLimit) }),
+    { cause: error },
+  );
+}
+
+/** How a run was requested, and which scribe/agent it belongs to for the run history. */
+export type ScribeRunOptions = {
+  trigger?: ScribeRunTrigger;
+  scribeId?: string;
+  agentId?: string;
+};
 
 /**
  * The scribe's conversation, ready for a message or an automation: its existing session (restored
@@ -135,12 +160,23 @@ async function declareScribe(
     await turnOffScribe(host, job);
   }
   const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
+  // Host-level serialization: an automation created by this page runs only while the Gateway is
+  // idle, so a scheduled trigger cannot overlap an active turn. An explicit false is the owner's
+  // choice and is carried over untouched; anything else gets the safe default.
+  const savedIdleOnly = declaration.saved?.job.idleOnly;
+  const idleOnly =
+    savedIdleOnly === false || keep?.idleOnly === false
+      ? false
+      : true;
   const definition = {
     name: scribeAutomationName(scribe),
     sessionKey,
     sessionTarget: SCRIBE_SESSION_TARGET,
     enabled,
     schedule: declaration.schedule,
+    // Omitting the field on an update/keep leaves an explicit false in place; a new automation
+    // and one without a stored choice both get the default.
+    ...(idleOnly ? { idleOnly: true } : {}),
   };
   const result = keep
     ? await host.request(SCRIBE_RPC.cronUpdate, {
@@ -183,17 +219,19 @@ export async function startScribe(
   setup: ScribeSetup,
   text: string,
   attempt: string,
-) {
+  options: ScribeRunOptions = {},
+): Promise<ScribeRunAdmission | undefined> {
   return classified(async () => {
+    const trigger = options.trigger ?? "automatic";
     if (setup.mode === "once") {
-      const sessionKey = await conversation(host, snapshot, agentId);
-      await host.request(SCRIBE_RPC.chatSend, {
-        sessionKey,
+      const admission = submitScribeRun({
+        scribeId: snapshot.scribe.id,
         agentId,
-        message: text,
-        idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+        trigger,
+        task: ({ dispatched }) =>
+          sendOnceRun(host, snapshot, agentId, text, attempt, dispatched),
       });
-      return;
+      return settleAdmission(admission);
     }
     const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
     if (!expr) {
@@ -203,14 +241,51 @@ export async function startScribe(
       schedule: { kind: "cron", expr, tz: setup.timezone },
       runMessage: text,
     });
-    if (job?.enabled) {
-      try {
-        await runScribeNow(host, job);
-      } catch {
-        throw new ScribeActionError(t("sag.scribes.firstRunFailed"));
+    if (!job?.enabled) {
+      return undefined;
+    }
+    try {
+      return await requestScribeRun(host, job, snapshot.scribe.id, agentId, trigger);
+    } catch (error) {
+      if (error instanceof ScribeQueueFullError) {
+        throw queueFullError(error);
       }
+      throw new ScribeActionError(t("sag.scribes.firstRunFailed"));
     }
   });
+}
+
+// A started run's admission settles at dispatch; a queued or skipped one is already settled.
+async function settleAdmission(admission: ScribeRunAdmission): Promise<ScribeRunAdmission> {
+  if (admission.dispatched) {
+    await admission.dispatched;
+  }
+  return admission;
+}
+
+// Send a once scribe's prompt and, when the Gateway reports a run id, wait for that turn to end
+// so the queue does not start another scribe alongside it.
+async function sendOnceRun(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  agentId: string,
+  text: string,
+  attempt: string,
+  dispatched: ScribeRunDispatch["dispatched"],
+) {
+  const sessionKey = await conversation(host, snapshot, agentId);
+  const answer = await host.request(SCRIBE_RPC.chatSend, {
+    sessionKey,
+    agentId,
+    message: text,
+    idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+  });
+  dispatched();
+  const runId =
+    isRecord(answer) && typeof answer.runId === "string" ? answer.runId : undefined;
+  if (runId) {
+    await waitForAgentRun(host, runId);
+  }
 }
 
 /** The run message a repair or update keeps: the job's own, an unedited earlier one upgraded. */
@@ -287,19 +362,73 @@ function savedOptions(job: ScribeJob) {
 // What a refused run means for the operator, by the scheduler's reason.
 const RUN_REFUSALS = new Set(["stopped", "disabled", "ownerless", "invalid-spec"]);
 
+// A run can take up to the scheduler's 60-minute ceiling; stop waiting just after it.
+const SCRIBE_RUN_WAIT_LIMIT_MS = 65 * 60_000;
+const SCRIBE_RUN_POLL_MS = 3_000;
+const AGENT_WAIT_TIMEOUT_MS = 30_000;
+const SCRIBE_DECLARATION_PREFIX = "knowledge:scribe:";
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// The scribe id a job belongs to, for queue deduplication and history.
+function scribeIdFromJob(job: ScribeJob): string {
+  return job.declarationKey?.startsWith(SCRIBE_DECLARATION_PREFIX)
+    ? job.declarationKey.slice(SCRIBE_DECLARATION_PREFIX.length)
+    : job.id;
+}
+
 /**
- * Run the scribe's automation now, even when it is not due. Rejects unless the scheduler queued
- * or ran it (or one is already running): it can answer `ok` without running.
+ * Admit a run through the module-level scheduler and return once it is dispatched (or queued,
+ * or skipped). The scheduler starts at most one scribe agent turn at a time.
  */
-export function runScribeNow(host: ScribeHost, job: ScribeJob) {
-  return classified(async () => {
-    const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });
-    if (
-      isRecord(answer) &&
-      (answer.enqueued === true || answer.ran === true || answer.reason === "already-running")
-    ) {
-      return;
-    }
+async function requestScribeRun(
+  host: ScribeHost,
+  job: ScribeJob,
+  scribeId: string,
+  agentId: string | undefined,
+  trigger: ScribeRunTrigger,
+): Promise<ScribeRunAdmission> {
+  const admission = submitScribeRun({
+    scribeId,
+    agentId,
+    trigger,
+    task: ({ dispatched }) => dispatchCronRun(host, job, agentId, dispatched),
+  });
+  return settleAdmission(admission);
+}
+
+/**
+ * Request an automation run now, even when it is not due. Rejects unless the scheduler queued or
+ * ran it (or one is already running): it can answer `ok` without running. When the Gateway reports
+ * a run id, the task keeps the scribe slot until that run finishes.
+ */
+export function runScribeNow(
+  host: ScribeHost,
+  job: ScribeJob,
+  options: ScribeRunOptions = {},
+): Promise<ScribeRunAdmission> {
+  return classified(() =>
+    requestScribeRun(
+      host,
+      job,
+      options.scribeId ?? scribeIdFromJob(job),
+      options.agentId,
+      options.trigger ?? "manual",
+    ),
+  );
+}
+
+async function dispatchCronRun(
+  host: ScribeHost,
+  job: ScribeJob,
+  agentId: string | undefined,
+  dispatched: ScribeRunDispatch["dispatched"],
+): Promise<void> {
+  const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });
+  if (
+    !isRecord(answer) ||
+    (answer.enqueued !== true && answer.ran !== true && answer.reason !== "already-running")
+  ) {
     const reason = isRecord(answer) && typeof answer.reason === "string" ? answer.reason : "";
     throw new ScribeActionError(
       t(
@@ -308,7 +437,89 @@ export function runScribeNow(host: ScribeHost, job: ScribeJob) {
           : "sag.scribes.refusals.other",
       ),
     );
-  });
+  }
+  dispatched();
+  if (answer.reason === "already-running") {
+    // Another run of this automation holds the lane; wait for the job to go idle before the next
+    // queued scribe may start.
+    await waitForJobIdle(host, job.id, agentId);
+    return;
+  }
+  if (answer.finished === true) {
+    return;
+  }
+  const runId = typeof answer.runId === "string" ? answer.runId : undefined;
+  if (runId) {
+    await waitForCronRun(host, job.id, runId);
+  }
+}
+
+// Wait for a Gateway-reported manual cron run to reach a terminal entry. Errors mean the host
+// cannot report completion; release the slot rather than wedging the queue.
+async function waitForCronRun(host: ScribeHost, jobId: string, runId: string): Promise<void> {
+  const deadline = Date.now() + SCRIBE_RUN_WAIT_LIMIT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const result = await host.request<{
+        entries?: Array<{ status?: string; completionStatus?: string }>;
+      }>(SCRIBE_RPC.cronRuns, { scope: "job", id: jobId, runId, limit: 1, view: "summary" });
+      const entry = result?.entries?.[0];
+      if (entry && (entry.status !== undefined || entry.completionStatus !== undefined)) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    await sleep(SCRIBE_RUN_POLL_MS);
+  }
+}
+
+// Wait until the job's in-flight marker clears. A job the host does not report is treated as idle.
+async function waitForJobIdle(
+  host: ScribeHost,
+  jobId: string,
+  agentId: string | undefined,
+): Promise<void> {
+  const deadline = Date.now() + SCRIBE_RUN_WAIT_LIMIT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const result = await host.request<{ jobs?: unknown[] }>(SCRIBE_RPC.cronList, {
+        ...(agentId ? { agentId } : {}),
+        includeDisabled: true,
+        limit: 200,
+      });
+      const job = (result?.jobs ?? []).find(
+        (row) => isRecord(row) && row.id === jobId,
+      );
+      if (!isRecord(job) || !isRecord(job.state) || job.state.runningAtMs === undefined) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    await sleep(SCRIBE_RUN_POLL_MS);
+  }
+}
+
+// Wait for a once run's chat turn to end. A host without agent.wait releases the slot immediately.
+async function waitForAgentRun(host: ScribeHost, runId: string): Promise<void> {
+  const deadline = Date.now() + SCRIBE_RUN_WAIT_LIMIT_MS;
+  while (Date.now() < deadline) {
+    let answer: unknown;
+    try {
+      answer = await host.request(SCRIBE_RPC.agentWait, {
+        runId,
+        timeoutMs: AGENT_WAIT_TIMEOUT_MS,
+      });
+    } catch {
+      return;
+    }
+    const status =
+      isRecord(answer) && typeof answer.status === "string" ? answer.status : undefined;
+    if (status !== "timeout" && status !== "pending") {
+      return;
+    }
+  }
 }
 
 /** Disable or enable the automation; rejected if it changed since it was read. */

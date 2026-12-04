@@ -137,9 +137,13 @@ export declare const scheduleWords: (expr: string) => string | undefined;
  */
 type RunWording = {
     access: string;
+    /** Access wording for a scribe that differs from the shared one. */
+    accessFor?: Partial<Record<ScribeId, string>>;
     work?: Partial<Record<ScribeId, string>>;
     counts?: Partial<Record<ScribeId, string>>;
     rules?: Partial<Record<ScribeId, string>>;
+    /** Prefix a missing-external-skill guard to scribes that are not self-contained. */
+    guard?: true;
     amounts?: true;
 };
 /**

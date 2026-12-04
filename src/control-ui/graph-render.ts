@@ -217,11 +217,10 @@ function resolveObservedTarget(canvas: HTMLCanvasElement): Element {
   return last;
 }
 
-/**
- * Label colour for the canvas graph. Canvas cannot inherit CSS colour, so the
- * hand-picked value used to be a fixed dark navy and vanished on dark themes.
- * Resolve it from the nearest painted ancestor's background instead.
- */
+const LABEL_DARK = "#0f172a";
+const LABEL_LIGHT = "#e5e7eb";
+
+/** Luminance heuristic, used only when the canvas's inherited text colour is unreadable. */
 export function labelColorForBackground(background: string): string | null {
   const match = background.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
   if (!match) {
@@ -229,15 +228,39 @@ export function labelColorForBackground(background: string): string | null {
   }
   const [, r, g, b] = match;
   const luminance = (0.2126 * Number(r) + 0.7152 * Number(g) + 0.0722 * Number(b)) / 255;
-  return luminance < 0.5 ? "#e5e7eb" : "#0f172a";
+  return luminance < 0.5 ? LABEL_LIGHT : LABEL_DARK;
 }
 
-function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
-  const dark = "#0f172a";
+/**
+ * The canvas's inherited CSS text colour. Canvas cannot inherit `color` into drawing calls, but
+ * `getComputedStyle(canvas).color` resolves the theme-aware value the surrounding panel uses for
+ * text. Returns it unchanged when it is a resolvable non-transparent rgb/rgba colour.
+ */
+export function labelColorFromTextColor(color: string): string | null {
+  const match = color.match(
+    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i,
+  );
+  if (!match) {
+    return null;
+  }
+  const alpha = match[4] === undefined ? 1 : Number(match[4]);
+  return Number.isFinite(alpha) && alpha > 0.05 ? color.trim() : null;
+}
+
+/**
+ * Resolve the label colour once per resize: prefer the inherited text colour (correct on light
+ * and dark themes, including semi-transparent panels), then fall back to the old background
+ * luminance heuristic when the computed colour is unavailable.
+ */
+export function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
   try {
     const view = canvas.ownerDocument?.defaultView;
     if (!view) {
-      return dark;
+      return LABEL_DARK;
+    }
+    const textColor = labelColorFromTextColor(view.getComputedStyle(canvas).color);
+    if (textColor) {
+      return textColor;
     }
     let element: Element | null = canvas;
     let background = "";
@@ -249,9 +272,9 @@ function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
       }
       element = element.parentElement;
     }
-    return labelColorForBackground(background) ?? dark;
+    return labelColorForBackground(background) ?? LABEL_DARK;
   } catch {
-    return dark;
+    return LABEL_DARK;
   }
 }
 

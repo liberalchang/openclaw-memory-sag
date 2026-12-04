@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import controlUiPlugin from "../src/control-ui/control-ui.js";
 import { enMessages } from "../src/control-ui/i18n/en.js";
 import { zhCnMessages } from "../src/control-ui/i18n/zh-CN.js";
+import { resetScribeSchedulerForTests, submitScribeRun } from "../src/scribes/scheduler.js";
 import {
   CONVERSATIONS_SCHEDULE,
   defaultOptions,
@@ -30,6 +31,14 @@ type World = {
   cronUpdateFails?: boolean;
   cronRunAnswer?: unknown;
 };
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 const assistant = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
 const user = (text: string) => ({ role: "user", content: text });
@@ -327,6 +336,7 @@ async function waitForCards(root: HTMLElement): Promise<void> {
 describe("Scribes Control UI page", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    resetScribeSchedulerForTests();
   });
 
   afterEach(() => {
@@ -356,6 +366,47 @@ describe("Scribes Control UI page", () => {
       expect.objectContaining({ params: expect.objectContaining({ "p.view": "scribes" }) }),
       expect.anything(),
     );
+  });
+
+  it("marks running and queued scribes and shows the queue in run history", async () => {
+    const blocker = deferred();
+    submitScribeRun({
+      scribeId: "conversations",
+      agentId: "main",
+      trigger: "manual",
+      task: () => blocker.promise,
+    });
+    submitScribeRun({
+      scribeId: "granola",
+      agentId: "main",
+      trigger: "manual",
+      task: async () => {},
+    });
+    const mock = createScribesHost();
+    const { root } = mountScribes(mock);
+    await waitForCards(root);
+
+    expect(
+      card(root, "conversations").querySelector(".sag-scribe-queue")?.textContent,
+    ).toBe("Running");
+    expect(card(root, "granola").querySelector(".sag-scribe-queue")?.textContent).toBe(
+      "Queued",
+    );
+
+    root
+      .querySelector<HTMLButtonElement>(
+        ".sag-scribe-card[data-scribe='granola'] [data-action='scribe-select']",
+      )!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-scribe-run-queue[data-queue-state='queued']"),
+      ).not.toBeNull();
+    });
+    expect(root.querySelector(".sag-scribe-run-queue")!.textContent).toContain(
+      "Queued behind conversations",
+    );
+    blocker.resolve();
   });
 
   it("shows the actions each status offers", async () => {

@@ -1,5 +1,6 @@
 import { type ScribeSetup } from "./catalog.js";
 import type { ScribeHost } from "./host.js";
+import { type ScribeRunAdmission, type ScribeRunTrigger } from "./scheduler.js";
 import { type ScribeJob, type ScribeSnapshot } from "./state.js";
 export { needsUpgrade, replacesTurnCreated } from "./state.js";
 /**
@@ -14,13 +15,19 @@ export declare class ScribeActionError extends Error {
         gatewayCode?: string;
     });
 }
+/** How a run was requested, and which scribe/agent it belongs to for the run history. */
+export type ScribeRunOptions = {
+    trigger?: ScribeRunTrigger;
+    scribeId?: string;
+    agentId?: string;
+};
 /**
  * Start a scribe. A once scribe gets the prompt the start dialog shows, as generated or as the
  * operator edited it, in its conversation; `attempt` identifies one start so a retried send is
  * not delivered twice. An ongoing scribe gets its automation, with the run message shown, and its
  * first run is requested unless the automation stays disabled.
  */
-export declare function startScribe(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string, setup: ScribeSetup, text: string, attempt: string): Promise<void>;
+export declare function startScribe(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string, setup: ScribeSetup, text: string, attempt: string, options?: ScribeRunOptions): Promise<ScribeRunAdmission | undefined>;
 /**
  * Repair a scribe so its automation runs again in its own conversation, turned on.
  * - Archived conversation: restore it and turn the automation back on. Archiving turned the
@@ -31,10 +38,11 @@ export declare function startScribe(host: ScribeHost, snapshot: ScribeSnapshot, 
  */
 export declare function repairScribe(host: ScribeHost, snapshot: ScribeSnapshot, job: ScribeJob, agentId: string): Promise<void>;
 /**
- * Run the scribe's automation now, even when it is not due. Rejects unless the scheduler queued
- * or ran it (or one is already running): it can answer `ok` without running.
+ * Request an automation run now, even when it is not due. Rejects unless the scheduler queued or
+ * ran it (or one is already running): it can answer `ok` without running. When the Gateway reports
+ * a run id, the task keeps the scribe slot until that run finishes.
  */
-export declare function runScribeNow(host: ScribeHost, job: ScribeJob): Promise<void>;
+export declare function runScribeNow(host: ScribeHost, job: ScribeJob, options?: ScribeRunOptions): Promise<ScribeRunAdmission>;
 /** Disable or enable the automation; rejected if it changed since it was read. */
 export declare function setScribePaused(host: ScribeHost, job: ScribeJob, paused: boolean): Promise<unknown>;
 /**
