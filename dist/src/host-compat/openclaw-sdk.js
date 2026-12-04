@@ -1,19 +1,24 @@
-async function tryImportSdk(specifier) {
+import { createRequire } from "node:module";
+// Host SDK bindings must be resolved synchronously: the host loads this plugin
+// entry with require(), and a top-level await anywhere in the static graph fails
+// with ERR_REQUIRE_ASYNC_MODULE before any fallback can run. Synchronous optional
+// loading keeps host SDK delegation when available and falls back to the built-in
+// implementations below otherwise. See docs/2026-12-04-memory-sag-require-load-fix.md.
+const requireSdk = createRequire(import.meta.url);
+function tryRequireSdk(specifier) {
     try {
-        return (await import(specifier));
+        return requireSdk(specifier);
     }
     catch {
         return undefined;
     }
 }
-const [hostPluginEntry, hostFeaturePlugin, hostFeatureContract, hostToolPlugin, hostResourceProfile, hostRouting,] = await Promise.all([
-    tryImportSdk("openclaw/plugin-sdk/plugin-entry"),
-    tryImportSdk("openclaw/plugin-sdk/feature-plugin"),
-    tryImportSdk("openclaw/plugin-sdk/feature-contract"),
-    tryImportSdk("openclaw/plugin-sdk/tool-plugin"),
-    tryImportSdk("openclaw/plugin-sdk/resource-profile"),
-    tryImportSdk("openclaw/plugin-sdk/routing"),
-]);
+const hostPluginEntry = tryRequireSdk("openclaw/plugin-sdk/plugin-entry");
+const hostFeaturePlugin = tryRequireSdk("openclaw/plugin-sdk/feature-plugin");
+const hostFeatureContract = tryRequireSdk("openclaw/plugin-sdk/feature-contract");
+const hostToolPlugin = tryRequireSdk("openclaw/plugin-sdk/tool-plugin");
+const hostResourceProfile = tryRequireSdk("openclaw/plugin-sdk/resource-profile");
+const hostRouting = tryRequireSdk("openclaw/plugin-sdk/routing");
 export const toolPluginMetadataSymbol = hostToolPlugin?.toolPluginMetadataSymbol ?? Symbol.for("openclaw.toolPluginMetadata");
 /** Wrap plugin entry metadata, delegating to OpenClaw SDK when present. */
 export function definePluginEntry(entry) {

@@ -17,7 +17,7 @@ Evidence-backed structured memory (`Vault`) and user-level shared external docum
 - **Native Bilingual Control UI (`zh-CN` / `en`)**:
   - Read-only Vault inspector (all mutations route safely via Ask Agent), Library drag-drop upload + segmented preview + one-click **Crystallize to Knowledge Page**, Search trace explorer, local Explore graph, Scribes cards, live Settings editor (API keys masked write-only), Maintenance panel, and Session Activity sidebar.
 
-## Phase 2 (v0.2.0)
+## Phase 2 (v0.2.x)
 
 Phase 2 aligns the plugin with much of the OpenClaw `knowledge` surface and adds a local Explore graph. No new dependencies were introduced.
 
