@@ -74,7 +74,7 @@ openclaw config set plugins.slots.memory memory-lancedb   # 先切回原提供�
 openclaw plugins disable memory-sag
 ```
 
-数据不会被删，仍在 ~/.openclaw/memory-sag/，想彻底清掉需要手动删该目录。
+数据不会被删，仍在状态目录下的 memory-sag/ 里（默认 ~/.openclaw/memory-sag/；若设置过 OPENCLAW_STATE_DIR 则以它为准），想彻底清掉需要手动删该目录。
 
 ---
 ## 3. 技术架构
@@ -106,8 +106,10 @@ openclaw plugins disable memory-sag
 
 ### 3.2 磁盘布局
 
+以下以默认状态目录为例（未设置 OPENCLAW_STATE_DIR 时即 ~/.openclaw）：
+
 ```
-~/.openclaw/memory-sag/
+<状态目录>/memory-sag/
 ├── registry.id                 # 本机唯一标识
 ├── registry.sqlite             # 有哪些 store、各自状态
 ├── library/
@@ -304,12 +306,13 @@ Agent 会落成 Claim 并挂证据；之后搜型号能带出处返回。
 
 ## 9. 路径速查
 
+路径都相对于 OpenClaw 的状态目录（默认 `~/.openclaw`，若设置过环境变量 `OPENCLAW_STATE_DIR` 则以它为准）：
+
 | 内容 | 路径 |
 |---|---|
-| 数据根 | ~/.openclaw/memory-sag/ |
-| 某个 store 的库 | ~/.openclaw/memory-sag/stores/<storeKey>-<hash>/ |
-| 共享资料库 | ~/.openclaw/memory-sag/library/ |
-| 运行时装的那份 | ~/.openclaw/extensions/memory-sag/dist/ |
-| 源码仓库 | /Volumes/E/libercode/openclaw-memory-sag |
+| 数据根 | `<状态目录>/memory-sag/` |
+| 某个 store 的库 | `<状态目录>/memory-sag/stores/<storeKey>-<hash>/` |
+| 共享资料库 | `<状态目录>/memory-sag/library/` |
+| 插件安装位置 | `<状态目录>/extensions/memory-sag/` |
 
-> 改代码只在源码仓库改，npm run build 后把 dist/ 同步到扩展目录，再重载插件才生效。
+> 确认自己的状态目录：`openclaw doctor` 输出里的 `Shared state root` 就是它，也可以直接看环境变量 `OPENCLAW_STATE_DIR`。备份时整体拷走 `memory-sag/` 即可，它不依赖数据库以外的任何位置。
