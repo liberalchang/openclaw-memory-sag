@@ -53,6 +53,11 @@ export type StoresOptions = {
   registry?: RegistryClient;
   createStoreClient?: StoreClientFactory;
   libraryClient?: LibraryClientLike;
+  /**
+   * Diagnostic hook for a subscriber that throws. Change events are delivered from
+   * worker `message` handlers, so listener failures must never escape `emitChanged`.
+   */
+  onChangeListenerError?: (error: unknown, event: StoresChangedEvent) => void;
 };
 
 export type CutoverInput = {
@@ -108,6 +113,9 @@ export class Stores {
   private libraryChangedUnsub: (() => void) | undefined;
   private createStoreClient: StoreClientFactory | undefined;
   private changeListeners = new Set<(event: StoresChangedEvent) => void>();
+  private readonly onChangeListenerError:
+    | ((error: unknown, event: StoresChangedEvent) => void)
+    | undefined;
 
   private cutoverGate: Promise<void> | null = null;
   private cutoverMutex: Promise<void> = Promise.resolve();
@@ -119,6 +127,7 @@ export class Stores {
     this.config = options.config;
     this.agentToStore = buildAgentStoreMap(options.config.stores);
     this.createStoreClient = options.createStoreClient;
+    this.onChangeListenerError = options.onChangeListenerError;
 
     const sdkUrls = options.sdkUrls ?? resolvePluginWorkerSdkUrls(import.meta.url);
     this.registry =
@@ -164,7 +173,17 @@ export class Stores {
 
   private emitChanged(event: StoresChangedEvent): void {
     for (const listener of this.changeListeners) {
-      listener(event);
+      try {
+        listener(event);
+      } catch (error) {
+        // Service-worker message handlers call this synchronously; an exception here
+        // would become an uncaught exception and kill the gateway process.
+        try {
+          this.onChangeListenerError?.(error, event);
+        } catch {
+          /* Diagnostics must never escape a worker message handler. */
+        }
+      }
     }
   }
 

@@ -47,6 +47,7 @@ export class Stores {
     libraryChangedUnsub;
     createStoreClient;
     changeListeners = new Set();
+    onChangeListenerError;
     cutoverGate = null;
     cutoverMutex = Promise.resolve();
     disposed = false;
@@ -56,6 +57,7 @@ export class Stores {
         this.config = options.config;
         this.agentToStore = buildAgentStoreMap(options.config.stores);
         this.createStoreClient = options.createStoreClient;
+        this.onChangeListenerError = options.onChangeListenerError;
         const sdkUrls = options.sdkUrls ?? resolvePluginWorkerSdkUrls(import.meta.url);
         this.registry =
             options.registry ??
@@ -94,7 +96,19 @@ export class Stores {
     }
     emitChanged(event) {
         for (const listener of this.changeListeners) {
-            listener(event);
+            try {
+                listener(event);
+            }
+            catch (error) {
+                // Service-worker message handlers call this synchronously; an exception here
+                // would become an uncaught exception and kill the gateway process.
+                try {
+                    this.onChangeListenerError?.(error, event);
+                }
+                catch {
+                    /* Diagnostics must never escape a worker message handler. */
+                }
+            }
         }
     }
     /** Resolve the configured `storeKey` for an `agentId`, defaulting to `"default"`. */

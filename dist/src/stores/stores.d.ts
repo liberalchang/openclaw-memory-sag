@@ -41,6 +41,11 @@ export type StoresOptions = {
     registry?: RegistryClient;
     createStoreClient?: StoreClientFactory;
     libraryClient?: LibraryClientLike;
+    /**
+     * Diagnostic hook for a subscriber that throws. Change events are delivered from
+     * worker `message` handlers, so listener failures must never escape `emitChanged`.
+     */
+    onChangeListenerError?: (error: unknown, event: StoresChangedEvent) => void;
 };
 export type CutoverInput = {
     stores: Record<string, NamedStoreConfig>;
@@ -69,6 +74,7 @@ export declare class Stores {
     private libraryChangedUnsub;
     private createStoreClient;
     private changeListeners;
+    private readonly onChangeListenerError;
     private cutoverGate;
     private cutoverMutex;
     private disposed;
