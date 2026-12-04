@@ -4,11 +4,14 @@ import { bindLocale } from "../src/control-ui/i18n/index.js";
 import {
   checkRunMessage,
   defaultOptions,
+  MEMORY_SCHEDULE,
   rescheduledRunMessage,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
   RUN_WORDINGS,
   runPrompt,
+  SCHEDULE_CHOICES,
+  scheduleWords,
   SCRIBES,
   scribeById,
   scribeLabel,
@@ -67,6 +70,35 @@ describe("scribes catalog", () => {
     expect(memory).toContain("- Memory files: MEMORY.md and the Dreaming diary (DREAMS.md).");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).not.toMatch(/Run message|automations tool/);
+  });
+
+  it("schedules the Memory scribe for ongoing incremental sync", () => {
+    const memory = scribeById("memory")!;
+    expect(memory.modes).toEqual(["once", "ongoing"]);
+    expect(defaultOptions("memory")).toEqual({
+      sources: ["memory-md", "daily-notes"],
+      schedule: MEMORY_SCHEDULE,
+    });
+    expect(MEMORY_SCHEDULE).toBe("15 4 * * *");
+    expect(SCHEDULE_CHOICES.memory).toEqual([MEMORY_SCHEDULE]);
+    expect(scheduleWords(MEMORY_SCHEDULE)).toBe("daily at 4:15 AM");
+
+    const ongoing = runPrompt(
+      scribeSetup("memory", "ongoing", defaultOptions("memory"), "UTC"),
+    );
+    expect(ongoing).toContain("Each scheduled run re-reads these files");
+    expect(ongoing).toContain("sag_search");
+    expect(ongoing).toMatch(/idempotent/i);
+    expect(ongoing).toMatch(/saved and how many were skipped/i);
+    expect(checkRunMessage("memory", ongoing)).toEqual({
+      state: "current",
+      options: defaultOptions("memory"),
+    });
+
+    const once = setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"));
+    expect(once).toContain("sag_search");
+    expect(once).toMatch(/idempotent/i);
+    expect(once).toContain("Never change Memory files.");
   });
 
   it("moves a generated consolidation run message to the new schedule's run amounts", () => {

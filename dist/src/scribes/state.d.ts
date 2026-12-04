@@ -105,9 +105,8 @@ export type ScribeSnapshot = {
         morePossible: boolean;
     };
     /**
-     * Set when a completed run's saves could not be counted: this plugin's `session_activity`
-     * output does not expose the per-run write projection the official page used. Task 6b may hide
-     * the saves line when this is set instead of showing "Couldn't check what was saved".
+     * Set when a completed run's saves could not be counted from either its `session_activity`
+     * write rows or a record-total difference captured around the run.
      */
     savedRecordsUnavailable?: true;
     /** How the automation's run message compares with the one Knowledge generates now. */

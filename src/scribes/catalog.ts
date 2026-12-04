@@ -27,7 +27,7 @@ export type ScribeOptions = {
   granola: { meetings: GranolaMeetings; since: GranolaSince; schedule?: string };
   /** `sent` also lists threads with mail the owner sent, not only mail they received. */
   mail: { since: MailSince; sent: boolean; schedule?: string };
-  memory: { sources: MemorySource[] };
+  memory: { sources: MemorySource[]; schedule?: string };
   /**
    * `userToken` also reads the channels the owner's Slack user token can access; `dms` also reads
    * direct messages and group DMs.
@@ -81,6 +81,8 @@ export type ScribeDefinition = {
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
 export const CONVERSATIONS_SCHEDULE = "0 4 * * *";
+/** Schedule an ongoing Memory scribe uses: daily at 4:15 AM, after that day's conversations run. */
+export const MEMORY_SCHEDULE = "15 4 * * *";
 /** Schedule an ongoing Granola scribe uses: weekdays at 10 AM, 2 PM and 6 PM. */
 export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 /** Schedule an ongoing Slack scribe uses: weekdays at 9:30 AM, 1:30 PM and 5:30 PM. */
@@ -138,7 +140,7 @@ export const SCRIBES: readonly ScribeDefinition[] = [
     skill: "sag-ingest",
     icon: "brain",
     tone: "amber",
-    modes: ["once"],
+    modes: ["once", "ongoing"],
   },
   {
     id: "slack",
@@ -190,7 +192,10 @@ export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
     mail: { since: "7d", sent: true, schedule: MAIL_SCHEDULE },
-    memory: { sources: ["memory-md", "daily-notes"] },
+    memory: {
+      sources: ["memory-md", "daily-notes"],
+      schedule: MEMORY_SCHEDULE,
+    },
     slack: { since: "7d", userToken: false, dms: false, schedule: SLACK_SCHEDULE },
   };
   return defaults[id];
@@ -214,6 +219,7 @@ const SCHEDULE_WORDS: Record<string, string> = {
   [REVIEW_WEEKLY_SCHEDULE]: "weekly, Sundays at 3:45 AM",
   [REVIEW_NIGHTLY_SCHEDULE]: "nightly at 3:45 AM",
   [CONVERSATIONS_SCHEDULE]: "daily at 4:00 AM",
+  [MEMORY_SCHEDULE]: "daily at 4:15 AM",
   [GRANOLA_SCHEDULE]: "weekdays at 10:00 AM, 2:00 PM and 6:00 PM",
   [SLACK_SCHEDULE]: "weekdays at 9:30 AM, 1:30 PM and 5:30 PM",
   [MAIL_SCHEDULE]: "weekdays at 8:00 AM, 12:00 PM and 4:00 PM",
@@ -265,6 +271,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   "claim-consolidation": [REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE],
   conversations: [CONVERSATIONS_SCHEDULE],
+  memory: [MEMORY_SCHEDULE],
   granola: [GRANOLA_SCHEDULE],
   mail: [MAIL_SCHEDULE],
 };
@@ -314,7 +321,14 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [`Memory files: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+    return [
+      `Memory files: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`,
+      ...(setup.mode === "ongoing"
+        ? [
+            "Each scheduled run re-reads these files and syncs only items that are not already stored; repeat runs are idempotent.",
+          ]
+        : []),
+    ];
   }
   if ("sent" in options) {
     return [
@@ -354,7 +368,7 @@ const PURPOSE: Record<ScribeId, string> = {
     "This scribe reads the owner's Granola meetings through the Granola plugin and turns each one into a meeting page, updated people and project pages, and the decisions and commitments in it.",
   mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
   memory:
-    "This scribe reads the Memory files and saves the durable facts, preferences, commitments and lessons in them to this plugin's memory store. The Memory files themselves are left unchanged.",
+    "This scribe keeps this plugin's memory store in sync with the Memory files: each run reads them again and saves the durable facts, preferences, commitments and lessons that are not already stored, so the store is updated incrementally and repeat runs are idempotent. The Memory files themselves are left unchanged.",
   slack:
     "This scribe reads Slack channels through the Slack plugin's message actions and saves the decisions, commitments and project news discussed there to Knowledge, keeping the people and projects in them up to date.",
 };
@@ -371,7 +385,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the sag-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the sag-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Follow "Learn from Memory" in the "Scribe runs" section of the sag-ingest skill, for the Memory files in the settings. Never change Memory files. If you read 0 files or find 0 durable items, report exactly that with 0 counts; never invent content.',
+    'Follow "Learn from Memory" in the "Scribe runs" section of the sag-ingest skill, for the Memory files in the settings. Every run must be idempotent: before saving each durable item, call sag_search to check whether it is already stored, and skip it when it is (sag_records reads a hit in full). Save new items with sag_remember, citing the file path and line; publish related pages, claims and relationships together with sag_publish_batch. Report how many items were saved and how many were skipped as already saved. Read only the files the settings name. Never change Memory files. If you read 0 files or find 0 durable items, report exactly that with 0 counts; never invent content.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the sag-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };

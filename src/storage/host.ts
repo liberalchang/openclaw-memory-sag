@@ -452,6 +452,10 @@ export class StorageHost {
       const scope = partitionKey(access.scope);
       this.recordActivityRow(access, "remember", `Remembered ${out.recordIds.length} claim(s)`, {
         recordIds: out.recordIds,
+        // Items that already existed are skipped on a rerun; only these were newly saved.
+        savedRecordIds: out.rememberItems
+          .filter((item) => !item.duplicateOf)
+          .map((item) => item.id),
       });
       await this.syncIndex(access);
       this.emitChanged(scope, "remember", { recordIds: out.recordIds });

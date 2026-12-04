@@ -11,6 +11,8 @@ import {
 } from "./catalog.js";
 import type { ScribeRequest } from "./host.js";
 import { SCRIBE_RPC } from "./rpc.js";
+import { resolveSavedRecords } from "./saved-records.js";
+import { scribeRunHistory, type ScribeQueueEntry } from "./scheduler.js";
 import { isRecord } from "./util.js";
 
 export type ScribeStatus =
@@ -109,9 +111,8 @@ export type ScribeSnapshot = {
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   /**
-   * Set when a completed run's saves could not be counted: this plugin's `session_activity`
-   * output does not expose the per-run write projection the official page used. Task 6b may hide
-   * the saves line when this is set instead of showing "Couldn't check what was saved".
+   * Set when a completed run's saves could not be counted from either its `session_activity`
+   * write rows or a record-total difference captured around the run.
    */
   savedRecordsUnavailable?: true;
   /** How the automation's run message compares with the one Knowledge generates now. */
@@ -451,6 +452,36 @@ async function latestRunResult(
   return result && { result, at, run };
 }
 
+/** How long after a run's result message its activity rows may still land. */
+const RESULT_SETTLE_MS = 60_000;
+/** Slack allowed between a dispatched run's scheduler entry and its Gateway run timestamp. */
+const RUN_MATCH_SLACK_MS = 60_000;
+
+/**
+ * A completed run started from this page whose record total was captured before dispatch. It is
+ * the fallback source for saves when the run's `session_activity` rows cannot be projected.
+ */
+function measuredRunEntry(
+  scribeId: string,
+  agentId: string,
+  resultAt: number | undefined,
+): ScribeQueueEntry | undefined {
+  return scribeRunHistory(scribeId, agentId).find((entry) => {
+    if (entry.state !== "succeeded" || entry.recordTotalBefore === undefined) {
+      return false;
+    }
+    // Without a result timestamp the newest measured run is the best available match.
+    if (resultAt === undefined || entry.startedAt === undefined) {
+      return true;
+    }
+    const finishedAt = entry.finishedAt ?? entry.startedAt;
+    return (
+      resultAt >= entry.startedAt - RUN_MATCH_SLACK_MS &&
+      resultAt <= finishedAt + RUN_MATCH_SLACK_MS
+    );
+  });
+}
+
 /** Load every scribe's conversation, automation and last status line for one agent. */
 export async function loadScribes(
   host: ScribeReader,
@@ -472,16 +503,38 @@ export async function loadScribes(
         ? parseScribeResult(messages, isRunMessage)
         : { result: said, index: resultIndex };
       let result = answer.result;
+      // Where the answer came from, for counting the run's own writes.
+      let resultAt: number | undefined;
+      let activitySessionKey: string | undefined;
+      let activitySinceMs: number | undefined;
+      let activityUntilMs: number | undefined;
       // A run of a `current` job answers in its own session; it supersedes the conversation's
       // answer unless a message was sent after it began.
       const run =
         job && session ? await latestRunResult(host, job, session.key, agentId) : undefined;
       if (run) {
         result = run.result;
+        resultAt = run.at;
+        const runStart = run.run?.runAtMs ?? run.run?.ts ?? run.at;
+        // A `current` job runs in a fresh child session named by the run; without that key the
+        // conversation's activity would not be this run's, so an absent key stays unknown.
+        const runsInConversation = job?.sessionTarget !== SCRIBE_SESSION_TARGET;
+        activitySessionKey =
+          run.run?.sessionKey ?? (runsInConversation ? session?.key : undefined);
+        activitySinceMs = runStart;
+        if (run.run?.durationMs !== undefined) {
+          activityUntilMs = runStart + run.run.durationMs;
+        }
         const sentAt = messageTime(messages[sentIndex]);
         if (sentAt === undefined || run.at > sentAt) {
           current = run.result;
         }
+      } else if (answer.index >= 0) {
+        resultAt = messageTime(messages[answer.index]);
+        const promptIndex = lastSent(messages.slice(0, answer.index));
+        activitySessionKey = session?.key;
+        activitySinceMs = promptIndex >= 0 ? messageTime(messages[promptIndex]) : undefined;
+        activityUntilMs = resultAt !== undefined ? resultAt + RESULT_SETTLE_MS : undefined;
       }
       const snapshot: ScribeSnapshot = {
         scribe,
@@ -490,8 +543,21 @@ export async function loadScribes(
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (session && (result?.state === "done" || result?.state === "on")) {
-        // This plugin cannot project a run's writes from `session_activity`; keep the state honest.
-        snapshot.savedRecordsUnavailable = true;
+        const measured = measuredRunEntry(scribe.id, agentId, resultAt);
+        const savedRecords = await resolveSavedRecords(host, {
+          agentId,
+          activitySessionKey,
+          activitySinceMs: activitySinceMs ?? measured?.startedAt,
+          activityUntilMs: activityUntilMs ?? measured?.finishedAt,
+          recordTotalBefore: measured?.recordTotalBefore,
+          recordTotalAfter: measured?.recordTotalAfter,
+        });
+        if (savedRecords) {
+          snapshot.savedRecords = savedRecords;
+        } else {
+          // Neither this run's activity rows nor a before/after total could be read.
+          snapshot.savedRecordsUnavailable = true;
+        }
       }
       if (job?.payload?.message !== undefined) {
         snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);

@@ -41,6 +41,47 @@ export declare function recordLifecycleFields(metadata: Record<string, unknown>)
     mergedInto?: string;
     mergedFrom?: string[];
 };
+/** A Vault record as the records summaries read it; migrated records may miss fields. */
+export type RecordOutputSource = {
+    id?: unknown;
+    title?: unknown;
+    kind?: unknown;
+    type?: unknown;
+    path?: unknown;
+    lifecycle?: unknown;
+    revision?: unknown;
+    hash?: unknown;
+    metadata?: unknown;
+    body?: unknown;
+};
+/**
+ * Project every field the `records` and `records_detail` contracts require the same way. Older
+ * or migrated records can miss metadata timestamps or carry malformed values, and a missing
+ * required field would fail the host's output-schema check; each field falls back to a value of
+ * its contract type. Timestamps prefer `recorded_at`, then `created_at`, then `updated_at`, and
+ * are always strings.
+ */
+export declare function recordOutputFields(record: RecordOutputSource): {
+    supersededBy?: string;
+    mergedInto?: string;
+    mergedFrom?: string[];
+    dueAt?: string | undefined;
+    occurredAt?: string | undefined;
+    assertionOrigin?: string | undefined;
+    claimKind?: string | undefined;
+    id: string;
+    title: string;
+    kind: "page" | "claim" | "relationship";
+    type: string;
+    path: string;
+    lifecycle: string;
+    revision: number;
+    hash: string;
+    updatedAt: string;
+    recordedAt: string;
+    aliases: string[];
+    tags: string[];
+};
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,

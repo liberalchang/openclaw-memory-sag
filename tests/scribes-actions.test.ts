@@ -96,6 +96,7 @@ describe("start scribe", () => {
       surface: "plugin-dock",
     });
     expect(calls).toEqual([
+      { method: "memory-sag.scribes.recordTotal", params: { agentId: "main" } },
       {
         method: "chat.send",
         params: {
@@ -189,6 +190,10 @@ describe("start scribe", () => {
       },
     });
     expect(calls[1]).toEqual({
+      method: "memory-sag.scribes.recordTotal",
+      params: { agentId: "main" },
+    });
+    expect(calls[2]).toEqual({
       method: "chat.send",
       params: {
         sessionKey: "s-old",
@@ -217,7 +222,11 @@ describe("start scribe", () => {
     );
     await startScribe(hostWith(request, vi.fn(async () => "s-1")), snapshot(), "main", setup, "RUN MESSAGE", "a3");
 
-    expect(calls.map((call) => call.method)).toEqual(["cron.add", "cron.run"]);
+    expect(calls.map((call) => call.method)).toEqual([
+      "cron.add",
+      "memory-sag.scribes.recordTotal",
+      "cron.run",
+    ]);
     expect(calls[0]!.params).toEqual({
       delivery: { mode: "none" },
       failureAlert: { after: 2 },
@@ -231,7 +240,11 @@ describe("start scribe", () => {
       declarationKey: "knowledge:scribe:conversations",
       payload: { toolsAllow: ["*"], kind: "agentTurn", message: "RUN MESSAGE" },
     });
-    expect(calls[1]).toEqual({ method: "cron.run", params: { id: "job-1", mode: "force" } });
+    expect(calls[1]).toEqual({
+      method: "memory-sag.scribes.recordTotal",
+      params: { agentId: "main" },
+    });
+    expect(calls[2]).toEqual({ method: "cron.run", params: { id: "job-1", mode: "force" } });
   });
 
   it("updates the conversation's existing automation instead of creating another", async () => {
@@ -272,7 +285,11 @@ describe("start scribe", () => {
         expectedConfigRevision: "rev-2",
       },
     });
-    expect(calls[1]).toEqual({ method: "cron.run", params: { id: "job-2", mode: "force" } });
+    expect(calls[1]).toEqual({
+      method: "memory-sag.scribes.recordTotal",
+      params: { agentId: "main" },
+    });
+    expect(calls[2]).toEqual({ method: "cron.run", params: { id: "job-2", mode: "force" } });
   });
 
   it("rejects an ongoing start without a schedule before writing anything", async () => {
@@ -300,7 +317,11 @@ describe("start scribe", () => {
     await expect(
       startScribe(hostWith(request, vi.fn(async () => "s-1")), snapshot(), "main", setup, "P", "a6"),
     ).rejects.toThrow(/first run wasn’t confirmed/);
-    expect(calls.map((call) => call.method)).toEqual(["cron.add", "cron.run"]);
+    expect(calls.map((call) => call.method)).toEqual([
+      "cron.add",
+      "memory-sag.scribes.recordTotal",
+      "cron.run",
+    ]);
   });
 
   it("classifies a missing conversation key", async () => {
@@ -381,7 +402,10 @@ describe("run now", () => {
   it("sends force mode with the job id", async () => {
     const { request, calls } = recorder(() => ({ enqueued: true }));
     await runScribeNow(hostWith(request), job({ id: "job-9" }));
-    expect(calls).toEqual([{ method: "cron.run", params: { id: "job-9", mode: "force" } }]);
+    expect(calls).toEqual([
+      { method: "memory-sag.scribes.recordTotal", params: {} },
+      { method: "cron.run", params: { id: "job-9", mode: "force" } },
+    ]);
   });
 });
 

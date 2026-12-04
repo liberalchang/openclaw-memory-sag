@@ -22,6 +22,7 @@ import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federate
 import { createScorer } from "./retrieval/scorer.js";
 import { isSchedulable, parseCron } from "./scribes/cron.js";
 import { SCRIBE_SKILL_RPC } from "./scribes/skills.js";
+import { SCRIBE_RECORD_TOTAL_RPC } from "./scribes/rpc.js";
 import { reportScribeSkillProblems, scribeSkillCheckAnswer, } from "./scribes/skills-host.js";
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
@@ -208,6 +209,67 @@ export function recordLifecycleFields(metadata) {
         ...(supersededBy ? { supersededBy } : {}),
         ...(mergedInto ? { mergedInto } : {}),
         ...(mergedFrom.length > 0 ? { mergedFrom } : {}),
+    };
+}
+// First non-empty string in a fallback chain, ignoring absent, blank or non-string values.
+function firstNonEmptyText(...values) {
+    for (const value of values) {
+        if (typeof value === "string" && value.length > 0) {
+            return value;
+        }
+    }
+    return undefined;
+}
+// A string list for a required output field; malformed entries are dropped, not serialized.
+function textList(value) {
+    return Array.isArray(value)
+        ? value.filter((entry) => typeof entry === "string")
+        : [];
+}
+// An optional string output field: only a non-empty string is projected.
+function optionalText(value) {
+    return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+const RECORD_KINDS = new Set(["page", "claim", "relationship"]);
+/**
+ * Project every field the `records` and `records_detail` contracts require the same way. Older
+ * or migrated records can miss metadata timestamps or carry malformed values, and a missing
+ * required field would fail the host's output-schema check; each field falls back to a value of
+ * its contract type. Timestamps prefer `recorded_at`, then `created_at`, then `updated_at`, and
+ * are always strings.
+ */
+export function recordOutputFields(record) {
+    const metadata = record.metadata && typeof record.metadata === "object" && !Array.isArray(record.metadata)
+        ? record.metadata
+        : {};
+    const updatedAt = firstNonEmptyText(metadata.updated_at, metadata.recorded_at, metadata.created_at) ?? "";
+    const recordedAt = firstNonEmptyText(metadata.recorded_at, metadata.created_at, metadata.updated_at) ?? updatedAt;
+    const kind = typeof record.kind === "string" && RECORD_KINDS.has(record.kind)
+        ? record.kind
+        : "page";
+    const revision = typeof record.revision === "number" && Number.isInteger(record.revision) ? record.revision : 0;
+    const claimKind = optionalText(metadata.claim_kind);
+    const assertionOrigin = optionalText(metadata.assertion_origin);
+    const occurredAt = optionalText(metadata.occurred_at);
+    const dueAt = optionalText(metadata.due_at);
+    return {
+        id: typeof record.id === "string" ? record.id : "",
+        title: typeof record.title === "string" ? record.title : "",
+        kind,
+        type: typeof record.type === "string" ? record.type : "",
+        path: typeof record.path === "string" ? record.path : "",
+        lifecycle: typeof record.lifecycle === "string" ? record.lifecycle : "",
+        revision,
+        hash: typeof record.hash === "string" ? record.hash : "",
+        updatedAt,
+        recordedAt,
+        aliases: textList(metadata.aliases),
+        tags: textList(metadata.tags),
+        ...(claimKind ? { claimKind } : {}),
+        ...(assertionOrigin ? { assertionOrigin } : {}),
+        ...(occurredAt ? { occurredAt } : {}),
+        ...(dueAt ? { dueAt } : {}),
+        ...recordLifecycleFields(metadata),
     };
 }
 function normalizeOptionalText(raw) {
@@ -728,27 +790,10 @@ export function createMemorySagService(api, events, options) {
                 return {
                     records: out.records.map((r) => {
                         const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
+                        const body = typeof r.body === "string" ? r.body : "";
                         return {
-                            id: r.id,
-                            title: r.title,
-                            kind: r.kind,
-                            type: r.type,
-                            path: r.path,
-                            lifecycle: r.lifecycle,
-                            revision: r.revision,
-                            hash: r.hash,
-                            updatedAt: r.metadata.updated_at,
-                            recordedAt: r.metadata.recorded_at,
-                            aliases: r.metadata.aliases ?? [],
-                            tags: r.metadata.tags ?? [],
-                            ...(r.metadata.claim_kind ? { claimKind: r.metadata.claim_kind } : {}),
-                            ...(r.metadata.assertion_origin
-                                ? { assertionOrigin: r.metadata.assertion_origin }
-                                : {}),
-                            ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
-                            ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
-                            ...recordLifecycleFields(r.metadata),
-                            excerpt: truncateUtf16Safe(r.body.trim(), 240),
+                            ...recordOutputFields(r),
+                            excerpt: truncateUtf16Safe(body.trim(), 240),
                             hasEvidenceWarning: warnings.length > 0,
                             ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
                         };
@@ -1545,27 +1590,9 @@ export function createMemorySagService(api, events, options) {
                 const page = mapped.slice(offset, offset + limit).map(({ rec: r, prim }) => {
                     const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
                     return {
-                        id: r.id,
-                        title: r.title,
-                        kind: r.kind,
-                        type: r.type,
+                        ...recordOutputFields(r),
                         primitive: prim,
-                        path: r.path,
-                        lifecycle: r.lifecycle,
-                        revision: r.revision,
-                        hash: r.hash,
-                        updatedAt: r.metadata.updated_at,
-                        recordedAt: r.metadata.recorded_at,
-                        aliases: r.metadata.aliases ?? [],
-                        tags: r.metadata.tags ?? [],
-                        ...(r.metadata.claim_kind ? { claimKind: r.metadata.claim_kind } : {}),
-                        ...(r.metadata.assertion_origin
-                            ? { assertionOrigin: r.metadata.assertion_origin }
-                            : {}),
-                        ...(r.metadata.occurred_at ? { occurredAt: r.metadata.occurred_at } : {}),
-                        ...(r.metadata.due_at ? { dueAt: r.metadata.due_at } : {}),
-                        ...recordLifecycleFields(r.metadata),
-                        body: r.body,
+                        body: typeof r.body === "string" ? r.body : "",
                         hasEvidenceWarning: warnings.length > 0,
                         ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
                     };
@@ -2080,6 +2107,15 @@ export function createMemorySagService(api, events, options) {
             return maintenance.runNow();
         },
     };
+    // The Scribes page's before/after fallback: a cheap total for one agent's Store, read without
+    // scanning records. The Gateway method itself is operator.read-scoped.
+    api.registerGatewayMethod?.(SCRIBE_RECORD_TOTAL_RPC, async ({ params }) => {
+        const agentId = params && typeof params === "object" && typeof params.agentId === "string"
+            ? params.agentId
+            : undefined;
+        const status = await handlers.status({}, { source: "service", ...(agentId ? { agentId } : {}) });
+        return { total: status.recordCounts.total, active: status.recordCounts.active };
+    }, { scope: "operator.read" });
     // Register Memory Capability + Learn Contribution + Dual Hooks
     const memoryCapability = {
         providerRuntime: createMemorySagProviderRuntime(stores, federated),

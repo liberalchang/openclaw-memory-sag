@@ -71,7 +71,10 @@ owner's time zone).
 
 The prompt names the Memory files to read: `MEMORY.md`, daily notes
 (`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace.
+agent workspace. Read only those files.
+
+The Memory files change every day, so this scribe runs on a schedule and every
+run must be idempotent:
 
 1. Read only the named files with the host file tools (`ls`, `read`). Never
    write, move or delete a Memory file, and do not run Memory commands.
@@ -79,9 +82,12 @@ agent workspace.
    daily note's date is the item's date unless the text gives another.
    `DREAMS.md` is a diary the dreaming job wrote: import only items it states as
    grounded facts, as `agent_inference` citing the entry; skip reflections.
-3. Before each save, `sag_search` for it and read the existing record with
-   `sag_records`; skip what this plugin already says. Reconcile what changed
-   with `sag_correct`. A rerun then adds nothing new. Save with `sag_remember`,
-   citing the file path and line; use `sag_publish_batch` when several pages,
-   claims and relationships belong together.
-4. Count files read, items saved, already known and skipped.
+3. For each item, first call `sag_search` to check whether it is already stored;
+   when a hit exists, read it with `sag_records` and skip the item. Only new
+   items are saved, so a repeated run adds nothing and reports the stored items
+   as skipped. Reconcile a changed statement with `sag_correct`.
+4. Save new items with `sag_remember`, citing the file path and line; use
+   `sag_publish_batch` when several pages, claims and relationships belong
+   together.
+5. Report files read, items saved, and items skipped because they were already
+   stored. A run that finds nothing new reports 0 saved and the skipped count.

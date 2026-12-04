@@ -176,6 +176,7 @@ export class ScribeScheduler {
                         active.dispatch.resolve();
                     }
                 },
+                entry,
             });
             entry.state = "succeeded";
         }
