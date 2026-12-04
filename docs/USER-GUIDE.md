@@ -232,6 +232,25 @@ memory-sag 是**记忆槽位的所有者**，必须满足宿主三条硬校验�
 
 默认每天 **03:30**（宿主时区）跑一轮：清理过期分片、重建索引、重算锚点、写 Git 提交。可在「设置 → 维护」里手动触发或改时间。
 
+### 4.5 梦境（Dreaming）
+
+梦境不是这个插件实现的，是 OpenClaw 宿主的能力，但**配置归记忆槽位所有者**：宿主读 `plugins.entries.<槽位插件>.config.dreaming`，据此声明每日任务。memory-sag 从 0.2.2 起携带这段配置架构，所以记忆页的「梦境」设置可以正常编辑。
+
+触发方式：宿主声明的一条自动化任务，默认 cron `0 3 * * *`，运行一次做三步——light（去重短期召回）、REM（找模式）、deep（只把达标条目写进 MEMORY.md）。DREAMS.md 是人读的梦境日记。
+
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| enabled | true | 关掉后不再排期 |
+| frequency | 0 3 * * * | 运行频率（cron） |
+| timezone | 空（随宿主时区） | 排期时区 |
+| model | 空（随默认模型） | 跑梦境用哪个模型 |
+| phases.deep.minScore | 0.75 | 进 MEMORY.md 的最低分 |
+| phases.deep.minRecallCount | 3 | 最少被召回次数 |
+| phases.deep.minUniqueQueries | 3 | 最少不同查询数 |
+| storage.mode | separate | 日记写 DREAMS.md 还是附带在报告里 |
+
+想手动跑一次验证，用 `openclaw cron run <jobId> --force`；看结果看 `DREAMS.md` 末尾。
+
 ---
 
 ## 5. 配置速查
