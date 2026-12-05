@@ -547,6 +547,8 @@ export declare const enMessages: {
                 readonly skipSameRunning: "this scribe is already running";
                 readonly skipSameQueued: "this scribe is already queued";
                 readonly skipOtherRunning: "another scribe is running: {scribe}";
+                readonly idleOnlyFallback: "The host idle-only gate refused the scheduled slot; this manual run continued in the scribe conversation.";
+                readonly idleOnlyBlocked: "The host idle-only gate refused the run: {reason}";
                 readonly queuedNotice: "Queued behind {scribe}. It starts automatically when that run finishes.";
                 readonly skippedNotice: "Run skipped: {reason}";
             };
@@ -616,6 +618,7 @@ export declare const enMessages: {
                 readonly disabled: "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.";
                 readonly ownerless: "Couldn’t start the run because the automation no longer has an owner.";
                 readonly "invalid-spec": "Couldn’t start the run because the automation’s schedule isn’t valid.";
+                readonly notIdle: "Couldn’t start the run because the Gateway is busy and this run is idle-only.";
                 readonly other: "Couldn’t start the run.";
             };
             readonly noSaves: "No saves found for this run";

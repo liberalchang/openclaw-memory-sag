@@ -549,6 +549,8 @@ export declare function selectMessages(locale: string): {
                 readonly skipSameRunning: string;
                 readonly skipSameQueued: string;
                 readonly skipOtherRunning: string;
+                readonly idleOnlyFallback: string;
+                readonly idleOnlyBlocked: string;
                 readonly queuedNotice: string;
                 readonly skippedNotice: string;
             };
@@ -618,6 +620,7 @@ export declare function selectMessages(locale: string): {
                 readonly disabled: string;
                 readonly ownerless: string;
                 readonly "invalid-spec": string;
+                readonly notIdle: string;
                 readonly other: string;
             };
             readonly noSaves: string;

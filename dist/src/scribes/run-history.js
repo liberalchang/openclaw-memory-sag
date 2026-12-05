@@ -53,17 +53,26 @@ export function queueSkipReasonText(reason) {
 }
 /** One scheduler-history line: running, queued, skipped or a dispatch failure. */
 export function queueEntryText(entry) {
+    const degraded = entry.degraded
+        ? entry.degraded.kind === "idle-only-chat-fallback"
+            ? t("sag.scribes.queue.idleOnlyFallback")
+            : t("sag.scribes.queue.idleOnlyBlocked", { reason: entry.degraded.hostReason })
+        : "";
     switch (entry.state) {
         case "running":
-            return t("sag.scribes.queue.startedText");
+            return degraded
+                ? `${t("sag.scribes.queue.startedText")} ${degraded}`
+                : t("sag.scribes.queue.startedText");
         case "queued":
             return t("sag.scribes.queue.queuedText", { scribe: entry.queuedBehind ?? "" });
         case "skipped":
             return t("sag.scribes.queue.skippedText", {
                 reason: queueSkipReasonText(entry.skipReason),
             });
-        case "failed":
-            return t("sag.scribes.queue.failedText", { error: entry.error ?? "" });
+        case "failed": {
+            const failed = t("sag.scribes.queue.failedText", { error: entry.error ?? "" });
+            return degraded ? `${failed} ${degraded}` : failed;
+        }
         default:
             return "";
     }

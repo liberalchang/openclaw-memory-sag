@@ -37,6 +37,8 @@ export declare function startScribe(host: ScribeHost, snapshot: ScribeSnapshot, 
  *   was deleted), keeping its schedule, run message and options.
  */
 export declare function repairScribe(host: ScribeHost, snapshot: ScribeSnapshot, job: ScribeJob, agentId: string): Promise<void>;
+/** True when a host refusal reason means the gateway was busy under its idle-only gate. */
+export declare function isIdleOnlyRefusal(reason: string): boolean;
 /**
  * Request an automation run now, even when it is not due. Rejects unless the scheduler queued or
  * ran it (or one is already running): it can answer `ok` without running. When the Gateway reports

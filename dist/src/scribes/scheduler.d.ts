@@ -28,6 +28,11 @@ export type ScribeSkipReason = {
     kind: "same-scribe-queued";
     scribeId: string;
 };
+/** A dispatch that had to change course because the host's idle-only gate refused the run. */
+export type ScribeDegradedReason = {
+    kind: "idle-only-chat-fallback" | "idle-only-blocked";
+    hostReason: string;
+};
 /** One requested or completed scribe run, as the Scribes page reads it. */
 export type ScribeQueueEntry = {
     id: string;
@@ -41,6 +46,8 @@ export type ScribeQueueEntry = {
     finishedAt?: number;
     /** Set when the request was skipped instead of started or queued. */
     skipReason?: ScribeSkipReason;
+    /** Set when the host idle-only gate refused the slot and dispatch changed course. */
+    degraded?: ScribeDegradedReason;
     /** The run this request queued behind, when it waited. */
     queuedBehind?: string;
     /** Human-readable reason, for run history and diagnostics. */

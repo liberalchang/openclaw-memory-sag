@@ -283,6 +283,19 @@ function savedOptions(job) {
 }
 // What a refused run means for the operator, by the scheduler's reason.
 const RUN_REFUSALS = new Set(["stopped", "disabled", "ownerless", "invalid-spec"]);
+// Host reasons that mean the idle-only gate refused the slot, not a broken automation.
+const IDLE_ONLY_REFUSALS = new Set([
+    "not-idle",
+    "idle-only",
+    "idle_only",
+    "busy",
+    "gateway-busy",
+    "active-run",
+]);
+/** True when a host refusal reason means the gateway was busy under its idle-only gate. */
+export function isIdleOnlyRefusal(reason) {
+    return IDLE_ONLY_REFUSALS.has(reason.trim().toLowerCase());
+}
 // A run can take up to the scheduler's 60-minute ceiling; stop waiting just after it.
 const SCRIBE_RUN_WAIT_LIMIT_MS = 65 * 60_000;
 const SCRIBE_RUN_POLL_MS = 3_000;
@@ -325,9 +338,17 @@ async function dispatchCronRun(host, job, agentId, dispatched, entry) {
     // Before the run starts, for the saved-record total fallback in the Scribes page.
     entry.recordTotalBefore = await readRecordTotal(host, agentId ?? job.agentId);
     const answer = await host.request(SCRIBE_RPC.cronRun, { id: job.id, mode: "force" });
+    const reason = isRecord(answer) && typeof answer.reason === "string" ? answer.reason : "";
     if (!isRecord(answer) ||
         (answer.enqueued !== true && answer.ran !== true && answer.reason !== "already-running")) {
-        const reason = isRecord(answer) && typeof answer.reason === "string" ? answer.reason : "";
+        if (isIdleOnlyRefusal(reason)) {
+            if (entry.trigger === "manual") {
+                await dispatchManualIdleFallback(host, job, agentId, entry, reason, dispatched);
+                return;
+            }
+            entry.degraded = { kind: "idle-only-blocked", hostReason: reason };
+            throw new ScribeActionError(t("sag.scribes.refusals.notIdle"));
+        }
         throw new ScribeActionError(t(RUN_REFUSALS.has(reason)
             ? `sag.scribes.refusals.${reason}`
             : "sag.scribes.refusals.other"));
@@ -349,6 +370,37 @@ async function dispatchCronRun(host, job, agentId, dispatched, entry) {
         await waitForCronRun(host, job.id, runId);
         // After the run reached a terminal entry: the record-total fallback for the Scribes page.
         entry.recordTotalAfter = await readRecordTotal(host, agentId ?? job.agentId);
+    }
+}
+// A manual run refused by the host's idle-only gate keeps the slot and runs the same scribe
+// directly in its conversation. Automatic runs never take this path.
+async function dispatchManualIdleFallback(host, job, agentId, entry, hostReason, dispatched) {
+    const sessionKey = job.sessionKey;
+    const message = job.payload?.message;
+    if (!sessionKey || typeof message !== "string" || !message.trim()) {
+        entry.degraded = { kind: "idle-only-blocked", hostReason };
+        throw new ScribeActionError(t("sag.scribes.refusals.notIdle"));
+    }
+    entry.degraded = { kind: "idle-only-chat-fallback", hostReason };
+    const effectiveAgentId = agentId ?? job.agentId;
+    let answer;
+    try {
+        answer = await host.request(SCRIBE_RPC.chatSend, {
+            sessionKey,
+            ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+            message,
+            idempotencyKey: `manual:${entry.id}`,
+        });
+    }
+    catch {
+        entry.degraded = { kind: "idle-only-blocked", hostReason };
+        throw new ScribeActionError(t("sag.scribes.refusals.notIdle"));
+    }
+    dispatched();
+    const runId = isRecord(answer) && typeof answer.runId === "string" ? answer.runId : undefined;
+    if (runId) {
+        await waitForAgentRun(host, runId);
+        entry.recordTotalAfter = await readRecordTotal(host, effectiveAgentId);
     }
 }
 // Wait for a Gateway-reported manual cron run to reach a terminal entry. Errors mean the host
