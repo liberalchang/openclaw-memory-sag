@@ -194,7 +194,10 @@ export async function renderExploreView(
       back,
       el("span", s.exploreFocusTitle || s.exploreFocusId, "sag-explore-breadcrumb-current"),
     );
-    if (!s.exploreFocusId.startsWith("cluster:")) {
+    if (
+      s.exploreFocusMode === "subgraph" &&
+      !s.exploreFocusId.startsWith("cluster:")
+    ) {
       const depthWrap = el("div", undefined, "sag-segmented sag-explore-depth");
       depthWrap.append(el("span", t("sag.explore.depthLabel"), "sag-eyebrow"));
       for (const depth of [1, 2] as const) {
