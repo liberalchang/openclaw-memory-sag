@@ -67,7 +67,9 @@ describe("fitExploreToBudget", () => {
     expect(isPluginJsonValue(payload)).toBe(false);
     const fitted = fitExploreToBudget(payload);
     expect(isPluginJsonValue(fitted)).toBe(true);
-    expect(fitted.degraded).toBeUndefined();
+    expect(fitted.degraded).toBe(true);
+    expect(fitted.degradedReason).toBe("budget_capped");
+    expect(fitted.hint).toBeTruthy();
     expect(fitted.edges.length).toBeLessThan(300);
     expect(fitted.nodes).toHaveLength(200);
   });
@@ -89,5 +91,6 @@ describe("fitExploreToBudget", () => {
     expect(fitted.hint).toBeTruthy();
     expect(fitted.nodes.length).toBeLessThanOrEqual(50);
     expect(fitted.edges).toHaveLength(0);
+    expect((fitted.nodes[0] as { padding?: string[] }).padding).toHaveLength(40);
   });
 });

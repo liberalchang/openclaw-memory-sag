@@ -37,15 +37,33 @@ describe("detectExploreCommunities", () => {
     expect(first.length).toBeGreaterThan(0);
   });
 
+  it("merges every connected node instead of keeping self labels", () => {
+    const nodes = Array.from({ length: 10 }, (_, index) => node(index, 0));
+    const edges = Array.from({ length: 9 }, (_, index) => ({
+      from: `rec-${String(index).padStart(4, "0")}`,
+      to: `rec-${String(index + 1).padStart(4, "0")}`,
+      score: 0.9,
+    }));
+    const communities = detectExploreCommunities(nodes, edges);
+    expect(communities.some((community) => community.id.endsWith(":isolated"))).toBe(false);
+    expect(communities).toHaveLength(1);
+    expect(communities[0]!.memberCount).toBe(10);
+    expect(communities[0]!.internalEdges).toBe(9);
+  });
+
   it("caps the community count at 200 and folds the tail into other", () => {
-    const nodes = Array.from({ length: 520 }, (_, index) => node(index, index));
-    const edges = pairEdges(260);
+    const nodes = Array.from({ length: 420 }, (_, index) => node(index, index));
+    const edges = pairEdges(210);
     const communities = detectExploreCommunities(nodes, edges);
     expect(communities.length).toBeLessThanOrEqual(200);
     const other = communities.find((community) => community.id === "cluster:v:other");
     expect(other).toBeDefined();
-    expect(communities.reduce((total, community) => total + community.memberCount, 0)).toBe(520);
+    expect(other!.internalEdges).toBe(11);
+    expect(communities.reduce((total, community) => total + community.memberCount, 0)).toBe(420);
     expect(new Set(communities.map((community) => community.id)).size).toBe(communities.length);
+    for (const community of communities) {
+      expect(community.degree).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it("buckets isolated nodes", () => {
