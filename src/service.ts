@@ -21,12 +21,18 @@ import {
 import type { ContractInput, ContractOutput, FullOutputContract } from "./contract.js";
 import type { AnchorWarningBadgeOutput } from "./contract.js";
 import { evidenceSnippet, resolveEvidenceTerm } from "./explore/evidence.js";
-import { capExploreEdges, truncateExploreTitles } from "./explore/budget.js";
+import { buildCrossSourceCommunityEdges } from "./explore/community.js";
+import { capExploreEdges, fitExploreToBudget, truncateExploreTitles } from "./explore/budget.js";
 import {
   buildExploreGraph,
-  getExploreNeighbors,
   type ExploreNodeInput,
+  type ExploreSharedTerm,
 } from "./explore/graph.js";
+import type {
+  ExploreEdgeSummary,
+  ExploreExpandedGraph,
+  ExploreOverview,
+} from "./explore/store.js";
 import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import {
   FEATURE_BUDGET,
@@ -41,7 +47,7 @@ import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/
 import { LibraryClient } from "./library/client.js";
 import { Maintenance, type MaintenanceStoreClient } from "./maintenance/index.js";
 import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
-import type { LibraryFileSummary } from "./library/storage.js";
+import type { LibraryExploreOverview, LibraryFileSummary } from "./library/storage.js";
 import { assertSessionKeyForAgent } from "./vault/conversations.js";
 import { registerMemoryIndexHook } from "./memory/index-hook.js";
 import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
@@ -602,6 +608,231 @@ function mergeScoringPatch(
   return merged;
 }
 
+type ExploreScopeValue = "all" | "vault" | "library";
+
+export type ExploreClusterSource = {
+  sourceKind: "vault" | "library";
+  overview: ExploreOverview | LibraryExploreOverview;
+};
+
+type ExploreCommunityView = ExploreOverview["communities"][number];
+
+export type ExploreViewNode = {
+  id: string;
+  sourceKind: "vault" | "library";
+  title: string;
+  degree: number;
+  nodeKind?: "node" | "cluster";
+  memberCount?: number;
+  communityId?: string;
+  topTerms?: string[];
+};
+
+export type ExploreViewEdge = {
+  from: string;
+  to: string;
+  score: number;
+  terms: ExploreSharedTerm[];
+  weight?: number;
+};
+
+export type ExploreGraphViewPayload = {
+  scope: ExploreScopeValue;
+  nodes: ExploreViewNode[];
+  edges: ExploreViewEdge[];
+  total: number;
+  offset: number;
+  nextOffset: number | null;
+  level?: "nodes" | "clusters" | "subgraph";
+  focusId?: string;
+  depth?: number;
+  graphVersion?: number;
+  totalRecords?: number;
+  degraded?: boolean;
+  degradedReason?: "budget_capped" | "graph_indexing" | "stale_cache";
+  hint?: string;
+  [key: string]: unknown;
+};
+
+export function emptyExploreGraph(scope: ExploreScopeValue): ExploreGraphViewPayload {
+  return { scope, nodes: [], edges: [], total: 0, offset: 0, nextOffset: null };
+}
+
+function exploreVisibleRecordCount(overview: ExploreOverview | LibraryExploreOverview): number {
+  return "visibleNodeCount" in overview ? overview.visibleNodeCount : overview.summaryCount;
+}
+
+/**
+ * Merge Vault/Library community layers into one bounded `level: "clusters"`
+ * payload. Both sources share a hard 200-node / 300-edge ceiling; a two-source
+ * `scope: "all"` view keeps the Vault share proportional but never starves the
+ * Library when it has visible communities.
+ */
+export function buildExploreClusterPayload(
+  scope: ExploreScopeValue,
+  sources: ReadonlyArray<ExploreClusterSource>,
+  options: { offset: number; limit: number; maxEdges?: number },
+): ExploreGraphViewPayload {
+  const capNodes = Math.max(
+    1,
+    Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(options.limit)),
+  );
+  const capEdges = Math.max(
+    0,
+    Math.min(FEATURE_BUDGET.maxExploreEdges, Math.floor(options.maxEdges ?? FEATURE_BUDGET.maxExploreEdges)),
+  );
+  const offset = Math.max(0, Math.floor(options.offset));
+  const vault = sources.find((source) => source.sourceKind === "vault");
+  const library = sources.find((source) => source.sourceKind === "library");
+  const vaultCommunities: ExploreCommunityView[] = vault?.overview.communities ?? [];
+  const libraryCommunities: ExploreCommunityView[] = library?.overview.communities ?? [];
+
+  let picked: Array<{
+    sourceKind: "vault" | "library";
+    community: ExploreCommunityView;
+  }>;
+  if (vaultCommunities.length > 0 && libraryCommunities.length > 0) {
+    const total = vaultCommunities.length + libraryCommunities.length;
+    let vaultQuota = Math.min(
+      vaultCommunities.length,
+      Math.max(
+        Math.min(120, capNodes),
+        Math.round(capNodes * (vaultCommunities.length / total)),
+      ),
+    );
+    let libraryQuota = Math.min(libraryCommunities.length, capNodes - vaultQuota);
+    vaultQuota = Math.min(vaultCommunities.length, capNodes - libraryQuota);
+    picked = [
+      ...vaultCommunities
+        .slice(0, vaultQuota)
+        .map((community) => ({ sourceKind: "vault" as const, community })),
+      ...libraryCommunities
+        .slice(0, libraryQuota)
+        .map((community) => ({ sourceKind: "library" as const, community })),
+    ];
+  } else {
+    picked = [
+      ...vaultCommunities
+        .slice(0, capNodes)
+        .map((community) => ({ sourceKind: "vault" as const, community })),
+      ...libraryCommunities
+        .slice(0, capNodes)
+        .map((community) => ({ sourceKind: "library" as const, community })),
+    ];
+  }
+  picked.sort(
+    (a, b) =>
+      b.community.memberCount - a.community.memberCount ||
+      b.community.degree - a.community.degree ||
+      a.community.id.localeCompare(b.community.id),
+  );
+  const page = picked.slice(offset, offset + capNodes);
+  const pageIds = new Set(page.map((entry) => entry.community.id));
+
+  const selectedVault = page
+    .filter((entry) => entry.sourceKind === "vault")
+    .map((entry) => entry.community);
+  const selectedLibrary = page
+    .filter((entry) => entry.sourceKind === "library")
+    .map((entry) => entry.community);
+  const internal = sources.flatMap((source) =>
+    source.overview.edges.map((edge) => ({ ...edge })),
+  );
+  const cross =
+    selectedVault.length > 0 && selectedLibrary.length > 0
+      ? buildCrossSourceCommunityEdges(selectedVault, selectedLibrary, capEdges)
+      : [];
+  const edges = [...internal, ...cross]
+    .filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to))
+    .map((edge) => ({
+      from: edge.from,
+      to: edge.to,
+      score: edge.score,
+      terms: edge.terms.slice(0, 4),
+      weight: edge.weight,
+    }))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.weight - a.weight ||
+        a.from.localeCompare(b.from) ||
+        a.to.localeCompare(b.to),
+    )
+    .slice(0, capEdges);
+
+  const nodes = page.map((entry) => ({
+    id: entry.community.id,
+    sourceKind: entry.sourceKind,
+    title: truncateTitle(entry.community.label),
+    degree: entry.community.degree,
+    nodeKind: "cluster" as const,
+    memberCount: entry.community.memberCount,
+    communityId: entry.community.id,
+    topTerms: entry.community.topTerms.slice(0, 8).map((term) => term.term),
+  }));
+
+  const total = Math.max(
+    sources.reduce((count, source) => count + source.overview.communityCount, 0),
+    picked.length,
+  );
+  const degradedSource = sources.find((source) => source.overview.degraded === true);
+  const payload: ExploreGraphViewPayload = {
+    scope,
+    nodes,
+    edges,
+    total,
+    offset,
+    nextOffset: offset + page.length < total ? offset + page.length : null,
+    level: "clusters",
+    graphVersion: Math.max(
+      0,
+      ...sources.map((source) => source.overview.graphVersion),
+    ),
+    totalRecords: sources.reduce(
+      (count, source) => count + exploreVisibleRecordCount(source.overview),
+      0,
+    ),
+  };
+  if (degradedSource) {
+    payload.degraded = true;
+    payload.degradedReason = degradedSource.overview.degradedReason ?? "stale_cache";
+    if (degradedSource.overview.hint) payload.hint = degradedSource.overview.hint;
+  }
+  return payload;
+}
+
+/** Map one bounded `exploreExpand` result into the `level: "subgraph"` contract shape. */
+export function buildExploreSubgraphPayload(
+  scope: ExploreScopeValue,
+  sourceKind: "vault" | "library",
+  expanded: ExploreExpandedGraph,
+): ExploreGraphViewPayload {
+  const payload: ExploreGraphViewPayload = {
+    scope,
+    nodes: expanded.nodes.map((node) => ({
+      id: node.id,
+      sourceKind,
+      title: truncateTitle(node.title),
+      degree: node.degree,
+    })),
+    edges: expanded.edges.map((edge) => ({
+      from: edge.from,
+      to: edge.to,
+      score: edge.score,
+      terms: edge.terms,
+    })),
+    total: expanded.nodes.length,
+    offset: 0,
+    nextOffset: null,
+    level: "subgraph",
+    focusId: expanded.focusId,
+  };
+  if (expanded.depth !== undefined) {
+    payload.depth = expanded.depth;
+  }
+  return payload;
+}
+
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
@@ -888,6 +1119,55 @@ export function createMemorySagService(
         "Library access denied: caller lacks canReadLibrary=true authorization.",
       );
     }
+  };
+
+  /**
+   * Read both Vault and Library Explore overviews. Small/medium projections
+   * (`summaryCount <= 2000`) are rebuilt synchronously on first read; larger cold
+   * stores return the bounded indexing-degraded view instead of blocking the worker.
+   */
+  const loadExploreOverviews = async (
+    access: VaultAccess,
+    includeVault: boolean,
+    includeLibrary: boolean,
+  ): Promise<{
+    vault: ExploreOverview | null;
+    library: LibraryExploreOverview | null;
+  }> => {
+    let vault: ExploreOverview | null = null;
+    if (includeVault && (await checkStoreExists(access.storeKey))) {
+      vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
+      if (vault.needsReconcile && vault.summaryCount <= 2000) {
+        await runOnStore(access, (client, pinned) =>
+          client.reconcileExploreGraph(pinned, { minScore: 0 }),
+        );
+        vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
+      }
+    }
+
+    let library: LibraryExploreOverview | null = null;
+    if (includeLibrary && access.canReadLibrary === true) {
+      library = await libraryClient.exploreOverview(
+        {
+          storeKey: access.storeKey,
+          agentId: access.agentId,
+          canReadLibrary: true,
+        },
+        access.assertCurrent,
+      );
+      if (library.needsReconcile && library.summaryCount <= 2000) {
+        await libraryClient.reconcileExploreGraph({ canReadLibrary: true }, access.assertCurrent);
+        library = await libraryClient.exploreOverview(
+          {
+            storeKey: access.storeKey,
+            agentId: access.agentId,
+            canReadLibrary: true,
+          },
+          access.assertCurrent,
+        );
+      }
+    }
+    return { vault, library };
   };
 
   const requireWorkspaceToolContext = (
@@ -1589,146 +1869,386 @@ export function createMemorySagService(
         Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(input.limit ?? 100)),
       );
       const minScore = Math.max(0, Math.min(1, input.minScore ?? 0.05));
+      const view = input.view ?? "auto";
 
       const includeVault = scope !== "library";
       const includeLibrary = scope !== "vault" && access.canReadLibrary === true;
-      const storeExists = includeVault ? await checkStoreExists(access.storeKey) : false;
 
-      const nodes: ExploreNodeInput[] = [];
-      if (includeVault && storeExists) {
-        const summaries = await runOnStore(access, (client, pinned) =>
-          client.getExploreSummaries(pinned),
-        );
-        for (const summary of summaries) {
-          nodes.push({
-            id: summary.sourceId,
-            sourceKind: "vault",
-            title: summary.title,
-            terms: summary.terms,
-          });
-        }
-      }
-      if (includeLibrary) {
-        const summaries = await libraryClient.getExploreSummaries(
-          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
-          access.assertCurrent,
-        );
-        for (const summary of summaries) {
-          nodes.push({
-            id: summary.fileId,
-            sourceKind: "library",
-            title: summary.title,
-            terms: summary.terms,
-          });
-        }
-      }
-
-      const graph = buildExploreGraph(nodes, { minScore });
+      const { vault, library } = await loadExploreOverviews(
+        access,
+        includeVault,
+        includeLibrary,
+      );
+      const vaultVisibleCount = vault?.summaryCount ?? 0;
+      const libraryVisibleCount = library?.visibleNodeCount ?? 0;
+      const visibleCount = vaultVisibleCount + libraryVisibleCount;
 
       if (input.id) {
-        const found = graph.nodes.find((node) => node.id === input.id);
-        const neighbors = getExploreNeighbors(graph, input.id).map((neighbor) => ({
-          id: neighbor.id,
-          sourceKind: neighbor.sourceKind,
-          title: truncateTitle(neighbor.title),
-          score: neighbor.score,
-          terms: neighbor.terms.slice(0, FEATURE_BUDGET.maxExploreNeighborTerms),
-        }));
-        return maybeProject(context, "explore", {
-          scope,
-          node: found
-            ? { id: found.id, sourceKind: found.sourceKind, title: truncateTitle(found.title) }
-            : null,
-          neighbors,
-        });
+        const id = input.id;
+        const isCluster = id.startsWith("cluster:");
+        const wantsDepth = input.depth !== undefined;
+        const depth = Math.max(
+          1,
+          Math.min(
+            FEATURE_BUDGET.maxExploreExpandDepth,
+            Math.floor(input.depth ?? 1),
+          ),
+        );
+        const expandLimit = wantsDepth
+          ? FEATURE_BUDGET.maxExploreExpandNodes
+          : 6;
+
+        let expanded: { graph: ExploreExpandedGraph; sourceKind: "vault" | "library" } | null =
+          null;
+        if (includeVault && vault !== null && (!isCluster || id.startsWith("cluster:v:"))) {
+          const graph = await runOnStore(access, (client, pinned) =>
+            client.exploreExpand(pinned, {
+              id,
+              depth: wantsDepth ? depth : 1,
+              limit: expandLimit,
+            }),
+          );
+          if (graph.nodes.length > 0) {
+            expanded = { graph, sourceKind: "vault" };
+          }
+        }
+        if (
+          !expanded &&
+          includeLibrary &&
+          library !== null &&
+          (!isCluster || id.startsWith("cluster:l:"))
+        ) {
+          const graph = await libraryClient.exploreExpand(
+            {
+              id,
+              depth: wantsDepth ? depth : 1,
+              limit: expandLimit,
+              storeKey: access.storeKey,
+              agentId: access.agentId,
+              canReadLibrary: true,
+            },
+            access.assertCurrent,
+          );
+          if (graph.nodes.length > 0) {
+            expanded = { graph, sourceKind: "library" };
+          }
+        }
+
+        if (!wantsDepth && !isCluster) {
+          if (!expanded) {
+            return maybeProject(context, "explore", { scope, node: null, neighbors: [] });
+          }
+          const { graph, sourceKind } = expanded;
+          const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+          const focus = nodesById.get(id);
+          if (!focus) {
+            return maybeProject(context, "explore", { scope, node: null, neighbors: [] });
+          }
+          const neighbors = graph.edges
+            .filter((edge) => edge.from === id || edge.to === id)
+            .flatMap((edge) => {
+              const otherId = edge.from === id ? edge.to : edge.from;
+              const other = nodesById.get(otherId);
+              return other
+                ? [
+                    {
+                      id: other.id,
+                      sourceKind,
+                      title: truncateTitle(other.title),
+                      score: edge.score,
+                      terms: edge.terms.slice(0, FEATURE_BUDGET.maxExploreNeighborTerms),
+                    },
+                  ]
+                : [];
+            })
+            .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+            .slice(0, 5);
+          return maybeProject(context, "explore", {
+            scope,
+            node: { id: focus.id, sourceKind, title: truncateTitle(focus.title) },
+            neighbors,
+          });
+        }
+
+        if (!expanded) {
+          return maybeProject(context, "explore", {
+            ...emptyExploreGraph(scope),
+            level: "subgraph",
+            focusId: id,
+            depth,
+          });
+        }
+        return maybeProject(
+          context,
+          "explore",
+          fitExploreToBudget(
+            buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph),
+          ),
+        );
       }
 
-      const total = graph.nodes.length;
-      const page = graph.nodes.slice(offset, offset + limit);
-      const pageNodes = truncateExploreTitles(page);
-      const pageIds = new Set(pageNodes.map((node) => node.id));
-      const edges = capExploreEdges(
-        graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to)),
-      );
-      const admitted = admitRowsWithinBudget(
-        pageNodes,
-        (rows) => {
-          const ids = new Set(rows.map((node) => node.id));
-          return {
+      const coldSource = [vault, library].find((overview) => overview?.coldStart === true);
+      if (coldSource) {
+        const nodes: Array<{
+          id: string;
+          sourceKind: "vault" | "library";
+          title: string;
+          degree: number;
+        }> = [];
+        if (vault?.coldStart) {
+          const rows = await runOnStore(access, (client, pinned) =>
+            client.getExploreSummaries(pinned, {
+              limit: FEATURE_BUDGET.maxExploreNodes,
+            }),
+          );
+          for (const row of rows) {
+            nodes.push({
+              id: row.sourceId,
+              sourceKind: "vault",
+              title: truncateTitle(row.title),
+              degree: 0,
+            });
+          }
+        }
+        if (library?.coldStart) {
+          const rows = await libraryClient.getExploreSummaries(
+            {
+              storeKey: access.storeKey,
+              agentId: access.agentId,
+              canReadLibrary: true,
+              limit: FEATURE_BUDGET.maxExploreNodes,
+            },
+            access.assertCurrent,
+          );
+          for (const row of rows) {
+            nodes.push({
+              id: row.fileId,
+              sourceKind: "library",
+              title: truncateTitle(row.title),
+              degree: 0,
+            });
+          }
+        }
+        return maybeProject(
+          context,
+          "explore",
+          fitExploreToBudget({
             scope,
-            nodes: rows,
-            edges:
-              rows.length === pageNodes.length
-                ? edges
-                : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
-            total,
+            nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
+            edges: [],
+            total: visibleCount,
+            offset: 0,
+            nextOffset: null,
+            level: "nodes",
+            degraded: true,
+            degradedReason: "graph_indexing" as const,
+            hint:
+              coldSource.hint ??
+              "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
+          }),
+        );
+      }
+
+      const useNodeLayer =
+        view === "nodes" ||
+        (view !== "clusters" && visibleCount <= FEATURE_BUDGET.exploreLodThreshold);
+      if (useNodeLayer) {
+        const explicitSample =
+          view === "nodes" && visibleCount > FEATURE_BUDGET.exploreLodThreshold;
+        const nodes: ExploreNodeInput[] = [];
+        if (includeVault && vault && vaultVisibleCount > 0) {
+          const rows = await runOnStore(access, (client, pinned) =>
+            client.getExploreSummaries(
+              pinned,
+              explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : undefined,
+            ),
+          );
+          for (const summary of rows) {
+            nodes.push({
+              id: summary.sourceId,
+              sourceKind: "vault",
+              title: summary.title,
+              terms: summary.terms,
+            });
+          }
+        }
+        if (includeLibrary && library && libraryVisibleCount > 0) {
+          const rows = await libraryClient.getExploreSummaries(
+            {
+              storeKey: access.storeKey,
+              agentId: access.agentId,
+              canReadLibrary: true,
+              ...(explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : {}),
+            },
+            access.assertCurrent,
+          );
+          for (const summary of rows) {
+            nodes.push({
+              id: summary.fileId,
+              sourceKind: "library",
+              title: summary.title,
+              terms: summary.terms,
+            });
+          }
+        }
+
+        const graph = buildExploreGraph(nodes, { minScore });
+        const total = graph.nodes.length;
+        const page = graph.nodes.slice(offset, offset + limit);
+        const pageNodes = truncateExploreTitles(page);
+        const pageIds = new Set(pageNodes.map((node) => node.id));
+        const edges = capExploreEdges(
+          graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to)),
+        );
+        const admitted = admitRowsWithinBudget(
+          pageNodes,
+          (rows) => {
+            const ids = new Set(rows.map((node) => node.id));
+            return {
+              scope,
+              nodes: rows,
+              edges:
+                rows.length === pageNodes.length
+                  ? edges
+                  : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
+              total,
+              offset,
+              nextOffset: offset + rows.length < total ? offset + rows.length : null,
+            };
+          },
+          {
+            maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+            maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+          },
+        );
+        return maybeProject(context, "explore", admitted.payload);
+      }
+
+      const clusterSources: ExploreClusterSource[] = [];
+      if (includeVault && vault) {
+        clusterSources.push({ sourceKind: "vault", overview: vault });
+      }
+      if (includeLibrary && library) {
+        clusterSources.push({ sourceKind: "library", overview: library });
+      }
+      if (clusterSources.length === 0) {
+        return maybeProject(context, "explore", emptyExploreGraph(scope));
+      }
+      return maybeProject(
+        context,
+        "explore",
+        fitExploreToBudget(
+          buildExploreClusterPayload(scope, clusterSources, {
             offset,
-            nextOffset: offset + rows.length < total ? offset + rows.length : null,
-          };
-        },
-        {
-          maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
-          maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
-        },
+            limit,
+            maxEdges: FEATURE_BUDGET.maxExploreEdges,
+          }),
+        ),
       );
-      return maybeProject(context, "explore", admitted.payload);
     },
 
     async explore_evidence(input, context) {
       const access = await resolveContextAccess(context, { write: false });
       const limit = Math.max(1, Math.min(10, Math.floor(input.limit ?? 5)));
-      const storeExists = await checkStoreExists(access.storeKey);
 
-      const nodes: ExploreNodeInput[] = [];
-      if (storeExists) {
-        const summaries = await runOnStore(access, (client, pinned) =>
-          client.getExploreSummaries(pinned),
+      if (input.fromId.startsWith("cluster:") || input.toId.startsWith("cluster:")) {
+        throw new Error(
+          "Explore evidence requires concrete record/file IDs; expand the cluster first.",
         );
-        for (const summary of summaries) {
-          nodes.push({
-            id: summary.sourceId,
-            sourceKind: "vault",
-            title: summary.title,
-            terms: summary.terms,
-          });
-        }
       }
-      if (access.canReadLibrary === true) {
-        const summaries = await libraryClient.getExploreSummaries(
-          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
-          access.assertCurrent,
-        );
-        for (const summary of summaries) {
-          nodes.push({
-            id: summary.fileId,
-            sourceKind: "library",
-            title: summary.title,
-            terms: summary.terms,
-          });
-        }
-      }
-
-      const byId = new Map(nodes.map((node) => [node.id, node]));
       if (input.fromId === input.toId) {
         throw new Error(
           "Explore evidence requires two distinct nodes; fromId and toId must differ.",
         );
       }
+
+      const includeLibrary = access.canReadLibrary === true;
+      const { vault, library } = await loadExploreOverviews(access, true, includeLibrary);
+
+      const byId = new Map<
+        string,
+        { node: ExploreNodeInput; sourceKind: "vault" | "library" }
+      >();
+      if (vault) {
+        const rows = await runOnStore(access, (client, pinned) =>
+          client.getExploreSummaries(pinned, { ids: [input.fromId, input.toId] }),
+        );
+        for (const row of rows) {
+          byId.set(row.sourceId, {
+            node: {
+              id: row.sourceId,
+              sourceKind: "vault",
+              title: row.title,
+              terms: row.terms,
+            },
+            sourceKind: "vault",
+          });
+        }
+      }
+      if (library) {
+        const rows = await libraryClient.getExploreSummaries(
+          {
+            storeKey: access.storeKey,
+            agentId: access.agentId,
+            canReadLibrary: true,
+            ids: [input.fromId, input.toId],
+          },
+          access.assertCurrent,
+        );
+        for (const row of rows) {
+          byId.set(row.fileId, {
+            node: {
+              id: row.fileId,
+              sourceKind: "library",
+              title: row.title,
+              terms: row.terms,
+            },
+            sourceKind: "library",
+          });
+        }
+      }
+
       if (!byId.has(input.fromId)) {
         throw new Error(`Explore node not found: "${input.fromId}".`);
       }
       if (!byId.has(input.toId)) {
         throw new Error(`Explore node not found: "${input.toId}".`);
       }
+      const fromEntry = byId.get(input.fromId)!;
+      const toEntry = byId.get(input.toId)!;
 
-      // Validate against retained edges irrespective of the display threshold;
-      // the graph's idf-weighted terms are the single source of truth here.
-      const graph = buildExploreGraph(nodes, { minScore: 0 });
-      const edge = graph.edges.find(
-        (candidate) =>
-          (candidate.from === input.fromId && candidate.to === input.toId) ||
-          (candidate.from === input.toId && candidate.to === input.fromId),
-      );
+      // Point-read the precomputed edge when both ends share a source; cross-source
+      // pairs are scored on just those two summaries (O(1)), never the whole graph.
+      let edge: ExploreEdgeSummary | null = null;
+      if (fromEntry.sourceKind === toEntry.sourceKind) {
+        if (fromEntry.sourceKind === "vault" && vault) {
+          edge = await runOnStore(access, (client, pinned) =>
+            client.exploreEdgeSummary(pinned, input.fromId, input.toId),
+          );
+        } else if (fromEntry.sourceKind === "library" && library) {
+          edge = await libraryClient.exploreEdgeSummary(
+            {
+              fromId: input.fromId,
+              toId: input.toId,
+              storeKey: access.storeKey,
+              agentId: access.agentId,
+              canReadLibrary: true,
+            },
+            access.assertCurrent,
+          );
+        }
+      }
+      if (!edge) {
+        const pair = buildExploreGraph([fromEntry.node, toEntry.node], { minScore: 0 });
+        const found = pair.edges.find(
+          (candidate) =>
+            (candidate.from === input.fromId && candidate.to === input.toId) ||
+            (candidate.from === input.toId && candidate.to === input.fromId),
+        );
+        edge = found
+          ? { fromId: found.from, toId: found.to, score: found.score, terms: found.terms }
+          : null;
+      }
       if (!edge) {
         throw new Error(
           `Explore relation not found between "${input.fromId}" and "${input.toId}".`,
@@ -1739,19 +2259,20 @@ export function createMemorySagService(
       if (!term) {
         return { term: "", from: [], to: [] };
       }
-      const fromNode = byId.get(input.fromId)!;
-      const toNode = byId.get(input.toId)!;
 
-      const fetchSnippets = async (node: ExploreNodeInput) => {
-        if (node.sourceKind === "vault") {
+      const fetchSnippets = async (entry: {
+        node: ExploreNodeInput;
+        sourceKind: "vault" | "library";
+      }) => {
+        if (entry.sourceKind === "vault") {
           const chunks = await runOnStore(access, (client, pinned) =>
-            client.exploreSnippets(pinned, node.id, term, limit),
+            client.exploreSnippets(pinned, entry.node.id, term, limit),
           );
           return chunks.map(evidenceSnippet);
         }
         const chunks = await libraryClient.exploreSnippets(
           {
-            fileId: node.id,
+            fileId: entry.node.id,
             term,
             limit,
             storeKey: access.storeKey,
@@ -1763,7 +2284,10 @@ export function createMemorySagService(
         return chunks.map(evidenceSnippet);
       };
 
-      const [from, to] = await Promise.all([fetchSnippets(fromNode), fetchSnippets(toNode)]);
+      const [from, to] = await Promise.all([
+        fetchSnippets(fromEntry),
+        fetchSnippets(toEntry),
+      ]);
       return { term, from, to };
     },
 

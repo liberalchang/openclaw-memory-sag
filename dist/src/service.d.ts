@@ -3,8 +3,11 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { type HostLookup } from "./client/network-policy.js";
 import { type MemorySagConfig } from "./config/schema.js";
 import type { ContractOutput, FullOutputContract } from "./contract.js";
+import { type ExploreSharedTerm } from "./explore/graph.js";
+import type { ExploreExpandedGraph, ExploreOverview } from "./explore/store.js";
 import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import { LibraryClient } from "./library/client.js";
+import type { LibraryExploreOverview } from "./library/storage.js";
 import { FederatedSearchEngine } from "./retrieval/federated.js";
 import { type Scorer } from "./retrieval/scorer.js";
 import { Stores } from "./stores/stores.js";
@@ -110,6 +113,59 @@ export declare function buildRecentOutput(items: ReadonlyArray<ContractOutput<"r
     offset: number;
     limit: number;
 }): ContractOutput<"recent">;
+type ExploreScopeValue = "all" | "vault" | "library";
+export type ExploreClusterSource = {
+    sourceKind: "vault" | "library";
+    overview: ExploreOverview | LibraryExploreOverview;
+};
+export type ExploreViewNode = {
+    id: string;
+    sourceKind: "vault" | "library";
+    title: string;
+    degree: number;
+    nodeKind?: "node" | "cluster";
+    memberCount?: number;
+    communityId?: string;
+    topTerms?: string[];
+};
+export type ExploreViewEdge = {
+    from: string;
+    to: string;
+    score: number;
+    terms: ExploreSharedTerm[];
+    weight?: number;
+};
+export type ExploreGraphViewPayload = {
+    scope: ExploreScopeValue;
+    nodes: ExploreViewNode[];
+    edges: ExploreViewEdge[];
+    total: number;
+    offset: number;
+    nextOffset: number | null;
+    level?: "nodes" | "clusters" | "subgraph";
+    focusId?: string;
+    depth?: number;
+    graphVersion?: number;
+    totalRecords?: number;
+    degraded?: boolean;
+    degradedReason?: "budget_capped" | "graph_indexing" | "stale_cache";
+    hint?: string;
+    [key: string]: unknown;
+};
+export declare function emptyExploreGraph(scope: ExploreScopeValue): ExploreGraphViewPayload;
+/**
+ * Merge Vault/Library community layers into one bounded `level: "clusters"`
+ * payload. Both sources share a hard 200-node / 300-edge ceiling; a two-source
+ * `scope: "all"` view keeps the Vault share proportional but never starves the
+ * Library when it has visible communities.
+ */
+export declare function buildExploreClusterPayload(scope: ExploreScopeValue, sources: ReadonlyArray<ExploreClusterSource>, options: {
+    offset: number;
+    limit: number;
+    maxEdges?: number;
+}): ExploreGraphViewPayload;
+/** Map one bounded `exploreExpand` result into the `level: "subgraph"` contract shape. */
+export declare function buildExploreSubgraphPayload(scope: ExploreScopeValue, sourceKind: "vault" | "library", expanded: ExploreExpandedGraph): ExploreGraphViewPayload;
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
@@ -117,4 +173,5 @@ export declare function buildRecentOutput(items: ReadonlyArray<ContractOutput<"r
  * both `before_prompt_build` hooks, and `apiVersion: 2` service lifecycle.
  */
 export declare function createMemorySagService(api: OpenClawPluginApi, events?: FeatureEventEmitter<FullOutputContract>, options?: CreateMemorySagServiceOptions): MemorySagService;
+export {};
 //# sourceMappingURL=service.d.ts.map

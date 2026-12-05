@@ -681,12 +681,17 @@ const ExploreGraphNodeSchema = Type.Object({
     sourceKind: ExploreSourceKindSchema,
     title: Type.String(),
     degree: Type.Integer({ minimum: 0 }),
+    nodeKind: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("cluster")])),
+    memberCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    communityId: Type.Optional(Type.String()),
+    topTerms: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),
 }, { additionalProperties: false });
 const ExploreEdgeSchema = Type.Object({
     from: Type.String(),
     to: Type.String(),
     score: Type.Number(),
     terms: Type.Array(ExploreSharedTermSchema, { maxItems: 16 }),
+    weight: Type.Optional(Type.Integer({ minimum: 1 })),
 }, { additionalProperties: false });
 const ExploreNodeRefSchema = Type.Object({
     id: Type.String(),
@@ -1737,10 +1742,10 @@ export const contract = defineContract({
         },
         explore: {
             kind: "query",
-            description: "Read-only local TF-IDF association graph across authorized Vault records and visible Library files; returns paginated nodes/edges or one node's Top-5 neighbours.",
+            description: "Read-only local TF-IDF association graph across authorized Vault records and visible Library files; returns paginated nodes/edges, a bounded large-scale community layer, or one node's Top-5 neighbours.",
             tool: {
                 name: "sag_explore",
-                description: "Explore related memory nodes (`scope`: all | vault | library) as a graph, or pass `id` for Top-5 neighbours and shared terms.",
+                description: "Explore related memory nodes (`scope`: all | vault | library) as a graph. Large stores return a bounded community layer; pass `id` for Top-5 neighbours, or `id` + `depth` (1-2) to expand a cluster or neighbourhood.",
                 sideEffecting: false,
                 profiles: ["coding"],
             },
@@ -1750,6 +1755,12 @@ export const contract = defineContract({
                 limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
                 minScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
                 offset: Type.Optional(Type.Integer({ minimum: 0 })),
+                view: Type.Optional(Type.Union([
+                    Type.Literal("auto"),
+                    Type.Literal("clusters"),
+                    Type.Literal("nodes"),
+                ])),
+                depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
             }, { additionalProperties: false }),
             output: Type.Union([
                 Type.Object({
@@ -1759,6 +1770,22 @@ export const contract = defineContract({
                     total: Type.Integer({ minimum: 0 }),
                     offset: Type.Integer({ minimum: 0 }),
                     nextOffset: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+                    level: Type.Optional(Type.Union([
+                        Type.Literal("nodes"),
+                        Type.Literal("clusters"),
+                        Type.Literal("subgraph"),
+                    ])),
+                    focusId: Type.Optional(Type.String()),
+                    depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
+                    graphVersion: Type.Optional(Type.Integer({ minimum: 0 })),
+                    totalRecords: Type.Optional(Type.Integer({ minimum: 0 })),
+                    degraded: Type.Optional(Type.Boolean()),
+                    degradedReason: Type.Optional(Type.Union([
+                        Type.Literal("budget_capped"),
+                        Type.Literal("graph_indexing"),
+                        Type.Literal("stale_cache"),
+                    ])),
+                    hint: Type.Optional(Type.String({ maxLength: 300 })),
                 }, { additionalProperties: false }),
                 Type.Object({
                     scope: ExploreScopeSchema,
