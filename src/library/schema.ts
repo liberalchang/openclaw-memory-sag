@@ -191,7 +191,54 @@ export const LIBRARY_SCHEMA: SchemaDefinition = {
 /** Ensure `library.sqlite` is migrated to the latest schema version. */
 export function ensureLibrarySchema(db: DatabaseSync): void {
   ensureDatabaseSchema(db, LIBRARY_SCHEMA);
+  ensureLibraryListExtensions(db);
   ensureLibraryExploreGraphSchema(db);
+}
+
+/**
+ * Idempotently add the `listFilesPage` support columns to `library_files`, backfill historical
+ * rows, and create the Recent/Path ordering indexes. No `LIBRARY_SCHEMA` version bump: an
+ * existing v1 library upgrades on open.
+ */
+export function ensureLibraryListExtensions(db: DatabaseSync): void {
+  addColumnIfMissing(db, "library_files", "first_chunk_id", "TEXT");
+  addColumnIfMissing(db, "library_files", "recent_at", "TEXT");
+
+  // Backfill the first chunk id for rows that already have chunks.
+  db.exec(`
+    UPDATE library_files
+    SET first_chunk_id = (
+      SELECT c.chunk_id
+      FROM library_chunks c
+      WHERE c.source_id = library_files.file_id
+      ORDER BY c.ordinal ASC
+      LIMIT 1
+    )
+    WHERE first_chunk_id IS NULL
+      AND EXISTS (
+        SELECT 1 FROM library_chunks c WHERE c.source_id = library_files.file_id
+      );
+  `);
+
+  // Backfill `recent_at` with the same precedence used by service.ts:
+  // indexed_at ?? uploaded_at ?? new Date(mtime_ms).toISOString().
+  db.exec(`
+    UPDATE library_files
+    SET recent_at = COALESCE(
+      indexed_at,
+      uploaded_at,
+      strftime('%Y-%m-%dT%H:%M:%fZ', mtime_ms / 1000.0, 'unixepoch'),
+      ''
+    )
+    WHERE recent_at IS NULL;
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_library_files_recent
+      ON library_files(recent_at DESC, file_id ASC);
+    CREATE INDEX IF NOT EXISTS idx_library_files_path
+      ON library_files(origin ASC, rel_path ASC, file_id ASC);
+  `);
 }
 
 /**

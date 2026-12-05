@@ -49,6 +49,8 @@ async function dispatchRpc(activeStorage, method, params) {
             });
         case "listFiles":
             return activeStorage.listFiles(args);
+        case "listFilesPage":
+            return activeStorage.listFilesPage(args);
         case "readFileWindow":
             return activeStorage.readFileWindow(args);
         case "hydrateChunks":

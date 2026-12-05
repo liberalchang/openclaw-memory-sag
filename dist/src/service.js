@@ -1218,17 +1218,19 @@ export function createMemorySagService(api, events, options) {
         async library_list(input, context) {
             const access = await resolveContextAccess(context, { write: false });
             requireLibraryRead(access);
-            const allFiles = await libraryClient.listFiles({
+            const offset = Math.max(0, Math.floor(input.offset ?? 0));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)));
+            const { files: page, total } = await libraryClient.listFilesPage({
                 storeKey: access.storeKey,
                 agentId: access.agentId,
                 origin: input.origin,
                 parseStatus: input.parseStatus,
                 rootId: input.rootId,
                 canReadLibrary: true,
+                orderBy: "path",
+                offset,
+                limit,
             }, access.assertCurrent);
-            const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)));
-            const page = allFiles.slice(offset, offset + limit);
             const mountedRoots = currentConfig.library.mountedRoots
                 .filter((r) => {
                 if (r.stores && r.stores.length > 0 && !r.stores.includes(access.storeKey))
@@ -1246,9 +1248,9 @@ export function createMemorySagService(api, events, options) {
             const admitted = admitRowsWithinBudget(page, (rows) => ({
                 files: rows,
                 mountedRoots,
-                total: allFiles.length,
+                total,
                 offset,
-                nextOffset: offset + rows.length < allFiles.length ? offset + rows.length : null,
+                nextOffset: offset + rows.length < total ? offset + rows.length : null,
             }));
             return maybeProject(context, "library_list", admitted.payload);
         },

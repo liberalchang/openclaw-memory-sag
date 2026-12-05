@@ -15,6 +15,8 @@ import type {
   HydratedLibraryChunk,
   LibraryAttachWorkspaceInput,
   LibraryExploreOverview,
+  LibraryFilesPageFilter,
+  LibraryFilesPageResult,
   LibraryFileSummary,
   LibraryUploadChunkInput,
   LibraryUploadResult,
@@ -142,6 +144,14 @@ export class LibraryClient implements LibraryClientLike {
   ): Promise<LibraryFileSummary[]> {
     assertClientLibraryAccess(filter?.canReadLibrary);
     return this.transport.call("listFiles", filter ?? {}, assertCurrent);
+  }
+
+  async listFilesPage(
+    filter?: LibraryFilesPageFilter,
+    assertCurrent?: () => void,
+  ): Promise<LibraryFilesPageResult> {
+    assertClientLibraryAccess(filter?.canReadLibrary);
+    return this.transport.call("listFilesPage", filter ?? {}, assertCurrent);
   }
 
   async readFileWindow(

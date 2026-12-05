@@ -7,6 +7,7 @@ import { AccessDeniedError } from "../access.js";
 import { DEFAULT_CHUNK_CHARS, DEFAULT_MAX_PARSED_TEXT_BYTES, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_OVERLAP_CHARS, DEFAULT_PREPARE_BUDGET_BYTES, } from "../config/defaults.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { buildCommunityEdges } from "../explore/community.js";
+import { FEATURE_BUDGET } from "../feature-budget.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { deleteFtsRowsByRowIds, queryFilteredTempFtsBm25, } from "../storage/fts-utils.js";
 import { searchFtsBm25 } from "../retrieval/bm25.js";
@@ -50,6 +51,32 @@ function isFileVisibleToCaller(stores, agents, storeKey, agentId) {
         return false;
     }
     return true;
+}
+function toLibraryFileSummary(r) {
+    return {
+        fileId: r.file_id,
+        origin: r.origin,
+        rootId: r.root_id,
+        path: r.rel_path,
+        relPath: r.rel_path,
+        absPath: r.abs_path,
+        filename: r.filename,
+        mediaType: r.media_type,
+        format: r.format,
+        sizeBytes: r.size_bytes,
+        mtimeMs: r.mtime_ms,
+        sha256: r.sha256,
+        stores: parseJsonStringArray(r.stores_json),
+        agents: parseJsonStringArray(r.agents_json),
+        parseStatus: r.parse_status,
+        ...(r.page_count !== null ? { pageCount: r.page_count } : {}),
+        ...(r.issue !== null ? { issue: r.issue } : {}),
+        dirty: Boolean(r.dirty),
+        firstChunkId: r.first_chunk_id ?? null,
+        ...(r.uploaded_by ? { uploadedBy: r.uploaded_by } : {}),
+        ...(r.uploaded_at ? { uploadedAt: r.uploaded_at } : {}),
+        ...(r.indexed_at ? { indexedAt: r.indexed_at } : {}),
+    };
 }
 function parseExploreEdgeTerms(raw) {
     try {
@@ -198,6 +225,14 @@ export class LibraryStorage {
     }
     persistPreparedDocument(doc, meta) {
         const nowIso = new Date().toISOString();
+        let minOrdinal;
+        for (const chunk of doc.chunks) {
+            if (minOrdinal === undefined || chunk.ordinal < minOrdinal) {
+                minOrdinal = chunk.ordinal;
+            }
+        }
+        const firstChunkId = minOrdinal !== undefined ? `${doc.fileId}::${minOrdinal}` : null;
+        const recentAt = nowIso;
         const oldRowids = this.db
             .prepare("SELECT rowid FROM library_chunks WHERE source_id = ?")
             .all(doc.fileId);
@@ -207,8 +242,9 @@ export class LibraryStorage {
             .prepare(`INSERT INTO library_files (
           file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
           size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status,
-          page_count, issue, dirty, uploaded_by, uploaded_at, indexed_at, updated_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+          page_count, issue, dirty, uploaded_by, uploaded_at, indexed_at, first_chunk_id,
+          recent_at, updated_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(file_id) DO UPDATE SET
           abs_path = excluded.abs_path,
           filename = excluded.filename,
@@ -224,8 +260,10 @@ export class LibraryStorage {
           issue = excluded.issue,
           dirty = 0,
           indexed_at = excluded.indexed_at,
+          first_chunk_id = excluded.first_chunk_id,
+          recent_at = excluded.recent_at,
           updated_ms = excluded.updated_ms`)
-            .run(doc.fileId, doc.origin, doc.rootId, doc.relPath, doc.absPath, doc.filename, doc.mediaType, doc.format, doc.sizeBytes, doc.mtimeMs, doc.sha256, JSON.stringify(doc.stores), JSON.stringify(doc.agents), doc.parsed.parseStatus, doc.parsed.pageCount ?? null, doc.parsed.issue ?? null, meta?.uploadedBy ?? null, meta?.uploadedAt ?? null, nowIso, doc.updatedMs);
+            .run(doc.fileId, doc.origin, doc.rootId, doc.relPath, doc.absPath, doc.filename, doc.mediaType, doc.format, doc.sizeBytes, doc.mtimeMs, doc.sha256, JSON.stringify(doc.stores), JSON.stringify(doc.agents), doc.parsed.parseStatus, doc.parsed.pageCount ?? null, doc.parsed.issue ?? null, meta?.uploadedBy ?? null, meta?.uploadedAt ?? null, nowIso, firstChunkId, recentAt, doc.updatedMs);
         const insChunk = this.db.prepare(`INSERT INTO library_chunks (
         chunk_id, partition, source_kind, source_id, title, aliases, heading,
         start_line, end_line, spans_json, source_hash, updated_ms,
@@ -820,10 +858,8 @@ export class LibraryStorage {
     listFiles(filter) {
         assertCanReadLibrary(filter?.canReadLibrary);
         const rows = this.db
-            .prepare(`SELECT f.*,
-                (SELECT chunk_id FROM library_chunks c WHERE c.source_id = f.file_id ORDER BY c.ordinal ASC LIMIT 1) AS first_chunk_id
-         FROM library_files f
-         ORDER BY f.origin ASC, f.rel_path ASC`)
+            .prepare(`SELECT f.* FROM library_files f
+         ORDER BY f.origin ASC, f.rel_path ASC, f.file_id ASC`)
             .all();
         const out = [];
         for (const r of rows) {
@@ -838,32 +874,105 @@ export class LibraryStorage {
             if (!isFileVisibleToCaller(stores, agents, filter?.storeKey, filter?.agentId)) {
                 continue;
             }
-            out.push({
-                fileId: r.file_id,
-                origin: r.origin,
-                rootId: r.root_id,
-                path: r.rel_path,
-                relPath: r.rel_path,
-                absPath: r.abs_path,
-                filename: r.filename,
-                mediaType: r.media_type,
-                format: r.format,
-                sizeBytes: r.size_bytes,
-                mtimeMs: r.mtime_ms,
-                sha256: r.sha256,
-                stores,
-                agents,
-                parseStatus: r.parse_status,
-                ...(r.page_count !== null ? { pageCount: r.page_count } : {}),
-                ...(r.issue !== null ? { issue: r.issue } : {}),
-                dirty: Boolean(r.dirty),
-                firstChunkId: r.first_chunk_id ?? null,
-                ...(r.uploaded_by ? { uploadedBy: r.uploaded_by } : {}),
-                ...(r.uploaded_at ? { uploadedAt: r.uploaded_at } : {}),
-                ...(r.indexed_at ? { indexedAt: r.indexed_at } : {}),
-            });
+            out.push(toLibraryFileSummary(r));
         }
         return out;
+    }
+    /**
+     * SQL-level paginated listing with ACL filtering, deterministic ordering, and optional
+     * `recent` keyset continuation. `total` is the exact ACL-filtered count.
+     */
+    listFilesPage(filter) {
+        assertCanReadLibrary(filter?.canReadLibrary);
+        const orderBy = filter?.orderBy ?? "path";
+        const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(filter?.limit ?? 50)));
+        const offset = Math.max(0, Math.floor(filter?.offset ?? 0));
+        const includeTotal = filter?.includeTotal !== false;
+        const where = [];
+        const whereParams = [];
+        if (filter?.origin) {
+            where.push("f.origin = ?");
+            whereParams.push(filter.origin);
+        }
+        if (filter?.parseStatus) {
+            where.push("f.parse_status = ?");
+            whereParams.push(filter.parseStatus);
+        }
+        if (filter?.rootId) {
+            where.push("f.root_id = ?");
+            whereParams.push(filter.rootId);
+        }
+        if (filter?.storeKey) {
+            where.push(`(CASE
+           WHEN NOT json_valid(f.stores_json) THEN 1
+           WHEN json_type(f.stores_json) != 'array' THEN 1
+           WHEN json_array_length(f.stores_json) = 0 THEN 1
+           ELSE EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
+         END) = 1`);
+            whereParams.push(filter.storeKey);
+        }
+        if (filter?.agentId) {
+            where.push(`(CASE
+           WHEN NOT json_valid(f.agents_json) THEN 1
+           WHEN json_type(f.agents_json) != 'array' THEN 1
+           WHEN json_array_length(f.agents_json) = 0 THEN 1
+           ELSE EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
+         END) = 1`);
+            whereParams.push(filter.agentId);
+        }
+        const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+        const total = includeTotal
+            ? this.db
+                .prepare(`SELECT COUNT(*) AS total FROM library_files f ${whereSql}`)
+                .get(...whereParams).total
+            : 0;
+        let rows;
+        if (orderBy === "recent") {
+            rows = this.fetchRecentPage(whereSql, whereParams, filter, limit, offset);
+        }
+        else {
+            rows = this.db
+                .prepare(`SELECT f.* FROM library_files f
+           ${whereSql}
+           ORDER BY f.origin ASC, f.rel_path ASC, f.file_id ASC
+           LIMIT ? OFFSET ?`)
+                .all(...whereParams, limit, offset);
+        }
+        return { files: rows.map(toLibraryFileSummary), total };
+    }
+    fetchRecentPage(whereSql, whereParams, filter, limit, offset) {
+        const beforeAt = filter?.beforeAt;
+        if (!beforeAt) {
+            return this.db
+                .prepare(`SELECT f.* FROM library_files f
+           ${whereSql}
+           ORDER BY f.recent_at DESC, f.file_id ASC
+           LIMIT ? OFFSET ?`)
+                .all(...whereParams, limit, offset);
+        }
+        const rows = [];
+        const beforeId = filter?.beforeId;
+        if (beforeId) {
+            const comparator = filter?.beforeIdInclusive ? ">=" : ">";
+            const sameAt = this.db
+                .prepare(`SELECT f.* FROM library_files f
+           ${whereSql}${whereSql ? " AND" : " WHERE"} f.recent_at = ? AND f.file_id ${comparator} ?
+           ORDER BY f.file_id ASC
+           LIMIT ?`)
+                .all(...whereParams, beforeAt, beforeId, limit);
+            rows.push(...sameAt);
+        }
+        if (rows.length < limit) {
+            const remaining = limit - rows.length;
+            const older = this.db
+                .prepare(`SELECT f.* FROM library_files f
+           ${whereSql}${whereSql ? " AND" : " WHERE"} f.recent_at < ?
+           ORDER BY f.recent_at DESC, f.file_id ASC
+           LIMIT ?`)
+                .all(...whereParams, beforeAt, remaining);
+            rows.push(...older);
+        }
+        return rows;
     }
     getRootRealPath(rootId) {
         const row = this.db

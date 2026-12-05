@@ -7,6 +7,7 @@ import type { HostMessage, WorkerMessage } from "../stores/protocol.js";
 import type { FtsMatchMode } from "../storage/fts-utils.js";
 import type {
   LibraryAttachWorkspaceInput,
+  LibraryFilesPageFilter,
   LibraryStorage,
   LibraryUploadChunkInput,
 } from "./storage.js";
@@ -84,6 +85,8 @@ async function dispatchRpc(
           canReadLibrary?: boolean;
         },
       );
+    case "listFilesPage":
+      return activeStorage.listFilesPage(args as LibraryFilesPageFilter);
     case "readFileWindow":
       return activeStorage.readFileWindow(
         args as {

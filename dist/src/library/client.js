@@ -65,6 +65,10 @@ export class LibraryClient {
         assertClientLibraryAccess(filter?.canReadLibrary);
         return this.transport.call("listFiles", filter ?? {}, assertCurrent);
     }
+    async listFilesPage(filter, assertCurrent) {
+        assertClientLibraryAccess(filter?.canReadLibrary);
+        return this.transport.call("listFilesPage", filter ?? {}, assertCurrent);
+    }
     async readFileWindow(input, assertCurrent) {
         assertClientLibraryAccess(input.canReadLibrary);
         return this.transport.call("readFileWindow", input, assertCurrent);

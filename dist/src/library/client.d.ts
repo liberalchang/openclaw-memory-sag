@@ -4,7 +4,7 @@ import type { FtsMatchMode } from "../storage/fts-utils.js";
 import type { StoreChangedEvent } from "../stores/runtime.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { ExploreEdgeSummary, ExploreExpandedGraph, ExploreReconcileResult } from "./explore-store.js";
-import type { HydratedLibraryChunk, LibraryAttachWorkspaceInput, LibraryExploreOverview, LibraryFileSummary, LibraryUploadChunkInput, LibraryUploadResult } from "./storage.js";
+import type { HydratedLibraryChunk, LibraryAttachWorkspaceInput, LibraryExploreOverview, LibraryFilesPageFilter, LibraryFilesPageResult, LibraryFileSummary, LibraryUploadChunkInput, LibraryUploadResult } from "./storage.js";
 export type LibraryClientOptions = {
     stateDir: string;
     config?: Partial<LibraryConfig>;
@@ -48,6 +48,7 @@ export declare class LibraryClient implements LibraryClientLike {
         rootId?: string;
         canReadLibrary?: boolean;
     }, assertCurrent?: () => void): Promise<LibraryFileSummary[]>;
+    listFilesPage(filter?: LibraryFilesPageFilter, assertCurrent?: () => void): Promise<LibraryFilesPageResult>;
     readFileWindow(input: {
         fileId: string;
         startLine?: number;
