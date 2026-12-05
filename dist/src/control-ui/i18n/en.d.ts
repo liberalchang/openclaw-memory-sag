@@ -267,7 +267,6 @@ export declare const enMessages: {
             readonly evidenceFailed: "Failed to load co-occurrence evidence.";
             readonly termScore: "{term} ({score})";
             readonly statsClusters: "Clusters {nodes} ({totalRecords} records) · {edges} links";
-            readonly levelClusters: "Topic clusters";
             readonly breadcrumbRoot: "Overview";
             readonly backToGlobal: "Back to overview";
             readonly depthLabel: "Depth";
@@ -277,7 +276,6 @@ export declare const enMessages: {
             readonly expandNeighborhood: "Expand neighborhood";
             readonly focusTopNeighbors: "Focus top 5";
             readonly memberCount: "{count} records";
-            readonly membersHeading: "Cluster members";
             readonly clusterEdgeHint: "Expand a cluster first to inspect concrete record evidence.";
             readonly degradedTitle: "Graph index notice";
             readonly degradedReasons: {

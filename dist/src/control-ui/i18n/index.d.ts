@@ -269,7 +269,6 @@ export declare function selectMessages(locale: string): {
             readonly evidenceFailed: string;
             readonly termScore: string;
             readonly statsClusters: string;
-            readonly levelClusters: string;
             readonly breadcrumbRoot: string;
             readonly backToGlobal: string;
             readonly depthLabel: string;
@@ -279,7 +278,6 @@ export declare function selectMessages(locale: string): {
             readonly expandNeighborhood: string;
             readonly focusTopNeighbors: string;
             readonly memberCount: string;
-            readonly membersHeading: string;
             readonly clusterEdgeHint: string;
             readonly degradedTitle: string;
             readonly degradedReasons: {

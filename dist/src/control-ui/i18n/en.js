@@ -267,7 +267,6 @@ export const enMessages = {
             evidenceFailed: "Failed to load co-occurrence evidence.",
             termScore: "{term} ({score})",
             statsClusters: "Clusters {nodes} ({totalRecords} records) · {edges} links",
-            levelClusters: "Topic clusters",
             breadcrumbRoot: "Overview",
             backToGlobal: "Back to overview",
             depthLabel: "Depth",
@@ -277,7 +276,6 @@ export const enMessages = {
             expandNeighborhood: "Expand neighborhood",
             focusTopNeighbors: "Focus top 5",
             memberCount: "{count} records",
-            membersHeading: "Cluster members",
             clusterEdgeHint: "Expand a cluster first to inspect concrete record evidence.",
             degradedTitle: "Graph index notice",
             degradedReasons: {
