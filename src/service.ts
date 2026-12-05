@@ -63,6 +63,7 @@ import { Stores, type StoresChangedEvent } from "./stores/stores.js";
 import { projectLeanToolResult } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
 import { loadEffectiveOntology, type Ontology } from "./vault/ontology.js";
+import type { ScanIssue } from "./vault/scanner.js";
 import { bundledOntologyView } from "./ontology/view.js";
 import { toRememberInput } from "./vault/structured-ops.js";
 
@@ -428,6 +429,134 @@ function applyRecordListBudget(
     aliases: fields.aliases.slice(0, FEATURE_BUDGET.maxListAliasesPerRow),
     tags: fields.tags.slice(0, FEATURE_BUDGET.maxListTagsPerRow),
   };
+}
+
+function anchorsByRecord(
+  anchors: readonly EvidenceAnchorRow[],
+): Map<string, EvidenceAnchorRow[]> {
+  const byRecord = new Map<string, EvidenceAnchorRow[]>();
+  for (const anchor of anchors) {
+    if (!anchor.recordId) continue;
+    const list = byRecord.get(anchor.recordId) ?? [];
+    list.push(anchor);
+    byRecord.set(anchor.recordId, list);
+  }
+  return byRecord;
+}
+
+/** Assemble one bounded `records` page from scanned records and their anchors. */
+export function buildRecordsListOutput(
+  records: ReadonlyArray<RecordOutputSource>,
+  anchors: readonly EvidenceAnchorRow[],
+  meta: {
+    total: number;
+    offset: number;
+    facets: ContractOutput<"records">["facets"];
+    issues: ScanIssue[];
+  },
+): ContractOutput<"records"> {
+  const byRecord = anchorsByRecord(anchors);
+  const page = records.map((record) => {
+    const recordId = typeof record.id === "string" ? record.id : "";
+    const warnings = budgetAnchorWarnings(toAnchorWarningBadges(recordId, byRecord.get(recordId) ?? []));
+    const body = typeof record.body === "string" ? record.body : "";
+    return {
+      ...applyRecordListBudget(recordOutputFields(record)),
+      excerpt: truncateExcerpt(body),
+      hasEvidenceWarning: warnings.length > 0,
+      ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+    };
+  });
+  const admitted = admitRowsWithinBudget(page, (rows) => ({
+    records: rows,
+    total: meta.total,
+    offset: meta.offset,
+    nextOffset: meta.offset + rows.length < meta.total ? meta.offset + rows.length : null,
+    facets: meta.facets,
+    issues: meta.issues.slice(0, FEATURE_BUDGET.maxListIssues),
+  }));
+  return admitted.payload;
+}
+
+export type RecordsDetailEntry = {
+  record: RecordOutputSource;
+  primitive: string;
+};
+
+/** Assemble one bounded `records_detail` page, including truncated bodies. */
+export function buildRecordsDetailOutput(
+  entries: ReadonlyArray<RecordsDetailEntry>,
+  anchors: readonly EvidenceAnchorRow[],
+  meta: {
+    vaultId: string | null;
+    offset: number;
+    limit: number;
+    facets: ContractOutput<"records_detail">["facets"];
+    issues: ScanIssue[];
+  },
+): ContractOutput<"records_detail"> {
+  const byRecord = anchorsByRecord(anchors);
+  const page = entries
+    .slice(meta.offset, meta.offset + meta.limit)
+    .map(({ record, primitive }) => {
+      const recordId = typeof record.id === "string" ? record.id : "";
+      const warnings = budgetAnchorWarnings(
+        toAnchorWarningBadges(recordId, byRecord.get(recordId) ?? []),
+      );
+      const body = typeof record.body === "string" ? record.body : "";
+      return {
+        ...applyRecordListBudget(recordOutputFields(record)),
+        primitive,
+        body: truncateExcerpt(body),
+        hasEvidenceWarning: warnings.length > 0,
+        ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+      };
+    });
+  const admitted = admitRowsWithinBudget(page, (rows) => ({
+    initialized: true,
+    vaultId: meta.vaultId,
+    records: rows,
+    total: entries.length,
+    offset: meta.offset,
+    nextOffset:
+      meta.offset + rows.length < entries.length ? meta.offset + rows.length : null,
+    facets: meta.facets,
+    issues: meta.issues.slice(0, FEATURE_BUDGET.maxListIssues),
+  }));
+  return admitted.payload;
+}
+
+/** Sort, truncate, paginate, and budget one `recent` page. */
+export function buildRecentOutput(
+  items: ReadonlyArray<ContractOutput<"recent">["items"][number]>,
+  meta: {
+    initialized: boolean;
+    vaultId: string | null;
+    offset: number;
+    limit: number;
+  },
+): ContractOutput<"recent"> {
+  const normalized = items.map((item) => ({
+    ...item,
+    title: truncateTitle(item.title),
+    ...(item.summary !== undefined ? { summary: truncateExcerpt(item.summary) } : {}),
+  }));
+  normalized.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+  const page = normalized.slice(meta.offset, meta.offset + meta.limit);
+  const admitted = admitRowsWithinBudget(page, (rows) => {
+    const nextOffset =
+      meta.offset + rows.length < normalized.length ? meta.offset + rows.length : null;
+    return {
+      initialized: meta.initialized,
+      vaultId: meta.vaultId,
+      items: rows,
+      total: normalized.length,
+      offset: meta.offset,
+      nextOffset,
+      nextCursor: nextOffset !== null ? String(nextOffset) : null,
+    };
+  });
+  return admitted.payload;
 }
 
 function normalizeOptionalText(raw: string | undefined): string | undefined {
@@ -1026,34 +1155,7 @@ export function createMemorySagService(
       const res = await runOnStore(access, async (client, pinned) => {
         const out = await client.records(pinned, { ...input, limit });
         const anchors = await client.listEvidenceAnchors(pinned);
-        const byRecord = new Map<string, EvidenceAnchorRow[]>();
-        for (const a of anchors) {
-          if (!a.recordId) continue;
-          const list = byRecord.get(a.recordId) ?? [];
-          list.push(a);
-          byRecord.set(a.recordId, list);
-        }
-        const page = out.records.map((r) => {
-          const warnings = budgetAnchorWarnings(
-            toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []),
-          );
-          const body = typeof r.body === "string" ? r.body : "";
-          return {
-            ...applyRecordListBudget(recordOutputFields(r)),
-            excerpt: truncateExcerpt(body),
-            hasEvidenceWarning: warnings.length > 0,
-            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
-          };
-        });
-        const admitted = admitRowsWithinBudget(page, (rows) => ({
-          records: rows,
-          total: out.total,
-          offset: out.offset,
-          nextOffset: out.offset + rows.length < out.total ? out.offset + rows.length : null,
-          facets: out.facets,
-          issues: out.issues.slice(0, FEATURE_BUDGET.maxListIssues),
-        }));
-        return admitted.payload;
+        return buildRecordsListOutput(out.records, anchors, out);
       });
       return maybeProject(context, "records", res);
     },
@@ -1946,21 +2048,7 @@ export function createMemorySagService(
         }
       }
 
-      items.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
-      const page = items.slice(offset, offset + limit);
-      const admitted = admitRowsWithinBudget(page, (rows) => {
-        const nextOffset = offset + rows.length < items.length ? offset + rows.length : null;
-        return {
-          initialized,
-          vaultId,
-          items: rows,
-          total: items.length,
-          offset,
-          nextOffset,
-          nextCursor: nextOffset !== null ? String(nextOffset) : null,
-        };
-      });
-      return admitted.payload;
+      return buildRecentOutput(items, { initialized, vaultId, offset, limit });
     },
 
     async records_detail(input, context) {
@@ -2006,56 +2094,31 @@ export function createMemorySagService(
         ]);
 
         const primitiveMap = buildPrimitiveMap(ontInfo?.ontology ?? null);
-        const byRecord = new Map<string, EvidenceAnchorRow[]>();
-        for (const a of anchors) {
-          if (!a.recordId) continue;
-          const list = byRecord.get(a.recordId) ?? [];
-          list.push(a);
-          byRecord.set(a.recordId, list);
-        }
-
         const primitivesFacet: Record<string, number> = {};
-        const mapped = recRes.records
-          .map((r) => {
-            const prim =
-              r.kind === "page"
-                ? (primitiveMap.get(r.type) ?? "concept")
-                : r.kind === "claim"
+        const entries = recRes.records
+          .map((record) => {
+            const primitive =
+              record.kind === "page"
+                ? (primitiveMap.get(record.type) ?? "concept")
+                : record.kind === "claim"
                   ? "annotation"
                   : "concept";
-            primitivesFacet[prim] = (primitivesFacet[prim] ?? 0) + 1;
-            return { rec: r, prim };
+            primitivesFacet[primitive] = (primitivesFacet[primitive] ?? 0) + 1;
+            return { record, primitive };
           })
-          .filter((entry) => !input.primitive || entry.prim === input.primitive);
+          .filter((entry) => !input.primitive || entry.primitive === input.primitive);
 
-        const page = mapped.slice(offset, offset + limit).map(({ rec: r, prim }) => {
-          const warnings = budgetAnchorWarnings(
-            toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []),
-          );
-          return {
-            ...applyRecordListBudget(recordOutputFields(r)),
-            primitive: prim,
-            body: truncateExcerpt(typeof r.body === "string" ? r.body : ""),
-            hasEvidenceWarning: warnings.length > 0,
-            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
-          };
-        });
-
-        const admitted = admitRowsWithinBudget(page, (rows) => ({
-          initialized: true,
+        return buildRecordsDetailOutput(entries, anchors, {
           vaultId: store.vaultId,
-          records: rows,
-          total: mapped.length,
           offset,
-          nextOffset: offset + rows.length < mapped.length ? offset + rows.length : null,
+          limit,
           facets: {
             kinds: recRes.facets.kinds,
             origins: recRes.facets.origins,
             primitives: primitivesFacet,
           },
-          issues: recRes.issues.slice(0, FEATURE_BUDGET.maxListIssues),
-        }));
-        return admitted.payload;
+          issues: recRes.issues,
+        });
       });
     },
 

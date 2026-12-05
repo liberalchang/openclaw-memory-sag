@@ -2,11 +2,13 @@ import type { FeatureEventEmitter, FeatureHandlers } from "openclaw/plugin-sdk/f
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { type HostLookup } from "./client/network-policy.js";
 import { type MemorySagConfig } from "./config/schema.js";
-import type { FullOutputContract } from "./contract.js";
+import type { ContractOutput, FullOutputContract } from "./contract.js";
+import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import { LibraryClient } from "./library/client.js";
 import { FederatedSearchEngine } from "./retrieval/federated.js";
 import { type Scorer } from "./retrieval/scorer.js";
 import { Stores } from "./stores/stores.js";
+import type { ScanIssue } from "./vault/scanner.js";
 /** Observable startup-event delivery counters (regression tests and diagnostics). */
 export type ChangeEventDeliveryStats = {
     /** True once the plugin Gateway service `start()` has completed. */
@@ -82,6 +84,32 @@ export declare function recordOutputFields(record: RecordOutputSource): {
     aliases: string[];
     tags: string[];
 };
+/** Assemble one bounded `records` page from scanned records and their anchors. */
+export declare function buildRecordsListOutput(records: ReadonlyArray<RecordOutputSource>, anchors: readonly EvidenceAnchorRow[], meta: {
+    total: number;
+    offset: number;
+    facets: ContractOutput<"records">["facets"];
+    issues: ScanIssue[];
+}): ContractOutput<"records">;
+export type RecordsDetailEntry = {
+    record: RecordOutputSource;
+    primitive: string;
+};
+/** Assemble one bounded `records_detail` page, including truncated bodies. */
+export declare function buildRecordsDetailOutput(entries: ReadonlyArray<RecordsDetailEntry>, anchors: readonly EvidenceAnchorRow[], meta: {
+    vaultId: string | null;
+    offset: number;
+    limit: number;
+    facets: ContractOutput<"records_detail">["facets"];
+    issues: ScanIssue[];
+}): ContractOutput<"records_detail">;
+/** Sort, truncate, paginate, and budget one `recent` page. */
+export declare function buildRecentOutput(items: ReadonlyArray<ContractOutput<"recent">["items"][number]>, meta: {
+    initialized: boolean;
+    vaultId: string | null;
+    offset: number;
+    limit: number;
+}): ContractOutput<"recent">;
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
