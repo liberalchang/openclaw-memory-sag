@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import entry from "../index.js";
 import { AccessDeniedError } from "../src/access.js";
@@ -143,6 +144,7 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
     writeFileSync(path.join(workspaceDir, ".env"), "TOP_SECRET=12345\n", "utf8");
 
     const emittedEvents: Array<{ event: string; payload: unknown }> = [];
+    const warnings: string[] = [];
     const registeredTools = new Map<string, unknown>();
     const registeredActions = new Map<string, (...args: unknown[]) => unknown>();
     const registeredHooks: Array<{ name: string; handler: (...args: unknown[]) => unknown }> = [];
@@ -191,6 +193,12 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
       },
       on: (name: string, handler: (...args: unknown[]) => unknown) => {
         registeredHooks.push({ name, handler });
+      },
+      logger: {
+        info: () => {},
+        warn: (message: unknown) => {
+          warnings.push(String(message));
+        },
       },
     };
 
@@ -353,6 +361,23 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
       expect(maintenanceRun.run?.trigger).toBe("manual");
       const defaultVault = maintenanceRun.run?.vaults.find((v) => v.binding === "default");
       expect(defaultVault?.outcome).toBe("ok");
+      expect(warnings.filter((line) => line.includes("library explore reconcile failed"))).toEqual(
+        [],
+      );
+      const libraryDb = new DatabaseSync(
+        path.join(stateDir, "memory-sag", "library", "library.sqlite"),
+      );
+      try {
+        const meta = libraryDb
+          .prepare(
+            "SELECT graph_version, dirty FROM library_explore_graph_meta_v1 WHERE id = 1",
+          )
+          .get() as { graph_version: number; dirty: number } | undefined;
+        expect(meta?.graph_version).toBeGreaterThanOrEqual(1);
+        expect(meta?.dirty).toBe(0);
+      } finally {
+        libraryDb.close();
+      }
 
       const recDetail = await service.handlers.record_detail(
         { agentId: "main", id: savedPage.id },

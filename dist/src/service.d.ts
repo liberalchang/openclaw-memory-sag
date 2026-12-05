@@ -114,6 +114,16 @@ export declare function buildRecentOutput(items: ReadonlyArray<ContractOutput<"r
     limit: number;
 }): ContractOutput<"recent">;
 type ExploreScopeValue = "all" | "vault" | "library";
+/**
+ * Whether an Explore overview should be rebuilt inside the read path.
+ * Cold projections may warm up to 2000 records; an existing projection is only
+ * refreshed while <=500 records, so 501-2000 dirty stores keep the stale view.
+ */
+export declare function shouldSynchronouslyReconcileExplore(overview: {
+    graphVersion: number;
+    dirty: boolean;
+    summaryCount: number;
+}): boolean;
 export type ExploreClusterSource = {
     sourceKind: "vault" | "library";
     overview: ExploreOverview | LibraryExploreOverview;
@@ -163,9 +173,10 @@ export declare function buildExploreClusterPayload(scope: ExploreScopeValue, sou
     offset: number;
     limit: number;
     maxEdges?: number;
+    minScore?: number;
 }): ExploreGraphViewPayload;
 /** Map one bounded `exploreExpand` result into the `level: "subgraph"` contract shape. */
-export declare function buildExploreSubgraphPayload(scope: ExploreScopeValue, sourceKind: "vault" | "library", expanded: ExploreExpandedGraph): ExploreGraphViewPayload;
+export declare function buildExploreSubgraphPayload(scope: ExploreScopeValue, sourceKind: "vault" | "library", expanded: ExploreExpandedGraph, minScore?: number): ExploreGraphViewPayload;
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,

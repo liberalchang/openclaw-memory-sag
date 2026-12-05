@@ -45,7 +45,7 @@ import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
 import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/worker.js";
 import { LibraryClient } from "./library/client.js";
-import { Maintenance, type MaintenanceStoreClient } from "./maintenance/index.js";
+import { Maintenance, type MaintenanceLibrary, type MaintenanceStoreClient } from "./maintenance/index.js";
 import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
 import type { LibraryExploreOverview, LibraryFileSummary } from "./library/storage.js";
 import { assertSessionKeyForAgent } from "./vault/conversations.js";
@@ -610,6 +610,26 @@ function mergeScoringPatch(
 
 type ExploreScopeValue = "all" | "vault" | "library";
 
+/** Synchronous lazy build only for warm-able projections; larger dirty stores stay stale. */
+const EXPLORE_SYNC_RECONCILE_LIMIT = 2000;
+const EXPLORE_STALE_RECONCILE_LIMIT = 500;
+const EXPLORE_RECONCILE_MIN_SCORE = 0.05;
+
+/**
+ * Whether an Explore overview should be rebuilt inside the read path.
+ * Cold projections may warm up to 2000 records; an existing projection is only
+ * refreshed while <=500 records, so 501-2000 dirty stores keep the stale view.
+ */
+export function shouldSynchronouslyReconcileExplore(overview: {
+  graphVersion: number;
+  dirty: boolean;
+  summaryCount: number;
+}): boolean {
+  return overview.graphVersion === 0
+    ? overview.summaryCount <= EXPLORE_SYNC_RECONCILE_LIMIT
+    : overview.dirty && overview.summaryCount <= EXPLORE_STALE_RECONCILE_LIMIT;
+}
+
 export type ExploreClusterSource = {
   sourceKind: "vault" | "library";
   overview: ExploreOverview | LibraryExploreOverview;
@@ -671,7 +691,7 @@ function exploreVisibleRecordCount(overview: ExploreOverview | LibraryExploreOve
 export function buildExploreClusterPayload(
   scope: ExploreScopeValue,
   sources: ReadonlyArray<ExploreClusterSource>,
-  options: { offset: number; limit: number; maxEdges?: number },
+  options: { offset: number; limit: number; maxEdges?: number; minScore?: number },
 ): ExploreGraphViewPayload {
   const capNodes = Math.max(
     1,
@@ -681,6 +701,7 @@ export function buildExploreClusterPayload(
     0,
     Math.min(FEATURE_BUDGET.maxExploreEdges, Math.floor(options.maxEdges ?? FEATURE_BUDGET.maxExploreEdges)),
   );
+  const minScore = Math.max(0, Math.min(1, options.minScore ?? EXPLORE_RECONCILE_MIN_SCORE));
   const offset = Math.max(0, Math.floor(options.offset));
   const vault = sources.find((source) => source.sourceKind === "vault");
   const library = sources.find((source) => source.sourceKind === "library");
@@ -743,7 +764,13 @@ export function buildExploreClusterPayload(
       ? buildCrossSourceCommunityEdges(selectedVault, selectedLibrary, capEdges)
       : [];
   const edges = [...internal, ...cross]
-    .filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to))
+    .filter(
+      (edge) =>
+        pageIds.has(edge.from) &&
+        pageIds.has(edge.to) &&
+        Number.isFinite(edge.score) &&
+        edge.score >= minScore,
+    )
     .map((edge) => ({
       from: edge.from,
       to: edge.to,
@@ -806,7 +833,9 @@ export function buildExploreSubgraphPayload(
   scope: ExploreScopeValue,
   sourceKind: "vault" | "library",
   expanded: ExploreExpandedGraph,
+  minScore = EXPLORE_RECONCILE_MIN_SCORE,
 ): ExploreGraphViewPayload {
+  const threshold = Math.max(0, Math.min(1, minScore));
   const payload: ExploreGraphViewPayload = {
     scope,
     nodes: expanded.nodes.map((node) => ({
@@ -815,12 +844,14 @@ export function buildExploreSubgraphPayload(
       title: truncateTitle(node.title),
       degree: node.degree,
     })),
-    edges: expanded.edges.map((edge) => ({
-      from: edge.from,
-      to: edge.to,
-      score: edge.score,
-      terms: edge.terms,
-    })),
+    edges: expanded.edges
+      .filter((edge) => Number.isFinite(edge.score) && edge.score >= threshold)
+      .map((edge) => ({
+        from: edge.from,
+        to: edge.to,
+        score: edge.score,
+        terms: edge.terms,
+      })),
     total: expanded.nodes.length,
     offset: 0,
     nextOffset: null,
@@ -1030,10 +1061,23 @@ export function createMemorySagService(
     },
   };
 
+  // Maintenance runs outside any caller session, so it needs an explicit
+  // system-level Library adapter carrying `canReadLibrary: true`; passing the
+  // bare LibraryClient would make every reconcile fail the ACL assertion.
+  const maintenanceLibrary: MaintenanceLibrary = {
+    rescan: () => libraryClient.rescan(),
+    ...(libraryClient.checkAnchorTarget
+      ? { checkAnchorTarget: libraryClient.checkAnchorTarget.bind(libraryClient) }
+      : {}),
+    dispose: () => libraryClient.dispose(),
+    reconcileExploreGraph: () =>
+      libraryClient.reconcileExploreGraph({ canReadLibrary: true }),
+  };
+
   const maintenance = new Maintenance({
     getConfig: () => currentConfig,
     snapshot: () => stores.snapshot(),
-    library: libraryClient,
+    library: maintenanceLibrary,
     runOnStore: (access, fn) =>
       runOnStore(access, (client, pinned) => fn(client as MaintenanceStoreClient, pinned)),
     log: {
@@ -1122,10 +1166,79 @@ export function createMemorySagService(
   };
 
   /**
-   * Read both Vault and Library Explore overviews. Small/medium projections
-   * (`summaryCount <= 2000`) are rebuilt synchronously on first read; larger cold
-   * stores return the bounded indexing-degraded view instead of blocking the worker.
+   * Read both Vault and Library Explore overviews. A projection is rebuilt
+   * synchronously only while it can stay fast: cold stores up to 2000 records,
+   * or dirty stores up to 500. Bigger cold stores degrade with `graph_indexing`
+   * and schedule a non-blocking background build; bigger dirty stores keep the
+   * previous community view with `stale_cache`.
    */
+  const exploreReconcileInFlight = new Set<string>();
+
+  const scheduleBackgroundExploreReconcile = (
+    access: VaultAccess,
+    vaultCold: boolean,
+    libraryCold: boolean,
+  ): void => {
+    if (!currentConfig.writesEnabled) return;
+    if (vaultCold) {
+      const key = `vault:${access.storeKey}:${partitionKey(access.scope)}`;
+      if (!exploreReconcileInFlight.has(key)) {
+        exploreReconcileInFlight.add(key);
+        setTimeout(() => {
+          void (async () => {
+            try {
+              const audience =
+                access.scope.visibility === "conversation"
+                  ? {
+                      kind: "conversation" as const,
+                      sessionId: access.scope.sessionId,
+                      ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
+                    }
+                  : {
+                      kind: "owner-private" as const,
+                      ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
+                    };
+              const backgroundAccess = resolveFeaturePrincipal({
+                source: "service",
+                agentId: access.agentId,
+                storeKey: access.storeKey,
+                audience,
+                write: false,
+                writesEnabled: true,
+              });
+              await runOnStore(backgroundAccess, (client, pinned) =>
+                client.reconcileExploreGraph(pinned, {
+                  minScore: EXPLORE_RECONCILE_MIN_SCORE,
+                }),
+              );
+            } catch {
+              // Nightly maintenance retries any partition that could not warm here.
+            } finally {
+              exploreReconcileInFlight.delete(key);
+            }
+          })();
+        }, 0);
+      }
+    }
+    if (libraryCold && !exploreReconcileInFlight.has("library")) {
+      exploreReconcileInFlight.add("library");
+      setTimeout(() => {
+        void (async () => {
+          try {
+            await libraryClient.reconcileExploreGraph({ canReadLibrary: true });
+          } catch {
+            // Nightly maintenance retries the shared Library projection.
+          } finally {
+            exploreReconcileInFlight.delete("library");
+          }
+        })();
+      }, 0);
+    }
+  };
+
+  const shouldSyncReconcile = (overview: ExploreOverview): boolean =>
+    shouldSynchronouslyReconcileExplore(overview);
+
   const loadExploreOverviews = async (
     access: VaultAccess,
     includeVault: boolean,
@@ -1137,9 +1250,9 @@ export function createMemorySagService(
     let vault: ExploreOverview | null = null;
     if (includeVault && (await checkStoreExists(access.storeKey))) {
       vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
-      if (vault.needsReconcile && vault.summaryCount <= 2000) {
+      if (shouldSyncReconcile(vault)) {
         await runOnStore(access, (client, pinned) =>
-          client.reconcileExploreGraph(pinned, { minScore: 0 }),
+          client.reconcileExploreGraph(pinned, { minScore: EXPLORE_RECONCILE_MIN_SCORE }),
         );
         vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
       }
@@ -1155,7 +1268,7 @@ export function createMemorySagService(
         },
         access.assertCurrent,
       );
-      if (library.needsReconcile && library.summaryCount <= 2000) {
+      if (shouldSyncReconcile(library)) {
         await libraryClient.reconcileExploreGraph({ canReadLibrary: true }, access.assertCurrent);
         library = await libraryClient.exploreOverview(
           {
@@ -1167,6 +1280,11 @@ export function createMemorySagService(
         );
       }
     }
+    scheduleBackgroundExploreReconcile(
+      access,
+      vault?.coldStart === true,
+      library?.coldStart === true,
+    );
     return { vault, library };
   };
 
@@ -1894,8 +2012,15 @@ export function createMemorySagService(
             Math.floor(input.depth ?? 1),
           ),
         );
-        const expandLimit = wantsDepth
-          ? FEATURE_BUDGET.maxExploreExpandNodes
+        const isSubgraph = wantsDepth || isCluster;
+        const expandLimit = isSubgraph
+          ? Math.max(
+              1,
+              Math.min(
+                FEATURE_BUDGET.maxExploreExpandNodes,
+                Math.floor(input.limit ?? FEATURE_BUDGET.maxExploreExpandNodes),
+              ),
+            )
           : 6;
 
         let expanded: { graph: ExploreExpandedGraph; sourceKind: "vault" | "library" } | null =
@@ -1945,7 +2070,10 @@ export function createMemorySagService(
             return maybeProject(context, "explore", { scope, node: null, neighbors: [] });
           }
           const neighbors = graph.edges
-            .filter((edge) => edge.from === id || edge.to === id)
+            .filter(
+              (edge) =>
+                (edge.from === id || edge.to === id) && edge.score >= minScore,
+            )
             .flatMap((edge) => {
               const otherId = edge.from === id ? edge.to : edge.from;
               const other = nodesById.get(otherId);
@@ -1982,7 +2110,12 @@ export function createMemorySagService(
           context,
           "explore",
           fitExploreToBudget(
-            buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph),
+            buildExploreSubgraphPayload(
+              scope,
+              expanded.sourceKind,
+              expanded.graph,
+              minScore,
+            ),
           ),
         );
       }
@@ -2142,6 +2275,7 @@ export function createMemorySagService(
             offset,
             limit,
             maxEdges: FEATURE_BUDGET.maxExploreEdges,
+            minScore,
           }),
         ),
       );
@@ -2163,13 +2297,14 @@ export function createMemorySagService(
       }
 
       const includeLibrary = access.canReadLibrary === true;
-      const { vault, library } = await loadExploreOverviews(access, true, includeLibrary);
+      const vaultAvailable = await checkStoreExists(access.storeKey);
+      const libraryAvailable = includeLibrary;
 
       const byId = new Map<
         string,
         { node: ExploreNodeInput; sourceKind: "vault" | "library" }
       >();
-      if (vault) {
+      if (vaultAvailable) {
         const rows = await runOnStore(access, (client, pinned) =>
           client.getExploreSummaries(pinned, { ids: [input.fromId, input.toId] }),
         );
@@ -2185,7 +2320,7 @@ export function createMemorySagService(
           });
         }
       }
-      if (library) {
+      if (libraryAvailable) {
         const rows = await libraryClient.getExploreSummaries(
           {
             storeKey: access.storeKey,
@@ -2221,11 +2356,11 @@ export function createMemorySagService(
       // pairs are scored on just those two summaries (O(1)), never the whole graph.
       let edge: ExploreEdgeSummary | null = null;
       if (fromEntry.sourceKind === toEntry.sourceKind) {
-        if (fromEntry.sourceKind === "vault" && vault) {
+        if (fromEntry.sourceKind === "vault" && vaultAvailable) {
           edge = await runOnStore(access, (client, pinned) =>
             client.exploreEdgeSummary(pinned, input.fromId, input.toId),
           );
-        } else if (fromEntry.sourceKind === "library" && library) {
+        } else if (fromEntry.sourceKind === "library" && libraryAvailable) {
           edge = await libraryClient.exploreEdgeSummary(
             {
               fromId: input.fromId,
