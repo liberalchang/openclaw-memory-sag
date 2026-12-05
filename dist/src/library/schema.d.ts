@@ -8,4 +8,9 @@ import { type SchemaDefinition } from "../host-compat/sqlite.js";
 export declare const LIBRARY_SCHEMA: SchemaDefinition;
 /** Ensure `library.sqlite` is migrated to the latest schema version. */
 export declare function ensureLibrarySchema(db: DatabaseSync): void;
+/**
+ * Idempotently create the rebuildable Library Explore graph projection tables.
+ * No `LIBRARY_SCHEMA` version bump: old libraries get empty tables on open.
+ */
+export declare function ensureLibraryExploreGraphSchema(db: DatabaseSync): void;
 //# sourceMappingURL=schema.d.ts.map

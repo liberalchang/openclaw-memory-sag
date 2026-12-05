@@ -185,5 +185,75 @@ export const LIBRARY_SCHEMA = {
 /** Ensure `library.sqlite` is migrated to the latest schema version. */
 export function ensureLibrarySchema(db) {
     ensureDatabaseSchema(db, LIBRARY_SCHEMA);
+    ensureLibraryExploreGraphSchema(db);
+}
+/**
+ * Idempotently create the rebuildable Library Explore graph projection tables.
+ * No `LIBRARY_SCHEMA` version bump: old libraries get empty tables on open.
+ */
+export function ensureLibraryExploreGraphSchema(db) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS library_explore_graph_meta_v1 (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      graph_version INTEGER NOT NULL DEFAULT 0,
+      summary_fingerprint TEXT NOT NULL DEFAULT '',
+      node_count INTEGER NOT NULL DEFAULT 0,
+      edge_count INTEGER NOT NULL DEFAULT 0,
+      community_count INTEGER NOT NULL DEFAULT 0,
+      min_score REAL NOT NULL DEFAULT 0.05,
+      dirty INTEGER NOT NULL DEFAULT 1,
+      incremental_runs INTEGER NOT NULL DEFAULT 0,
+      updated_ms INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS library_explore_edges_v1 (
+      from_id TEXT NOT NULL,
+      to_id TEXT NOT NULL,
+      score REAL NOT NULL,
+      terms_json TEXT NOT NULL,
+      PRIMARY KEY (from_id, to_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_library_explore_edges_from
+      ON library_explore_edges_v1(from_id, score DESC, to_id);
+    CREATE INDEX IF NOT EXISTS idx_library_explore_edges_to
+      ON library_explore_edges_v1(to_id, score DESC, from_id);
+
+    CREATE TABLE IF NOT EXISTS library_explore_communities_v1 (
+      community_id TEXT NOT NULL PRIMARY KEY,
+      label TEXT NOT NULL,
+      member_count INTEGER NOT NULL,
+      internal_edges INTEGER NOT NULL,
+      degree INTEGER NOT NULL,
+      top_terms_json TEXT NOT NULL,
+      representative_id TEXT NOT NULL,
+      graph_version INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_library_explore_communities_rank
+      ON library_explore_communities_v1(member_count DESC, degree DESC, community_id);
+
+    CREATE TABLE IF NOT EXISTS library_explore_community_members_v1 (
+      node_id TEXT NOT NULL PRIMARY KEY,
+      community_id TEXT NOT NULL,
+      node_title TEXT NOT NULL,
+      node_degree INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_library_explore_comm_members_comm
+      ON library_explore_community_members_v1(community_id, node_degree DESC, node_id);
+
+    CREATE TABLE IF NOT EXISTS library_explore_community_edges_v1 (
+      from_community TEXT NOT NULL,
+      to_community TEXT NOT NULL,
+      weight INTEGER NOT NULL,
+      score REAL NOT NULL,
+      terms_json TEXT NOT NULL,
+      PRIMARY KEY (from_community, to_community)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_library_explore_comm_edges_rank
+      ON library_explore_community_edges_v1(score DESC, weight DESC, from_community, to_community);
+  `);
 }
 //# sourceMappingURL=schema.js.map

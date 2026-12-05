@@ -400,5 +400,81 @@ export function ensureStateSchema(db) {
     ensureChronicleSchema(db);
     ensureSourceReceiptsSchema(db);
     ensureConversationCheckpointsSchema(db);
+    ensureExploreGraphSchema(db);
+}
+/**
+ * Idempotently create the rebuildable Explore graph projection tables. These are
+ * derived projections: no `STATE_SCHEMA` version bump and no migration needed.
+ */
+export function ensureExploreGraphSchema(db) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS explore_graph_meta_v1 (
+      partition TEXT PRIMARY KEY,
+      graph_version INTEGER NOT NULL DEFAULT 0,
+      summary_fingerprint TEXT NOT NULL DEFAULT '',
+      node_count INTEGER NOT NULL DEFAULT 0,
+      edge_count INTEGER NOT NULL DEFAULT 0,
+      community_count INTEGER NOT NULL DEFAULT 0,
+      min_score REAL NOT NULL DEFAULT 0.05,
+      dirty INTEGER NOT NULL DEFAULT 1,
+      incremental_runs INTEGER NOT NULL DEFAULT 0,
+      updated_ms INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS explore_edges_v1 (
+      partition TEXT NOT NULL,
+      from_id TEXT NOT NULL,
+      to_id TEXT NOT NULL,
+      score REAL NOT NULL,
+      terms_json TEXT NOT NULL,
+      PRIMARY KEY (partition, from_id, to_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_explore_edges_from
+      ON explore_edges_v1(partition, from_id, score DESC, to_id);
+    CREATE INDEX IF NOT EXISTS idx_explore_edges_to
+      ON explore_edges_v1(partition, to_id, score DESC, from_id);
+
+    CREATE TABLE IF NOT EXISTS explore_communities_v1 (
+      partition TEXT NOT NULL,
+      community_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      member_count INTEGER NOT NULL,
+      internal_edges INTEGER NOT NULL,
+      degree INTEGER NOT NULL,
+      top_terms_json TEXT NOT NULL,
+      representative_id TEXT NOT NULL,
+      graph_version INTEGER NOT NULL,
+      PRIMARY KEY (partition, community_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_explore_communities_rank
+      ON explore_communities_v1(partition, member_count DESC, degree DESC, community_id);
+
+    CREATE TABLE IF NOT EXISTS explore_community_members_v1 (
+      partition TEXT NOT NULL,
+      node_id TEXT NOT NULL,
+      community_id TEXT NOT NULL,
+      node_title TEXT NOT NULL,
+      node_degree INTEGER NOT NULL,
+      PRIMARY KEY (partition, node_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_explore_comm_members_comm
+      ON explore_community_members_v1(partition, community_id, node_degree DESC, node_id);
+
+    CREATE TABLE IF NOT EXISTS explore_community_edges_v1 (
+      partition TEXT NOT NULL,
+      from_community TEXT NOT NULL,
+      to_community TEXT NOT NULL,
+      weight INTEGER NOT NULL,
+      score REAL NOT NULL,
+      terms_json TEXT NOT NULL,
+      PRIMARY KEY (partition, from_community, to_community)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_explore_comm_edges_rank
+      ON explore_community_edges_v1(partition, score DESC, weight DESC, from_community, to_community);
+  `);
 }
 //# sourceMappingURL=state-schema.js.map

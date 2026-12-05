@@ -36,4 +36,9 @@ export declare function ensureSourceReceiptsSchema(db: DatabaseSync): void;
 export declare function ensureConversationCheckpointsSchema(db: DatabaseSync): void;
 /** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export declare function ensureStateSchema(db: DatabaseSync): void;
+/**
+ * Idempotently create the rebuildable Explore graph projection tables. These are
+ * derived projections: no `STATE_SCHEMA` version bump and no migration needed.
+ */
+export declare function ensureExploreGraphSchema(db: DatabaseSync): void;
 //# sourceMappingURL=state-schema.d.ts.map
