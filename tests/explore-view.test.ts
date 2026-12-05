@@ -306,7 +306,7 @@ describe("Explore Control UI page", () => {
       expect(mock.exploreCalls.length).toBeGreaterThan(0);
     });
     expect(root.querySelector("[data-tab='explore']")!.getAttribute("aria-pressed")).toBe("true");
-    expect(mock.exploreCalls[0]).toMatchObject({ scope: "all", limit: 100 });
+    expect(mock.exploreCalls[0]).toMatchObject({ scope: "all", limit: 200 });
 
     await vi.waitFor(() => {
       const stats = root.querySelector("[data-testid='explore-stats']");
@@ -665,5 +665,456 @@ describe("Explore Control UI page", () => {
     const css = readFileSync("src/control-ui/control-ui.css", "utf8");
     expect(css).toContain(".sag-explore-detail-title");
     expect(css).toContain("overflow-wrap: anywhere");
+  });
+});
+
+describe("Explore LOD community layer and drill-down", () => {
+  const CLUSTER_GRAPH = {
+    scope: "all",
+    nodes: [
+      {
+        id: "cluster:v:a",
+        sourceKind: "vault" as const,
+        title: "Topic A",
+        degree: 1,
+        nodeKind: "cluster" as const,
+        memberCount: 42,
+        communityId: "cluster:v:a",
+        topTerms: ["急停", "AGV"],
+      },
+      {
+        id: "cluster:l:b",
+        sourceKind: "library" as const,
+        title: "Topic B",
+        degree: 1,
+        nodeKind: "cluster" as const,
+        memberCount: 7,
+        communityId: "cluster:l:b",
+        topTerms: ["manual"],
+      },
+    ],
+    edges: [
+      {
+        from: "cluster:v:a",
+        to: "cluster:l:b",
+        score: 0.5,
+        weight: 3,
+        terms: [{ term: "急停", score: 0.5 }],
+      },
+    ],
+    total: 2,
+    offset: 0,
+    nextOffset: null,
+    level: "clusters" as const,
+    totalRecords: 49,
+    graphVersion: 1,
+  };
+
+  const CLUSTER_SUBGRAPH = {
+    scope: "all",
+    nodes: [
+      { id: "rec-1", sourceKind: "vault" as const, title: "AGV Safety Spec", degree: 1 },
+      { id: "lib-1", sourceKind: "library" as const, title: "forklift-manual.pdf", degree: 1 },
+    ],
+    edges: [
+      {
+        from: "rec-1",
+        to: "lib-1",
+        score: 0.82,
+        terms: [{ term: "急停", score: 0.4 }],
+      },
+    ],
+    total: 2,
+    offset: 0,
+    nextOffset: null,
+    level: "subgraph" as const,
+    focusId: "cluster:v:a",
+  };
+
+  function lodExplore(payload: ExplorePayload & { depth?: number }): unknown {
+    if (!payload.id) return CLUSTER_GRAPH;
+    if (payload.id.startsWith("cluster:")) return CLUSTER_SUBGRAPH;
+    if (payload.depth) return { ...CLUSTER_SUBGRAPH, focusId: payload.id, depth: payload.depth };
+    return {
+      scope: "all",
+      node: { id: "rec-1", sourceKind: "vault", title: "AGV Safety Spec" },
+      neighbors: [
+        {
+          id: "lib-1",
+          sourceKind: "library",
+          title: "forklift-manual.pdf",
+          score: 0.82,
+          terms: [{ term: "急停", score: 0.4 }],
+        },
+      ],
+    };
+  }
+
+  function makeLodHost(overrides: Record<string, unknown> = {}) {
+    const mock = createExploreHost(overrides);
+    const calls: Array<ExplorePayload & { depth?: number }> = [];
+    mock.host.request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === "plugins.sessionAction") {
+        const op = String(params.actionId ?? "");
+        if (op === "explore") {
+          const payload = params.payload as ExplorePayload & { depth?: number };
+          calls.push(payload);
+          return { ok: true, result: lodExplore(payload) };
+        }
+        if (op === "explore_evidence") {
+          return { ok: true, result: { term: "急停", from: [], to: [] } };
+        }
+        if (op === "stores_snapshot" || op === "status" || op === "recent") {
+          return { ok: true, result: defaultAnswer(op) };
+        }
+      }
+      return {};
+    }) as never;
+    return { mock, calls };
+  }
+
+  function defaultAnswer(op: string): unknown {
+    if (op === "stores_snapshot") {
+      return {
+        initialized: true,
+        registryId: "reg-1",
+        generation: 1,
+        defaultAgent: "main",
+        stores: [
+          {
+            storeKey: "default",
+            vaultId: "v1",
+            label: "Default Store",
+            status: "active",
+            agents: ["main"],
+            createdAt: "2026-12-03T00:00:00.000Z",
+            updatedAt: "2026-12-03T00:00:00.000Z",
+          },
+        ],
+        grants: [],
+        activeCutover: null,
+        agentBindings: { main: "default" },
+        configuredStores: {},
+      };
+    }
+    if (op === "status") {
+      return {
+        initialized: true,
+        storeKey: "default",
+        vaultId: "v1",
+        scope: "private",
+        writesEnabled: true,
+        readOnly: false,
+        canReadLibrary: true,
+        pendingMutations: 0,
+        conflictMutations: 0,
+        ontologyFingerprint: "a".repeat(64),
+        git: { state: "committed", pending: 0, message: "Clean" },
+        recordCounts: { total: 3, active: 3 },
+        issues: [],
+        library: {
+          available: true,
+          fileCount: 1,
+          readyCount: 1,
+          needsOcrCount: 0,
+          errorCount: 0,
+          mountedRootCount: 0,
+        },
+        scoring: { provider: "auto", backend: "bm25-only", degraded: true },
+      };
+    }
+    return {
+      initialized: true,
+      vaultId: "v1",
+      items: [],
+      total: 0,
+      offset: 0,
+      nextOffset: null,
+      nextCursor: null,
+    };
+  }
+
+  it("renders clusters, expands a cluster with a no-depth request, and returns to the global layer", async () => {
+    expect(enMessages.sag.explore.expandCluster).toBeTruthy();
+    expect(zhCnMessages.sag.explore.expandCluster).toBeTruthy();
+    const { mock, calls } = makeLodHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-testid='explore-stats']")?.textContent).toContain(
+        "Clusters 2 (49 records)",
+      );
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='cluster:v:a']")!.click();
+
+    await vi.waitFor(() => {
+      const detail = root.querySelector(".sag-explore-detail");
+      expect(detail?.textContent).toContain("Topic A");
+      expect(detail?.textContent).toContain("42 records");
+    });
+    const expand = root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-cluster-expand']",
+    )!;
+    expect(expand).not.toBeNull();
+    expand.click();
+
+    await vi.waitFor(() => {
+      const last = calls.at(-1)!;
+      expect(last.id).toBe("cluster:v:a");
+      expect("depth" in last).toBe(false);
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-breadcrumb-current")?.textContent).toBe("Topic A");
+    });
+
+    root.querySelector<HTMLButtonElement>("[data-action='explore-back-global']")!.click();
+    await vi.waitFor(() => {
+      const last = calls.at(-1)!;
+      expect(last.id).toBeUndefined();
+      expect(last.limit).toBe(200);
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-breadcrumb")).toBeNull();
+    });
+  });
+
+  it("expands a node neighborhood with depth, switches depth, and issues a no-depth focus request", async () => {
+    const { mock, calls } = makeLodHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='cluster:v:a']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-cluster-expand']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-cluster-expand']",
+    )!.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-node-id='rec-1']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-node-id='rec-1']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-expand-node']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-expand-node']",
+    )!.click();
+
+    await vi.waitFor(() => {
+      const last = calls.at(-1)!;
+      expect(last).toMatchObject({ id: "rec-1", depth: 1, limit: 80 });
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-depth-2']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-depth-2']")!.click();
+    await vi.waitFor(() => {
+      expect(calls.at(-1)).toMatchObject({ id: "rec-1", depth: 2, limit: 80 });
+    });
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-node-id='rec-1']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-node-id='rec-1']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-node-focus']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-node-focus']",
+    )!.click();
+    await vi.waitFor(() => {
+      const last = calls.at(-1)!;
+      expect(last.id).toBe("rec-1");
+      expect("depth" in last).toBe(false);
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-depth-2']")).toBeNull();
+      expect(root.querySelector("[data-action='explore-depth-1']")).toBeNull();
+    });
+  });
+
+  it("clears the focus breadcrumb and resets depth when the viewed agent changes", async () => {
+    const { mock, calls } = makeLodHost({
+      stores_snapshot: {
+        initialized: true,
+        registryId: "reg-1",
+        generation: 1,
+        defaultAgent: "main",
+        stores: [
+          {
+            storeKey: "default",
+            vaultId: "v1",
+            label: "Default Store",
+            status: "active",
+            agents: ["main"],
+            createdAt: "2026-12-03T00:00:00.000Z",
+            updatedAt: "2026-12-03T00:00:00.000Z",
+          },
+          {
+            storeKey: "worker",
+            vaultId: "v2",
+            label: "Worker Store",
+            status: "active",
+            agents: ["worker"],
+            createdAt: "2026-12-03T00:00:00.000Z",
+            updatedAt: "2026-12-03T00:00:00.000Z",
+          },
+        ],
+        grants: [],
+        activeCutover: null,
+        agentBindings: { main: "default", worker: "worker" },
+        configuredStores: {},
+      },
+    });
+    mock.host.agents.rows.push({ id: "worker", name: "Worker" });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='cluster:v:a']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-cluster-expand']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-cluster-expand']",
+    )!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-node-id='rec-1']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-node-id='rec-1']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-expand-node']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-expand-node']",
+    )!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-depth-2']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-depth-2']")!.click();
+    await vi.waitFor(() => {
+      expect(calls.at(-1)).toMatchObject({ id: "rec-1", depth: 2 });
+    });
+    expect(root.querySelector(".sag-explore-breadcrumb-current")?.textContent).toBe(
+      "AGV Safety Spec",
+    );
+
+    const select = root.querySelector<HTMLSelectElement>(".sag-agent-select select")!;
+    select.value = "worker";
+    select.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() => {
+      const last = calls.at(-1)!;
+      expect(last.id).toBeUndefined();
+      expect("depth" in last).toBe(false);
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-breadcrumb")).toBeNull();
+    });
+
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='cluster:v:a']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-cluster-expand']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-cluster-expand']",
+    )!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-node-id='rec-1']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-node-id='rec-1']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-expand-node']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-expand-node']",
+    )!.click();
+    await vi.waitFor(() => {
+      const depthOne = root.querySelector<HTMLButtonElement>("[data-action='explore-depth-1']");
+      expect(depthOne?.getAttribute("aria-pressed")).toBe("true");
+      expect(calls.at(-1)).toMatchObject({ id: "rec-1", depth: 1 });
+    });
+  });
+
+  it("guides cluster coarse edges to expansion instead of opening evidence", async () => {
+    const { mock, calls } = makeLodHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    const expand = root.querySelector<HTMLButtonElement>(
+      "[data-action='explore-cluster-expand'][data-cluster-id]",
+    )!;
+    expect(expand).not.toBeNull();
+    expand.click();
+
+    await vi.waitFor(() => {
+      expect(calls.at(-1)).toMatchObject({ id: "cluster:v:a" });
+    });
+    expect(mock.evidenceCalls.length).toBe(0);
+  });
+
+  it("shows a non-blocking degraded banner per reason and refreshes", async () => {
+    for (const [reason, phrase] of [
+      ["graph_indexing", "Community indexing is still running"],
+      ["stale_cache", "Showing the previous community view"],
+      ["budget_capped", "exceeded the host budget"],
+    ] as const) {
+      let requests = 0;
+      const mock = createExploreHost({
+        explore: () => {
+          requests += 1;
+          return {
+            scope: "all",
+            nodes: [],
+            edges: [],
+            total: 0,
+            offset: 0,
+            nextOffset: null,
+            degraded: true,
+            degradedReason: reason,
+          };
+        },
+      });
+      const { root } = mountExplore(mock);
+      await vi.waitFor(() => {
+        const banner = root.querySelector<HTMLElement>("[data-testid='explore-degraded']");
+        expect(banner?.dataset.reason).toBe(reason);
+        expect(banner?.textContent).toContain(phrase);
+      });
+      const before = requests;
+      root.querySelector<HTMLButtonElement>("[data-action='explore-degraded-refresh']")!.click();
+      await vi.waitFor(() => {
+        expect(requests).toBeGreaterThan(before);
+      });
+    }
   });
 });

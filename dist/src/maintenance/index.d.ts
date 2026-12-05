@@ -6,7 +6,7 @@ import type { LibraryAnchorResolverLike } from "../storage/client.js";
 import type { RelinkInput, RelinkOutput, VaultStorageAccess } from "../vault/storage.js";
 export declare const MAINTENANCE_JOB_ID = "memory-sag:maintenance";
 /** Jobs in one pass, in order. Every job is zero-LLM and bounded per Store. */
-export declare const MAINTENANCE_JOBS: readonly ["library-rescan", "sync-index", "relink", "anchor-reconcile", "chronicle-reconcile"];
+export declare const MAINTENANCE_JOBS: readonly ["library-rescan", "sync-index", "relink", "anchor-reconcile", "chronicle-reconcile", "explore-reconcile"];
 export type MaintenanceTrigger = "scheduled" | "manual";
 export type MaintenanceOutcome = "ok" | "failed" | "skipped";
 export type MaintenanceVault = {
@@ -57,9 +57,11 @@ export type MaintenanceStoreClient = {
         reconciled: number;
         snapshot: string;
     }>;
+    reconcileExploreGraph(access: VaultStorageAccess): Promise<unknown>;
 };
 export type MaintenanceLibrary = {
     rescan(): Promise<unknown>;
+    reconcileExploreGraph?(): Promise<unknown>;
     checkAnchorTarget?: LibraryAnchorResolverLike["checkAnchorTarget"];
     dispose?: LibraryAnchorResolverLike["dispose"];
 };

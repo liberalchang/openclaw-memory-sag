@@ -2,6 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import type { LibraryConfig, MountedRootConfig } from "../config/schema.js";
 import type { AnchorTargetInfo } from "../evidence/anchor.js";
 import { type FtsMatchMode } from "../storage/fts-utils.js";
+import { type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreOverview, type ExploreReconcileResult } from "./explore-store.js";
+/** ACL-filtered Library community layer: `visibleNodeCount` counts visible members only. */
+export type LibraryExploreOverview = ExploreOverview & {
+    visibleNodeCount: number;
+};
 export type LibraryStorageOptions = {
     libraryRoot: string;
     db: DatabaseSync;
@@ -220,11 +225,16 @@ export declare class LibraryStorage {
         foldedTerm: string;
         df: number;
     }>;
-    /** Return Top-64 Explore summaries visible to the caller's `storeKey`/`agentId`. */
+    /**
+     * Return Explore summaries visible to the caller's `storeKey`/`agentId`.
+     * `ids` narrows to specific file ids; `limit` caps the ACL-filtered result.
+     */
     getExploreSummaries(opts?: {
         storeKey?: string;
         agentId?: string;
         canReadLibrary?: boolean;
+        ids?: string[];
+        limit?: number;
     }): Array<{
         fileId: string;
         title: string;
@@ -233,6 +243,38 @@ export declare class LibraryStorage {
             weight: number;
         }>;
     }>;
+    /** Rebuild the global Library Explore projection (ACL is applied at read time). */
+    reconcileExploreGraph(opts?: {
+        canReadLibrary?: boolean;
+    }): ExploreReconcileResult;
+    /** ACL-filtered Library community layer: invisible files never contribute members or counts. */
+    exploreOverview(opts?: {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+        maxEdges?: number;
+    }): LibraryExploreOverview;
+    /** ACL-filtered Library cluster/node expansion; an invisible focus yields an empty subgraph. */
+    exploreExpand(opts: {
+        id: string;
+        depth?: number;
+        limit?: number;
+        maxEdges?: number;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): ExploreExpandedGraph;
+    /** ACL-filtered point-read of one Library edge. */
+    exploreEdgeSummary(opts: {
+        fromId: string;
+        toId: string;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): ExploreEdgeSummary | null;
+    private visibleExploreMembers;
+    private visibleExploreNodeIds;
+    private isExploreNodeVisible;
     /**
      * Read-only co-occurrence evidence: return up to `limit` chunks of one
      * ACL-visible Library file whose body/heading/title match `term`.

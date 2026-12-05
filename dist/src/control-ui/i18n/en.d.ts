@@ -266,6 +266,24 @@ export declare const enMessages: {
             readonly loadFailed: "Failed to load the association graph.";
             readonly evidenceFailed: "Failed to load co-occurrence evidence.";
             readonly termScore: "{term} ({score})";
+            readonly statsClusters: "Clusters {nodes} ({totalRecords} records) · {edges} links";
+            readonly breadcrumbRoot: "Overview";
+            readonly backToGlobal: "Back to overview";
+            readonly depthLabel: "Depth";
+            readonly depth1: "1 hop";
+            readonly depth2: "2 hops";
+            readonly expandCluster: "Expand cluster";
+            readonly expandNeighborhood: "Expand neighborhood";
+            readonly focusTopNeighbors: "Focus top 5";
+            readonly memberCount: "{count} records";
+            readonly clusterEdgeHint: "Expand a cluster first to inspect concrete record evidence.";
+            readonly degradedTitle: "Graph index notice";
+            readonly degradedReasons: {
+                readonly graph_indexing: "Community indexing is still running in the background; showing a bounded preview.";
+                readonly stale_cache: "Showing the previous community view while new records wait for refresh.";
+                readonly budget_capped: "The output exceeded the host budget and was reduced to a bounded preview.";
+            };
+            readonly degradedRefresh: "Refresh now";
         };
         readonly record: {
             readonly readOnlyNotice: "Read-only Vault inspector — direct browser edits/deletes are disabled. Use Ask Agent to update or correct.";

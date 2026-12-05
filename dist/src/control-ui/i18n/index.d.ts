@@ -268,6 +268,24 @@ export declare function selectMessages(locale: string): {
             readonly loadFailed: string;
             readonly evidenceFailed: string;
             readonly termScore: string;
+            readonly statsClusters: string;
+            readonly breadcrumbRoot: string;
+            readonly backToGlobal: string;
+            readonly depthLabel: string;
+            readonly depth1: string;
+            readonly depth2: string;
+            readonly expandCluster: string;
+            readonly expandNeighborhood: string;
+            readonly focusTopNeighbors: string;
+            readonly memberCount: string;
+            readonly clusterEdgeHint: string;
+            readonly degradedTitle: string;
+            readonly degradedReasons: {
+                readonly graph_indexing: string;
+                readonly stale_cache: string;
+                readonly budget_capped: string;
+            };
+            readonly degradedRefresh: string;
         };
         readonly record: {
             readonly readOnlyNotice: string;

@@ -2,11 +2,16 @@ import type { FeatureEventEmitter, FeatureHandlers } from "openclaw/plugin-sdk/f
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { type HostLookup } from "./client/network-policy.js";
 import { type MemorySagConfig } from "./config/schema.js";
-import type { FullOutputContract } from "./contract.js";
+import type { ContractOutput, FullOutputContract } from "./contract.js";
+import { type ExploreSharedTerm } from "./explore/graph.js";
+import type { ExploreExpandedGraph, ExploreOverview } from "./explore/store.js";
+import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import { LibraryClient } from "./library/client.js";
+import type { LibraryExploreOverview } from "./library/storage.js";
 import { FederatedSearchEngine } from "./retrieval/federated.js";
 import { type Scorer } from "./retrieval/scorer.js";
 import { Stores } from "./stores/stores.js";
+import type { ScanIssue } from "./vault/scanner.js";
 /** Observable startup-event delivery counters (regression tests and diagnostics). */
 export type ChangeEventDeliveryStats = {
     /** True once the plugin Gateway service `start()` has completed. */
@@ -82,6 +87,96 @@ export declare function recordOutputFields(record: RecordOutputSource): {
     aliases: string[];
     tags: string[];
 };
+/** Assemble one bounded `records` page from scanned records and their anchors. */
+export declare function buildRecordsListOutput(records: ReadonlyArray<RecordOutputSource>, anchors: readonly EvidenceAnchorRow[], meta: {
+    total: number;
+    offset: number;
+    facets: ContractOutput<"records">["facets"];
+    issues: ScanIssue[];
+}): ContractOutput<"records">;
+export type RecordsDetailEntry = {
+    record: RecordOutputSource;
+    primitive: string;
+};
+/** Assemble one bounded `records_detail` page, including truncated bodies. */
+export declare function buildRecordsDetailOutput(entries: ReadonlyArray<RecordsDetailEntry>, anchors: readonly EvidenceAnchorRow[], meta: {
+    vaultId: string | null;
+    offset: number;
+    limit: number;
+    facets: ContractOutput<"records_detail">["facets"];
+    issues: ScanIssue[];
+}): ContractOutput<"records_detail">;
+/** Sort, truncate, paginate, and budget one `recent` page. */
+export declare function buildRecentOutput(items: ReadonlyArray<ContractOutput<"recent">["items"][number]>, meta: {
+    initialized: boolean;
+    vaultId: string | null;
+    offset: number;
+    limit: number;
+}): ContractOutput<"recent">;
+type ExploreScopeValue = "all" | "vault" | "library";
+/**
+ * Whether an Explore overview should be rebuilt inside the read path.
+ * Cold projections may warm up to 2000 records; an existing projection is only
+ * refreshed while <=500 records, so 501-2000 dirty stores keep the stale view.
+ */
+export declare function shouldSynchronouslyReconcileExplore(overview: {
+    graphVersion: number;
+    dirty: boolean;
+    summaryCount: number;
+}): boolean;
+export type ExploreClusterSource = {
+    sourceKind: "vault" | "library";
+    overview: ExploreOverview | LibraryExploreOverview;
+};
+export type ExploreViewNode = {
+    id: string;
+    sourceKind: "vault" | "library";
+    title: string;
+    degree: number;
+    nodeKind?: "node" | "cluster";
+    memberCount?: number;
+    communityId?: string;
+    topTerms?: string[];
+};
+export type ExploreViewEdge = {
+    from: string;
+    to: string;
+    score: number;
+    terms: ExploreSharedTerm[];
+    weight?: number;
+};
+export type ExploreGraphViewPayload = {
+    scope: ExploreScopeValue;
+    nodes: ExploreViewNode[];
+    edges: ExploreViewEdge[];
+    total: number;
+    offset: number;
+    nextOffset: number | null;
+    level?: "nodes" | "clusters" | "subgraph";
+    focusId?: string;
+    depth?: number;
+    graphVersion?: number;
+    totalRecords?: number;
+    degraded?: boolean;
+    degradedReason?: "budget_capped" | "graph_indexing" | "stale_cache";
+    hint?: string;
+    [key: string]: unknown;
+};
+export declare function emptyExploreGraph(scope: ExploreScopeValue): ExploreGraphViewPayload;
+/**
+ * Merge Vault/Library community layers into one bounded `level: "clusters"`
+ * payload. Both sources share a hard 200-node / 300-edge ceiling; a two-source
+ * `scope: "all"` view keeps the Vault share proportional but never starves the
+ * Library when it has visible communities.
+ */
+export declare function buildExploreClusterPayload(scope: ExploreScopeValue, sources: ReadonlyArray<ExploreClusterSource>, options: {
+    offset: number;
+    limit: number;
+    maxEdges?: number;
+    minScore?: number;
+}): ExploreGraphViewPayload;
+/** Map one bounded `exploreExpand` result into the `level: "subgraph"` contract shape. */
+export declare function buildExploreSubgraphPayload(scope: ExploreScopeValue, sourceKind: "vault" | "library", expanded: ExploreExpandedGraph, minScore?: number): ExploreGraphViewPayload;
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
  * `StorageClient`, dynamic `Scorer`, `FederatedSearchEngine`, all 20 `sag_*` tools,
@@ -89,4 +184,5 @@ export declare function recordOutputFields(record: RecordOutputSource): {
  * both `before_prompt_build` hooks, and `apiVersion: 2` service lifecycle.
  */
 export declare function createMemorySagService(api: OpenClawPluginApi, events?: FeatureEventEmitter<FullOutputContract>, options?: CreateMemorySagServiceOptions): MemorySagService;
+export {};
 //# sourceMappingURL=service.d.ts.map

@@ -6,7 +6,10 @@ import { validateOutboundUrl } from "./client/network-policy.js";
 import { emptyChronicle, emptyLastSeen, lastSeenOutput } from "./chronicle/chronicle.js";
 import { parsePluginConfig, redactConfigSecrets, } from "./config/schema.js";
 import { evidenceSnippet, resolveEvidenceTerm } from "./explore/evidence.js";
-import { buildExploreGraph, getExploreNeighbors, } from "./explore/graph.js";
+import { buildCrossSourceCommunityEdges } from "./explore/community.js";
+import { capExploreEdges, fitExploreToBudget, truncateExploreTitles } from "./explore/budget.js";
+import { buildExploreGraph, } from "./explore/graph.js";
+import { FEATURE_BUDGET, SAFE_OUTPUT_BUDGET, admitRowsWithinBudget, truncateExcerpt, truncateTitle, } from "./feature-budget.js";
 import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
 import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/worker.js";
@@ -142,6 +145,15 @@ function toAnchorWarningBadges(recordId, anchors) {
     }
     return badges;
 }
+/** Keep list outputs within the shared per-row anchor-warning budget. */
+function budgetAnchorWarnings(warnings) {
+    return warnings
+        .slice(0, FEATURE_BUDGET.maxListAnchorWarningsPerRow)
+        .map((warning) => ({
+        ...warning,
+        quote: truncateUtf16Safe(warning.quote, FEATURE_BUDGET.anchorQuoteMaxChars),
+    }));
+}
 function resolveWikilinkTargets(body, records) {
     const out = {};
     const byId = new Map(records.map((r) => [r.id, r]));
@@ -272,6 +284,102 @@ export function recordOutputFields(record) {
         ...recordLifecycleFields(metadata),
     };
 }
+/** Bound the list-shaped fields of a `records` / `records_detail` row. */
+function applyRecordListBudget(fields) {
+    return {
+        ...fields,
+        title: truncateTitle(fields.title),
+        aliases: fields.aliases.slice(0, FEATURE_BUDGET.maxListAliasesPerRow),
+        tags: fields.tags.slice(0, FEATURE_BUDGET.maxListTagsPerRow),
+    };
+}
+function anchorsByRecord(anchors) {
+    const byRecord = new Map();
+    for (const anchor of anchors) {
+        if (!anchor.recordId)
+            continue;
+        const list = byRecord.get(anchor.recordId) ?? [];
+        list.push(anchor);
+        byRecord.set(anchor.recordId, list);
+    }
+    return byRecord;
+}
+/** Assemble one bounded `records` page from scanned records and their anchors. */
+export function buildRecordsListOutput(records, anchors, meta) {
+    const byRecord = anchorsByRecord(anchors);
+    const page = records.map((record) => {
+        const recordId = typeof record.id === "string" ? record.id : "";
+        const warnings = budgetAnchorWarnings(toAnchorWarningBadges(recordId, byRecord.get(recordId) ?? []));
+        const body = typeof record.body === "string" ? record.body : "";
+        return {
+            ...applyRecordListBudget(recordOutputFields(record)),
+            excerpt: truncateExcerpt(body),
+            hasEvidenceWarning: warnings.length > 0,
+            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+        };
+    });
+    const admitted = admitRowsWithinBudget(page, (rows) => ({
+        records: rows,
+        total: meta.total,
+        offset: meta.offset,
+        nextOffset: meta.offset + rows.length < meta.total ? meta.offset + rows.length : null,
+        facets: meta.facets,
+        issues: meta.issues.slice(0, FEATURE_BUDGET.maxListIssues),
+    }));
+    return admitted.payload;
+}
+/** Assemble one bounded `records_detail` page, including truncated bodies. */
+export function buildRecordsDetailOutput(entries, anchors, meta) {
+    const byRecord = anchorsByRecord(anchors);
+    const page = entries
+        .slice(meta.offset, meta.offset + meta.limit)
+        .map(({ record, primitive }) => {
+        const recordId = typeof record.id === "string" ? record.id : "";
+        const warnings = budgetAnchorWarnings(toAnchorWarningBadges(recordId, byRecord.get(recordId) ?? []));
+        const body = typeof record.body === "string" ? record.body : "";
+        return {
+            ...applyRecordListBudget(recordOutputFields(record)),
+            primitive,
+            body: truncateExcerpt(body),
+            hasEvidenceWarning: warnings.length > 0,
+            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+        };
+    });
+    const admitted = admitRowsWithinBudget(page, (rows) => ({
+        initialized: true,
+        vaultId: meta.vaultId,
+        records: rows,
+        total: entries.length,
+        offset: meta.offset,
+        nextOffset: meta.offset + rows.length < entries.length ? meta.offset + rows.length : null,
+        facets: meta.facets,
+        issues: meta.issues.slice(0, FEATURE_BUDGET.maxListIssues),
+    }));
+    return admitted.payload;
+}
+/** Sort, truncate, paginate, and budget one `recent` page. */
+export function buildRecentOutput(items, meta) {
+    const normalized = items.map((item) => ({
+        ...item,
+        title: truncateTitle(item.title),
+        ...(item.summary !== undefined ? { summary: truncateExcerpt(item.summary) } : {}),
+    }));
+    normalized.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+    const page = normalized.slice(meta.offset, meta.offset + meta.limit);
+    const admitted = admitRowsWithinBudget(page, (rows) => {
+        const nextOffset = meta.offset + rows.length < normalized.length ? meta.offset + rows.length : null;
+        return {
+            initialized: meta.initialized,
+            vaultId: meta.vaultId,
+            items: rows,
+            total: normalized.length,
+            offset: meta.offset,
+            nextOffset,
+            nextCursor: nextOffset !== null ? String(nextOffset) : null,
+        };
+    });
+    return admitted.payload;
+}
 function normalizeOptionalText(raw) {
     if (raw === undefined) {
         return undefined;
@@ -309,6 +417,159 @@ function mergeScoringPatch(base, patch) {
         delete merged.apiKey;
     }
     return merged;
+}
+/** Synchronous lazy build only for warm-able projections; larger dirty stores stay stale. */
+const EXPLORE_SYNC_RECONCILE_LIMIT = 2000;
+const EXPLORE_STALE_RECONCILE_LIMIT = 500;
+const EXPLORE_RECONCILE_MIN_SCORE = 0.05;
+/**
+ * Whether an Explore overview should be rebuilt inside the read path.
+ * Cold projections may warm up to 2000 records; an existing projection is only
+ * refreshed while <=500 records, so 501-2000 dirty stores keep the stale view.
+ */
+export function shouldSynchronouslyReconcileExplore(overview) {
+    return overview.graphVersion === 0
+        ? overview.summaryCount <= EXPLORE_SYNC_RECONCILE_LIMIT
+        : overview.dirty && overview.summaryCount <= EXPLORE_STALE_RECONCILE_LIMIT;
+}
+export function emptyExploreGraph(scope) {
+    return { scope, nodes: [], edges: [], total: 0, offset: 0, nextOffset: null };
+}
+function exploreVisibleRecordCount(overview) {
+    return "visibleNodeCount" in overview ? overview.visibleNodeCount : overview.summaryCount;
+}
+/**
+ * Merge Vault/Library community layers into one bounded `level: "clusters"`
+ * payload. Both sources share a hard 200-node / 300-edge ceiling; a two-source
+ * `scope: "all"` view keeps the Vault share proportional but never starves the
+ * Library when it has visible communities.
+ */
+export function buildExploreClusterPayload(scope, sources, options) {
+    const capNodes = Math.max(1, Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(options.limit)));
+    const capEdges = Math.max(0, Math.min(FEATURE_BUDGET.maxExploreEdges, Math.floor(options.maxEdges ?? FEATURE_BUDGET.maxExploreEdges)));
+    const minScore = Math.max(0, Math.min(1, options.minScore ?? EXPLORE_RECONCILE_MIN_SCORE));
+    const offset = Math.max(0, Math.floor(options.offset));
+    const vault = sources.find((source) => source.sourceKind === "vault");
+    const library = sources.find((source) => source.sourceKind === "library");
+    const vaultCommunities = vault?.overview.communities ?? [];
+    const libraryCommunities = library?.overview.communities ?? [];
+    let picked;
+    if (vaultCommunities.length > 0 && libraryCommunities.length > 0) {
+        const total = vaultCommunities.length + libraryCommunities.length;
+        let vaultQuota = Math.min(vaultCommunities.length, Math.max(Math.min(120, capNodes), Math.round(capNodes * (vaultCommunities.length / total))));
+        let libraryQuota = Math.min(libraryCommunities.length, capNodes - vaultQuota);
+        vaultQuota = Math.min(vaultCommunities.length, capNodes - libraryQuota);
+        picked = [
+            ...vaultCommunities
+                .slice(0, vaultQuota)
+                .map((community) => ({ sourceKind: "vault", community })),
+            ...libraryCommunities
+                .slice(0, libraryQuota)
+                .map((community) => ({ sourceKind: "library", community })),
+        ];
+    }
+    else {
+        picked = [
+            ...vaultCommunities
+                .slice(0, capNodes)
+                .map((community) => ({ sourceKind: "vault", community })),
+            ...libraryCommunities
+                .slice(0, capNodes)
+                .map((community) => ({ sourceKind: "library", community })),
+        ];
+    }
+    picked.sort((a, b) => b.community.memberCount - a.community.memberCount ||
+        b.community.degree - a.community.degree ||
+        a.community.id.localeCompare(b.community.id));
+    const page = picked.slice(offset, offset + capNodes);
+    const pageIds = new Set(page.map((entry) => entry.community.id));
+    const selectedVault = page
+        .filter((entry) => entry.sourceKind === "vault")
+        .map((entry) => entry.community);
+    const selectedLibrary = page
+        .filter((entry) => entry.sourceKind === "library")
+        .map((entry) => entry.community);
+    const internal = sources.flatMap((source) => source.overview.edges.map((edge) => ({ ...edge })));
+    const cross = selectedVault.length > 0 && selectedLibrary.length > 0
+        ? buildCrossSourceCommunityEdges(selectedVault, selectedLibrary, capEdges)
+        : [];
+    const edges = [...internal, ...cross]
+        .filter((edge) => pageIds.has(edge.from) &&
+        pageIds.has(edge.to) &&
+        Number.isFinite(edge.score) &&
+        edge.score >= minScore)
+        .map((edge) => ({
+        from: edge.from,
+        to: edge.to,
+        score: edge.score,
+        terms: edge.terms.slice(0, 4),
+        weight: edge.weight,
+    }))
+        .sort((a, b) => b.score - a.score ||
+        b.weight - a.weight ||
+        a.from.localeCompare(b.from) ||
+        a.to.localeCompare(b.to))
+        .slice(0, capEdges);
+    const nodes = page.map((entry) => ({
+        id: entry.community.id,
+        sourceKind: entry.sourceKind,
+        title: truncateTitle(entry.community.label),
+        degree: entry.community.degree,
+        nodeKind: "cluster",
+        memberCount: entry.community.memberCount,
+        communityId: entry.community.id,
+        topTerms: entry.community.topTerms.slice(0, 8).map((term) => term.term),
+    }));
+    const total = Math.max(sources.reduce((count, source) => count + source.overview.communityCount, 0), picked.length);
+    const degradedSource = sources.find((source) => source.overview.degraded === true);
+    const payload = {
+        scope,
+        nodes,
+        edges,
+        total,
+        offset,
+        nextOffset: offset + page.length < total ? offset + page.length : null,
+        level: "clusters",
+        graphVersion: Math.max(0, ...sources.map((source) => source.overview.graphVersion)),
+        totalRecords: sources.reduce((count, source) => count + exploreVisibleRecordCount(source.overview), 0),
+    };
+    if (degradedSource) {
+        payload.degraded = true;
+        payload.degradedReason = degradedSource.overview.degradedReason ?? "stale_cache";
+        if (degradedSource.overview.hint)
+            payload.hint = degradedSource.overview.hint;
+    }
+    return payload;
+}
+/** Map one bounded `exploreExpand` result into the `level: "subgraph"` contract shape. */
+export function buildExploreSubgraphPayload(scope, sourceKind, expanded, minScore = EXPLORE_RECONCILE_MIN_SCORE) {
+    const threshold = Math.max(0, Math.min(1, minScore));
+    const payload = {
+        scope,
+        nodes: expanded.nodes.map((node) => ({
+            id: node.id,
+            sourceKind,
+            title: truncateTitle(node.title),
+            degree: node.degree,
+        })),
+        edges: expanded.edges
+            .filter((edge) => Number.isFinite(edge.score) && edge.score >= threshold)
+            .map((edge) => ({
+            from: edge.from,
+            to: edge.to,
+            score: edge.score,
+            terms: edge.terms,
+        })),
+        total: expanded.nodes.length,
+        offset: 0,
+        nextOffset: null,
+        level: "subgraph",
+        focusId: expanded.focusId,
+    };
+    if (expanded.depth !== undefined) {
+        payload.depth = expanded.depth;
+    }
+    return payload;
 }
 /**
  * Create the full `memory-sag` plugin service wiring `Stores`, `LibraryClient`,
@@ -484,10 +745,21 @@ export function createMemorySagService(api, events, options) {
             return currentScorer.score(req);
         },
     };
+    // Maintenance runs outside any caller session, so it needs an explicit
+    // system-level Library adapter carrying `canReadLibrary: true`; passing the
+    // bare LibraryClient would make every reconcile fail the ACL assertion.
+    const maintenanceLibrary = {
+        rescan: () => libraryClient.rescan(),
+        ...(libraryClient.checkAnchorTarget
+            ? { checkAnchorTarget: libraryClient.checkAnchorTarget.bind(libraryClient) }
+            : {}),
+        dispose: () => libraryClient.dispose(),
+        reconcileExploreGraph: () => libraryClient.reconcileExploreGraph({ canReadLibrary: true }),
+    };
     const maintenance = new Maintenance({
         getConfig: () => currentConfig,
         snapshot: () => stores.snapshot(),
-        library: libraryClient,
+        library: maintenanceLibrary,
         runOnStore: (access, fn) => runOnStore(access, (client, pinned) => fn(client, pinned)),
         log: {
             info: (message) => api.logger?.info?.(message),
@@ -553,6 +825,102 @@ export function createMemorySagService(api, events, options) {
         if (access.canReadLibrary !== true) {
             throw new AccessDeniedError("Library access denied: caller lacks canReadLibrary=true authorization.");
         }
+    };
+    /**
+     * Read both Vault and Library Explore overviews. A projection is rebuilt
+     * synchronously only while it can stay fast: cold stores up to 2000 records,
+     * or dirty stores up to 500. Bigger cold stores degrade with `graph_indexing`
+     * and schedule a non-blocking background build; bigger dirty stores keep the
+     * previous community view with `stale_cache`.
+     */
+    const exploreReconcileInFlight = new Set();
+    const scheduleBackgroundExploreReconcile = (access, vaultCold, libraryCold) => {
+        if (!currentConfig.writesEnabled)
+            return;
+        if (vaultCold) {
+            const key = `vault:${access.storeKey}:${partitionKey(access.scope)}`;
+            if (!exploreReconcileInFlight.has(key)) {
+                exploreReconcileInFlight.add(key);
+                setTimeout(() => {
+                    void (async () => {
+                        try {
+                            const audience = access.scope.visibility === "conversation"
+                                ? {
+                                    kind: "conversation",
+                                    sessionId: access.scope.sessionId,
+                                    ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
+                                }
+                                : {
+                                    kind: "owner-private",
+                                    ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
+                                };
+                            const backgroundAccess = resolveFeaturePrincipal({
+                                source: "service",
+                                agentId: access.agentId,
+                                storeKey: access.storeKey,
+                                audience,
+                                write: false,
+                                writesEnabled: true,
+                            });
+                            await runOnStore(backgroundAccess, (client, pinned) => client.reconcileExploreGraph(pinned, {
+                                minScore: EXPLORE_RECONCILE_MIN_SCORE,
+                            }));
+                        }
+                        catch {
+                            // Nightly maintenance retries any partition that could not warm here.
+                        }
+                        finally {
+                            exploreReconcileInFlight.delete(key);
+                        }
+                    })();
+                }, 0);
+            }
+        }
+        if (libraryCold && !exploreReconcileInFlight.has("library")) {
+            exploreReconcileInFlight.add("library");
+            setTimeout(() => {
+                void (async () => {
+                    try {
+                        await libraryClient.reconcileExploreGraph({ canReadLibrary: true });
+                    }
+                    catch {
+                        // Nightly maintenance retries the shared Library projection.
+                    }
+                    finally {
+                        exploreReconcileInFlight.delete("library");
+                    }
+                })();
+            }, 0);
+        }
+    };
+    const shouldSyncReconcile = (overview) => shouldSynchronouslyReconcileExplore(overview);
+    const loadExploreOverviews = async (access, includeVault, includeLibrary) => {
+        let vault = null;
+        if (includeVault && (await checkStoreExists(access.storeKey))) {
+            vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
+            if (shouldSyncReconcile(vault)) {
+                await runOnStore(access, (client, pinned) => client.reconcileExploreGraph(pinned, { minScore: EXPLORE_RECONCILE_MIN_SCORE }));
+                vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
+            }
+        }
+        let library = null;
+        if (includeLibrary && access.canReadLibrary === true) {
+            library = await libraryClient.exploreOverview({
+                storeKey: access.storeKey,
+                agentId: access.agentId,
+                canReadLibrary: true,
+            }, access.assertCurrent);
+            if (shouldSyncReconcile(library)) {
+                await libraryClient.reconcileExploreGraph({ canReadLibrary: true }, access.assertCurrent);
+                library = await libraryClient.exploreOverview({
+                    storeKey: access.storeKey,
+                    agentId: access.agentId,
+                    canReadLibrary: true,
+                }, access.assertCurrent);
+            }
+        }
+        scheduleBackgroundExploreReconcile(access, vault?.coldStart === true, library?.coldStart === true);
+        return { vault, library };
     };
     const requireWorkspaceToolContext = (context, access, filePath) => {
         if (context.source === "tool") {
@@ -776,34 +1144,11 @@ export function createMemorySagService(api, events, options) {
         },
         async records(input, context) {
             const access = await resolveContextAccess(context, { write: false });
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecordsLimit)));
             const res = await runOnStore(access, async (client, pinned) => {
-                const out = await client.records(pinned, input);
+                const out = await client.records(pinned, { ...input, limit });
                 const anchors = await client.listEvidenceAnchors(pinned);
-                const byRecord = new Map();
-                for (const a of anchors) {
-                    if (!a.recordId)
-                        continue;
-                    const list = byRecord.get(a.recordId) ?? [];
-                    list.push(a);
-                    byRecord.set(a.recordId, list);
-                }
-                return {
-                    records: out.records.map((r) => {
-                        const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
-                        const body = typeof r.body === "string" ? r.body : "";
-                        return {
-                            ...recordOutputFields(r),
-                            excerpt: truncateUtf16Safe(body.trim(), 240),
-                            hasEvidenceWarning: warnings.length > 0,
-                            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
-                        };
-                    }),
-                    total: out.total,
-                    offset: out.offset,
-                    nextOffset: out.nextOffset,
-                    facets: out.facets,
-                    issues: out.issues,
-                };
+                return buildRecordsListOutput(out.records, anchors, out);
             });
             return maybeProject(context, "records", res);
         },
@@ -882,7 +1227,7 @@ export function createMemorySagService(api, events, options) {
                 canReadLibrary: true,
             }, access.assertCurrent);
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)));
             const page = allFiles.slice(offset, offset + limit);
             const mountedRoots = currentConfig.library.mountedRoots
                 .filter((r) => {
@@ -898,13 +1243,14 @@ export function createMemorySagService(api, events, options) {
                 enabled: r.enabled,
                 reachable: existsSync(r.path),
             }));
-            return maybeProject(context, "library_list", {
-                files: page,
+            const admitted = admitRowsWithinBudget(page, (rows) => ({
+                files: rows,
                 mountedRoots,
                 total: allFiles.length,
                 offset,
-                nextOffset: offset + page.length < allFiles.length ? offset + page.length : null,
-            });
+                nextOffset: offset + rows.length < allFiles.length ? offset + rows.length : null,
+            }));
+            return maybeProject(context, "library_list", admitted.payload);
         },
         async library_read(input, context) {
             const access = await resolveContextAccess(context, { write: false });
@@ -1163,95 +1509,260 @@ export function createMemorySagService(api, events, options) {
                 requireLibraryRead(access);
             }
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(500, Math.floor(input.limit ?? 100)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(input.limit ?? 100)));
             const minScore = Math.max(0, Math.min(1, input.minScore ?? 0.05));
+            const view = input.view ?? "auto";
             const includeVault = scope !== "library";
             const includeLibrary = scope !== "vault" && access.canReadLibrary === true;
-            const storeExists = includeVault ? await checkStoreExists(access.storeKey) : false;
-            const nodes = [];
-            if (includeVault && storeExists) {
-                const summaries = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned));
-                for (const summary of summaries) {
-                    nodes.push({
-                        id: summary.sourceId,
-                        sourceKind: "vault",
-                        title: summary.title,
-                        terms: summary.terms,
-                    });
-                }
-            }
-            if (includeLibrary) {
-                const summaries = await libraryClient.getExploreSummaries({ storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true }, access.assertCurrent);
-                for (const summary of summaries) {
-                    nodes.push({
-                        id: summary.fileId,
-                        sourceKind: "library",
-                        title: summary.title,
-                        terms: summary.terms,
-                    });
-                }
-            }
-            const graph = buildExploreGraph(nodes, { minScore });
+            const { vault, library } = await loadExploreOverviews(access, includeVault, includeLibrary);
+            const vaultVisibleCount = vault?.summaryCount ?? 0;
+            const libraryVisibleCount = library?.visibleNodeCount ?? 0;
+            const visibleCount = vaultVisibleCount + libraryVisibleCount;
             if (input.id) {
-                const found = graph.nodes.find((node) => node.id === input.id);
-                const neighbors = getExploreNeighbors(graph, input.id).map((neighbor) => ({
-                    id: neighbor.id,
-                    sourceKind: neighbor.sourceKind,
-                    title: neighbor.title,
-                    score: neighbor.score,
-                    terms: neighbor.terms,
-                }));
-                return maybeProject(context, "explore", {
-                    scope,
-                    node: found
-                        ? { id: found.id, sourceKind: found.sourceKind, title: found.title }
-                        : null,
-                    neighbors,
-                });
+                const id = input.id;
+                const isCluster = id.startsWith("cluster:");
+                const wantsDepth = input.depth !== undefined;
+                const depth = Math.max(1, Math.min(FEATURE_BUDGET.maxExploreExpandDepth, Math.floor(input.depth ?? 1)));
+                const isSubgraph = wantsDepth || isCluster;
+                const expandLimit = isSubgraph
+                    ? Math.max(1, Math.min(FEATURE_BUDGET.maxExploreExpandNodes, Math.floor(input.limit ?? FEATURE_BUDGET.maxExploreExpandNodes)))
+                    : 6;
+                let expanded = null;
+                if (includeVault && vault !== null && (!isCluster || id.startsWith("cluster:v:"))) {
+                    const graph = await runOnStore(access, (client, pinned) => client.exploreExpand(pinned, {
+                        id,
+                        depth: wantsDepth ? depth : 1,
+                        limit: expandLimit,
+                    }));
+                    if (graph.nodes.length > 0) {
+                        expanded = { graph, sourceKind: "vault" };
+                    }
+                }
+                if (!expanded &&
+                    includeLibrary &&
+                    library !== null &&
+                    (!isCluster || id.startsWith("cluster:l:"))) {
+                    const graph = await libraryClient.exploreExpand({
+                        id,
+                        depth: wantsDepth ? depth : 1,
+                        limit: expandLimit,
+                        storeKey: access.storeKey,
+                        agentId: access.agentId,
+                        canReadLibrary: true,
+                    }, access.assertCurrent);
+                    if (graph.nodes.length > 0) {
+                        expanded = { graph, sourceKind: "library" };
+                    }
+                }
+                if (!wantsDepth && !isCluster) {
+                    if (!expanded) {
+                        return maybeProject(context, "explore", { scope, node: null, neighbors: [] });
+                    }
+                    const { graph, sourceKind } = expanded;
+                    const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+                    const focus = nodesById.get(id);
+                    if (!focus) {
+                        return maybeProject(context, "explore", { scope, node: null, neighbors: [] });
+                    }
+                    const neighbors = graph.edges
+                        .filter((edge) => (edge.from === id || edge.to === id) && edge.score >= minScore)
+                        .flatMap((edge) => {
+                        const otherId = edge.from === id ? edge.to : edge.from;
+                        const other = nodesById.get(otherId);
+                        return other
+                            ? [
+                                {
+                                    id: other.id,
+                                    sourceKind,
+                                    title: truncateTitle(other.title),
+                                    score: edge.score,
+                                    terms: edge.terms.slice(0, FEATURE_BUDGET.maxExploreNeighborTerms),
+                                },
+                            ]
+                            : [];
+                    })
+                        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+                        .slice(0, 5);
+                    return maybeProject(context, "explore", {
+                        scope,
+                        node: { id: focus.id, sourceKind, title: truncateTitle(focus.title) },
+                        neighbors,
+                    });
+                }
+                if (!expanded) {
+                    return maybeProject(context, "explore", {
+                        ...emptyExploreGraph(scope),
+                        level: "subgraph",
+                        focusId: id,
+                        depth,
+                    });
+                }
+                return maybeProject(context, "explore", fitExploreToBudget(buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph, minScore)));
             }
-            const total = graph.nodes.length;
-            const page = graph.nodes.slice(offset, offset + limit);
-            const pageIds = new Set(page.map((node) => node.id));
-            const edges = graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to));
-            return maybeProject(context, "explore", {
-                scope,
-                nodes: page,
-                edges,
-                total,
+            const coldSource = [vault, library].find((overview) => overview?.coldStart === true);
+            if (coldSource) {
+                const nodes = [];
+                if (vault?.coldStart) {
+                    const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, {
+                        limit: FEATURE_BUDGET.maxExploreNodes,
+                    }));
+                    for (const row of rows) {
+                        nodes.push({
+                            id: row.sourceId,
+                            sourceKind: "vault",
+                            title: truncateTitle(row.title),
+                            degree: 0,
+                        });
+                    }
+                }
+                if (library?.coldStart) {
+                    const rows = await libraryClient.getExploreSummaries({
+                        storeKey: access.storeKey,
+                        agentId: access.agentId,
+                        canReadLibrary: true,
+                        limit: FEATURE_BUDGET.maxExploreNodes,
+                    }, access.assertCurrent);
+                    for (const row of rows) {
+                        nodes.push({
+                            id: row.fileId,
+                            sourceKind: "library",
+                            title: truncateTitle(row.title),
+                            degree: 0,
+                        });
+                    }
+                }
+                return maybeProject(context, "explore", fitExploreToBudget({
+                    scope,
+                    nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
+                    edges: [],
+                    total: visibleCount,
+                    offset: 0,
+                    nextOffset: null,
+                    level: "nodes",
+                    degraded: true,
+                    degradedReason: "graph_indexing",
+                    hint: coldSource.hint ??
+                        "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
+                }));
+            }
+            const useNodeLayer = view === "nodes" ||
+                (view !== "clusters" && visibleCount <= FEATURE_BUDGET.exploreLodThreshold);
+            if (useNodeLayer) {
+                const explicitSample = view === "nodes" && visibleCount > FEATURE_BUDGET.exploreLodThreshold;
+                const nodes = [];
+                if (includeVault && vault && vaultVisibleCount > 0) {
+                    const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : undefined));
+                    for (const summary of rows) {
+                        nodes.push({
+                            id: summary.sourceId,
+                            sourceKind: "vault",
+                            title: summary.title,
+                            terms: summary.terms,
+                        });
+                    }
+                }
+                if (includeLibrary && library && libraryVisibleCount > 0) {
+                    const rows = await libraryClient.getExploreSummaries({
+                        storeKey: access.storeKey,
+                        agentId: access.agentId,
+                        canReadLibrary: true,
+                        ...(explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : {}),
+                    }, access.assertCurrent);
+                    for (const summary of rows) {
+                        nodes.push({
+                            id: summary.fileId,
+                            sourceKind: "library",
+                            title: summary.title,
+                            terms: summary.terms,
+                        });
+                    }
+                }
+                const graph = buildExploreGraph(nodes, { minScore });
+                const total = graph.nodes.length;
+                const page = graph.nodes.slice(offset, offset + limit);
+                const pageNodes = truncateExploreTitles(page);
+                const pageIds = new Set(pageNodes.map((node) => node.id));
+                const edges = capExploreEdges(graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to)));
+                const admitted = admitRowsWithinBudget(pageNodes, (rows) => {
+                    const ids = new Set(rows.map((node) => node.id));
+                    return {
+                        scope,
+                        nodes: rows,
+                        edges: rows.length === pageNodes.length
+                            ? edges
+                            : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
+                        total,
+                        offset,
+                        nextOffset: offset + rows.length < total ? offset + rows.length : null,
+                    };
+                }, {
+                    maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+                    maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+                });
+                return maybeProject(context, "explore", admitted.payload);
+            }
+            const clusterSources = [];
+            if (includeVault && vault) {
+                clusterSources.push({ sourceKind: "vault", overview: vault });
+            }
+            if (includeLibrary && library) {
+                clusterSources.push({ sourceKind: "library", overview: library });
+            }
+            if (clusterSources.length === 0) {
+                return maybeProject(context, "explore", emptyExploreGraph(scope));
+            }
+            return maybeProject(context, "explore", fitExploreToBudget(buildExploreClusterPayload(scope, clusterSources, {
                 offset,
-                nextOffset: offset + page.length < total ? offset + page.length : null,
-            });
+                limit,
+                maxEdges: FEATURE_BUDGET.maxExploreEdges,
+                minScore,
+            })));
         },
         async explore_evidence(input, context) {
             const access = await resolveContextAccess(context, { write: false });
             const limit = Math.max(1, Math.min(10, Math.floor(input.limit ?? 5)));
-            const storeExists = await checkStoreExists(access.storeKey);
-            const nodes = [];
-            if (storeExists) {
-                const summaries = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned));
-                for (const summary of summaries) {
-                    nodes.push({
-                        id: summary.sourceId,
-                        sourceKind: "vault",
-                        title: summary.title,
-                        terms: summary.terms,
-                    });
-                }
+            if (input.fromId.startsWith("cluster:") || input.toId.startsWith("cluster:")) {
+                throw new Error("Explore evidence requires concrete record/file IDs; expand the cluster first.");
             }
-            if (access.canReadLibrary === true) {
-                const summaries = await libraryClient.getExploreSummaries({ storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true }, access.assertCurrent);
-                for (const summary of summaries) {
-                    nodes.push({
-                        id: summary.fileId,
-                        sourceKind: "library",
-                        title: summary.title,
-                        terms: summary.terms,
-                    });
-                }
-            }
-            const byId = new Map(nodes.map((node) => [node.id, node]));
             if (input.fromId === input.toId) {
                 throw new Error("Explore evidence requires two distinct nodes; fromId and toId must differ.");
+            }
+            const includeLibrary = access.canReadLibrary === true;
+            const vaultAvailable = await checkStoreExists(access.storeKey);
+            const libraryAvailable = includeLibrary;
+            const byId = new Map();
+            if (vaultAvailable) {
+                const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, { ids: [input.fromId, input.toId] }));
+                for (const row of rows) {
+                    byId.set(row.sourceId, {
+                        node: {
+                            id: row.sourceId,
+                            sourceKind: "vault",
+                            title: row.title,
+                            terms: row.terms,
+                        },
+                        sourceKind: "vault",
+                    });
+                }
+            }
+            if (libraryAvailable) {
+                const rows = await libraryClient.getExploreSummaries({
+                    storeKey: access.storeKey,
+                    agentId: access.agentId,
+                    canReadLibrary: true,
+                    ids: [input.fromId, input.toId],
+                }, access.assertCurrent);
+                for (const row of rows) {
+                    byId.set(row.fileId, {
+                        node: {
+                            id: row.fileId,
+                            sourceKind: "library",
+                            title: row.title,
+                            terms: row.terms,
+                        },
+                        sourceKind: "library",
+                    });
+                }
             }
             if (!byId.has(input.fromId)) {
                 throw new Error(`Explore node not found: "${input.fromId}".`);
@@ -1259,11 +1770,33 @@ export function createMemorySagService(api, events, options) {
             if (!byId.has(input.toId)) {
                 throw new Error(`Explore node not found: "${input.toId}".`);
             }
-            // Validate against retained edges irrespective of the display threshold;
-            // the graph's idf-weighted terms are the single source of truth here.
-            const graph = buildExploreGraph(nodes, { minScore: 0 });
-            const edge = graph.edges.find((candidate) => (candidate.from === input.fromId && candidate.to === input.toId) ||
-                (candidate.from === input.toId && candidate.to === input.fromId));
+            const fromEntry = byId.get(input.fromId);
+            const toEntry = byId.get(input.toId);
+            // Point-read the precomputed edge when both ends share a source; cross-source
+            // pairs are scored on just those two summaries (O(1)), never the whole graph.
+            let edge = null;
+            if (fromEntry.sourceKind === toEntry.sourceKind) {
+                if (fromEntry.sourceKind === "vault" && vaultAvailable) {
+                    edge = await runOnStore(access, (client, pinned) => client.exploreEdgeSummary(pinned, input.fromId, input.toId));
+                }
+                else if (fromEntry.sourceKind === "library" && libraryAvailable) {
+                    edge = await libraryClient.exploreEdgeSummary({
+                        fromId: input.fromId,
+                        toId: input.toId,
+                        storeKey: access.storeKey,
+                        agentId: access.agentId,
+                        canReadLibrary: true,
+                    }, access.assertCurrent);
+                }
+            }
+            if (!edge) {
+                const pair = buildExploreGraph([fromEntry.node, toEntry.node], { minScore: 0 });
+                const found = pair.edges.find((candidate) => (candidate.from === input.fromId && candidate.to === input.toId) ||
+                    (candidate.from === input.toId && candidate.to === input.fromId));
+                edge = found
+                    ? { fromId: found.from, toId: found.to, score: found.score, terms: found.terms }
+                    : null;
+            }
             if (!edge) {
                 throw new Error(`Explore relation not found between "${input.fromId}" and "${input.toId}".`);
             }
@@ -1271,15 +1804,13 @@ export function createMemorySagService(api, events, options) {
             if (!term) {
                 return { term: "", from: [], to: [] };
             }
-            const fromNode = byId.get(input.fromId);
-            const toNode = byId.get(input.toId);
-            const fetchSnippets = async (node) => {
-                if (node.sourceKind === "vault") {
-                    const chunks = await runOnStore(access, (client, pinned) => client.exploreSnippets(pinned, node.id, term, limit));
+            const fetchSnippets = async (entry) => {
+                if (entry.sourceKind === "vault") {
+                    const chunks = await runOnStore(access, (client, pinned) => client.exploreSnippets(pinned, entry.node.id, term, limit));
                     return chunks.map(evidenceSnippet);
                 }
                 const chunks = await libraryClient.exploreSnippets({
-                    fileId: node.id,
+                    fileId: entry.node.id,
                     term,
                     limit,
                     storeKey: access.storeKey,
@@ -1288,7 +1819,10 @@ export function createMemorySagService(api, events, options) {
                 }, access.assertCurrent);
                 return chunks.map(evidenceSnippet);
             };
-            const [from, to] = await Promise.all([fetchSnippets(fromNode), fetchSnippets(toNode)]);
+            const [from, to] = await Promise.all([
+                fetchSnippets(fromEntry),
+                fetchSnippets(toEntry),
+            ]);
             return { term, from, to };
         },
         async ontology(input, context) {
@@ -1471,7 +2005,7 @@ export function createMemorySagService(api, events, options) {
                 operatorAgentId: input.agentId,
             });
             const offset = Math.max(0, Math.floor(input.offset ?? (input.cursor ? Number(input.cursor) || 0 : 0)));
-            const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecentLimit)));
             const items = [];
             let vaultId = null;
             const initialized = await checkStoreExists(access.storeKey);
@@ -1495,7 +2029,7 @@ export function createMemorySagService(api, events, options) {
                         sourceKind: "vault",
                         kind: r.kind,
                         type: r.type,
-                        title: r.title,
+                        title: truncateTitle(r.title),
                         at: r.metadata.updated_at,
                         path: r.path,
                         revision: r.revision,
@@ -1509,7 +2043,7 @@ export function createMemorySagService(api, events, options) {
                     items.push({
                         id: f.fileId,
                         sourceKind: "library",
-                        title: f.filename,
+                        title: truncateTitle(f.filename),
                         at: f.indexedAt ?? f.uploadedAt ?? new Date(f.mtimeMs).toISOString(),
                         path: f.relPath,
                         sha256: f.sha256,
@@ -1517,18 +2051,7 @@ export function createMemorySagService(api, events, options) {
                     });
                 }
             }
-            items.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
-            const page = items.slice(offset, offset + limit);
-            const nextOffset = offset + page.length < items.length ? offset + page.length : null;
-            return {
-                initialized,
-                vaultId,
-                items: page,
-                total: items.length,
-                offset,
-                nextOffset,
-                nextCursor: nextOffset !== null ? String(nextOffset) : null,
-            };
+            return buildRecentOutput(items, { initialized, vaultId, offset, limit });
         },
         async records_detail(input, context) {
             const access = await resolveContextAccess(context, {
@@ -1536,7 +2059,7 @@ export function createMemorySagService(api, events, options) {
                 operatorAgentId: input.agentId,
             });
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)));
             const initialized = await checkStoreExists(access.storeKey);
             if (!initialized) {
                 return {
@@ -1567,50 +2090,29 @@ export function createMemorySagService(api, events, options) {
                     loadEffectiveOntology(path.join(store.vaultDir, partitionKey(pinned.scope))).catch(() => null),
                 ]);
                 const primitiveMap = buildPrimitiveMap(ontInfo?.ontology ?? null);
-                const byRecord = new Map();
-                for (const a of anchors) {
-                    if (!a.recordId)
-                        continue;
-                    const list = byRecord.get(a.recordId) ?? [];
-                    list.push(a);
-                    byRecord.set(a.recordId, list);
-                }
                 const primitivesFacet = {};
-                const mapped = recRes.records
-                    .map((r) => {
-                    const prim = r.kind === "page"
-                        ? (primitiveMap.get(r.type) ?? "concept")
-                        : r.kind === "claim"
+                const entries = recRes.records
+                    .map((record) => {
+                    const primitive = record.kind === "page"
+                        ? (primitiveMap.get(record.type) ?? "concept")
+                        : record.kind === "claim"
                             ? "annotation"
                             : "concept";
-                    primitivesFacet[prim] = (primitivesFacet[prim] ?? 0) + 1;
-                    return { rec: r, prim };
+                    primitivesFacet[primitive] = (primitivesFacet[primitive] ?? 0) + 1;
+                    return { record, primitive };
                 })
-                    .filter((entry) => !input.primitive || entry.prim === input.primitive);
-                const page = mapped.slice(offset, offset + limit).map(({ rec: r, prim }) => {
-                    const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
-                    return {
-                        ...recordOutputFields(r),
-                        primitive: prim,
-                        body: typeof r.body === "string" ? r.body : "",
-                        hasEvidenceWarning: warnings.length > 0,
-                        ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
-                    };
-                });
-                return {
-                    initialized: true,
+                    .filter((entry) => !input.primitive || entry.primitive === input.primitive);
+                return buildRecordsDetailOutput(entries, anchors, {
                     vaultId: store.vaultId,
-                    records: page,
-                    total: mapped.length,
                     offset,
-                    nextOffset: offset + page.length < mapped.length ? offset + page.length : null,
+                    limit,
                     facets: {
                         kinds: recRes.facets.kinds,
                         origins: recRes.facets.origins,
                         primitives: primitivesFacet,
                     },
                     issues: recRes.issues,
-                };
+                });
             });
         },
         async record_detail(input, context) {

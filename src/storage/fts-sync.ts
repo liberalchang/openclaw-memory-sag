@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { markVaultExploreDirty } from "../explore/store.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { buildStructuredChunks } from "../text/chunker.js";
 import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
@@ -437,6 +438,7 @@ export async function syncVaultPartitionIndex(params: {
         insDf.run(partition, row.term, row.doc);
         insVocab.run(partition, row.term, stripDiacritics(row.term), row.doc);
       }
+      markVaultExploreDirty(db, partition);
     }
 
     if (histChanged) {

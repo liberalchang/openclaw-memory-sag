@@ -4,6 +4,7 @@ import type {
   FeatureInput,
   FeatureOutput,
 } from "openclaw/plugin-sdk/feature-contract";
+import { FEATURE_BUDGET } from "./feature-budget.js";
 
 function defineContract<T extends FeatureContractDefinition>(def: T): T {
   return def;
@@ -538,7 +539,7 @@ const ChronicleCoverageSchema = Type.Object({
 
 const PagingProps = {
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
-  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxTimelineLimit })),
   snapshot: Type.Optional(Type.String({ maxLength: 64 })),
 };
 
@@ -910,6 +911,12 @@ const ExploreGraphNodeSchema = Type.Object(
     sourceKind: ExploreSourceKindSchema,
     title: Type.String(),
     degree: Type.Integer({ minimum: 0 }),
+    nodeKind: Type.Optional(
+      Type.Union([Type.Literal("node"), Type.Literal("cluster")]),
+    ),
+    memberCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    communityId: Type.Optional(Type.String()),
+    topTerms: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),
   },
   { additionalProperties: false },
 );
@@ -920,6 +927,7 @@ const ExploreEdgeSchema = Type.Object(
     to: Type.String(),
     score: Type.Number(),
     terms: Type.Array(ExploreSharedTermSchema, { maxItems: 16 }),
+    weight: Type.Optional(Type.Integer({ minimum: 1 })),
   },
   { additionalProperties: false },
 );
@@ -1210,7 +1218,7 @@ export const contract = defineContract({
           lifecycle: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("all")])),
           historical: Type.Optional(Type.Boolean()),
           offset: Type.Optional(Type.Integer({ minimum: 0 })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
         },
         { additionalProperties: false },
       ),
@@ -1366,7 +1374,7 @@ export const contract = defineContract({
           ),
           rootId: Type.Optional(Type.String({ maxLength: 64 })),
           offset: Type.Optional(Type.Integer({ minimum: 0 })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
         },
         { additionalProperties: false },
       ),
@@ -2244,11 +2252,11 @@ export const contract = defineContract({
     explore: {
       kind: "query",
       description:
-        "Read-only local TF-IDF association graph across authorized Vault records and visible Library files; returns paginated nodes/edges or one node's Top-5 neighbours.",
+        "Read-only local TF-IDF association graph across authorized Vault records and visible Library files; returns paginated nodes/edges, a bounded large-scale community layer, or one node's Top-5 neighbours.",
       tool: {
         name: "sag_explore",
         description:
-          "Explore related memory nodes (`scope`: all | vault | library) as a graph, or pass `id` for Top-5 neighbours and shared terms.",
+          "Explore related memory nodes (`scope`: all | vault | library) as a graph. Large stores return a bounded community layer; pass `id` for Top-5 neighbours, or `id` + `depth` (1-2) to expand a cluster or neighbourhood.",
         sideEffecting: false,
         profiles: ["coding"],
       },
@@ -2259,6 +2267,14 @@ export const contract = defineContract({
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
           minScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
           offset: Type.Optional(Type.Integer({ minimum: 0 })),
+          view: Type.Optional(
+            Type.Union([
+              Type.Literal("auto"),
+              Type.Literal("clusters"),
+              Type.Literal("nodes"),
+            ]),
+          ),
+          depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
         },
         { additionalProperties: false },
       ),
@@ -2266,11 +2282,31 @@ export const contract = defineContract({
         Type.Object(
           {
             scope: ExploreScopeSchema,
-            nodes: Type.Array(ExploreGraphNodeSchema, { maxItems: 500 }),
-            edges: Type.Array(ExploreEdgeSchema),
+            nodes: Type.Array(ExploreGraphNodeSchema, { maxItems: FEATURE_BUDGET.maxExploreNodes }),
+            edges: Type.Array(ExploreEdgeSchema, { maxItems: FEATURE_BUDGET.maxExploreEdges }),
             total: Type.Integer({ minimum: 0 }),
             offset: Type.Integer({ minimum: 0 }),
             nextOffset: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+            level: Type.Optional(
+              Type.Union([
+                Type.Literal("nodes"),
+                Type.Literal("clusters"),
+                Type.Literal("subgraph"),
+              ]),
+            ),
+            focusId: Type.Optional(Type.String()),
+            depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
+            graphVersion: Type.Optional(Type.Integer({ minimum: 0 })),
+            totalRecords: Type.Optional(Type.Integer({ minimum: 0 })),
+            degraded: Type.Optional(Type.Boolean()),
+            degradedReason: Type.Optional(
+              Type.Union([
+                Type.Literal("budget_capped"),
+                Type.Literal("graph_indexing"),
+                Type.Literal("stale_cache"),
+              ]),
+            ),
+            hint: Type.Optional(Type.String({ maxLength: 300 })),
           },
           { additionalProperties: false },
         ),
@@ -2655,7 +2691,7 @@ export const contract = defineContract({
           agentId: Type.Optional(AgentIdSchema),
           cursor: Type.Optional(Type.String()),
           offset: Type.Optional(Type.Integer({ minimum: 0 })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
           includeLibrary: Type.Optional(Type.Boolean()),
         },
         { additionalProperties: false },
@@ -2704,7 +2740,7 @@ export const contract = defineContract({
           lifecycle: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("all")])),
           historical: Type.Optional(Type.Boolean()),
           offset: Type.Optional(Type.Integer({ minimum: 0 })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
         },
         { additionalProperties: false },
       ),

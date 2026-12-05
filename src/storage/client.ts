@@ -352,8 +352,38 @@ export class StorageClient implements StoreClientLike {
 
   getExploreSummaries(
     access: VaultStorageAccess,
+    opts?: { ids?: string[]; limit?: number },
   ): ReturnType<StorageHost["getExploreSummaries"]> {
-    return this.callWithAccess("getExploreSummaries", access);
+    return this.callWithAccess("getExploreSummaries", access, { opts });
+  }
+
+  reconcileExploreGraph(
+    access: VaultStorageAccess,
+    opts?: { minScore?: number; forceFull?: boolean },
+  ): ReturnType<StorageHost["reconcileExploreGraph"]> {
+    return this.callWithAccess("reconcileExploreGraph", access, { opts });
+  }
+
+  exploreOverview(
+    access: VaultStorageAccess,
+    opts?: { limit?: number; maxEdges?: number },
+  ): ReturnType<StorageHost["exploreOverview"]> {
+    return this.callWithAccess("exploreOverview", access, { opts });
+  }
+
+  exploreExpand(
+    access: VaultStorageAccess,
+    opts: { id: string; depth?: number; limit?: number; maxEdges?: number },
+  ): ReturnType<StorageHost["exploreExpand"]> {
+    return this.callWithAccess("exploreExpand", access, { opts });
+  }
+
+  exploreEdgeSummary(
+    access: VaultStorageAccess,
+    fromId: string,
+    toId: string,
+  ): ReturnType<StorageHost["exploreEdgeSummary"]> {
+    return this.callWithAccess("exploreEdgeSummary", access, { fromId, toId });
   }
 
   exploreSnippets(

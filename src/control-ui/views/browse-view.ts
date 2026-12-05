@@ -1,10 +1,11 @@
 import { button, chip, el, formatDate, label, plainLinks } from "../dom.js";
+import { FEATURE_BUDGET } from "../../feature-budget.js";
 import { t } from "../i18n/index.js";
 import { icon } from "../icons.js";
 import type { SagRecordKind } from "../location.js";
 import type { SagUiController } from "../view-frame.js";
 
-const PAGE_LIMIT = 50;
+const PAGE_LIMIT = FEATURE_BUDGET.defaultRecordsLimit;
 const PRIMITIVE_ORDER = ["entity", "concept", "media", "temporal", "annotation"] as const;
 
 /** Render the structured Vault Browse workspace with primitive facets, kind tabs, and pagination. */

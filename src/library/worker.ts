@@ -127,7 +127,48 @@ async function dispatchRpc(
       );
     case "getExploreSummaries":
       return activeStorage.getExploreSummaries(
-        args as { storeKey?: string; agentId?: string; canReadLibrary?: boolean },
+        args as {
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
+          ids?: string[];
+          limit?: number;
+        },
+      );
+    case "reconcileExploreGraph":
+      return activeStorage.reconcileExploreGraph(
+        args as { canReadLibrary?: boolean },
+      );
+    case "exploreOverview":
+      return activeStorage.exploreOverview(
+        args as {
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
+          maxEdges?: number;
+        },
+      );
+    case "exploreExpand":
+      return activeStorage.exploreExpand(
+        args as {
+          id: string;
+          depth?: number;
+          limit?: number;
+          maxEdges?: number;
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
+        },
+      );
+    case "exploreEdgeSummary":
+      return activeStorage.exploreEdgeSummary(
+        args as {
+          fromId: string;
+          toId: string;
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
+        },
       );
     case "listReadableTargets":
       return activeStorage.listReadableTargets(
