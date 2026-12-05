@@ -563,6 +563,9 @@ export const zhCnMessages: DeepString<SagMessages> = {
         skipSameRunning: "该抄写员已在运行",
         skipSameQueued: "该抄写员已在队列中",
         skipOtherRunning: "另一个抄写员正在运行：{scribe}",
+        idleOnlyFallback:
+          "宿主 idle-only 门禁拒绝了定时槽位，本次手动运行已改在 Scribe 会话中继续。",
+        idleOnlyBlocked: "宿主 idle-only 门禁拒绝了运行：{reason}",
         queuedNotice: "已排在 {scribe} 之后，前者结束后会自动开始。",
         skippedNotice: "运行已跳过：{reason}",
       },
@@ -634,6 +637,7 @@ export const zhCnMessages: DeepString<SagMessages> = {
         disabled: "无法启动运行：自动化已停用。请重新打开此 Scribe 并选择启用。",
         ownerless: "无法启动运行：自动化已无归属。",
         "invalid-spec": "无法启动运行：自动化调度计划无效。",
+        notIdle: "无法启动运行：Gateway 正忙，且该运行受 idle-only 限制。",
         other: "无法启动运行。",
       },
       noSaves: "本次运行未发现保存记录",

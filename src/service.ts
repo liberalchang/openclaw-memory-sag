@@ -792,7 +792,7 @@ export function createMemorySagService(
     full: ContractOutput<K>,
   ): ContractOutput<K> => {
     if (context.source === "tool") {
-      return projectLeanToolResult(opName, full) as ContractOutput<K>;
+      return projectLeanToolResult(opName, full);
     }
     return full;
   };
@@ -1755,8 +1755,10 @@ export function createMemorySagService(
       if (!initialized) {
         throw new Error("Store is not initialized; conversation finish requires an existing Vault.");
       }
-      return runOnStore(access, (client, pinned) =>
-        client.finishConversation(pinned, input),
+      return maybeProject(
+        context,
+        "scribe_finish_conversation",
+        await runOnStore(access, (client, pinned) => client.finishConversation(pinned, input)),
       );
     },
 

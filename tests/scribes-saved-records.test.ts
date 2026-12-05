@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bindLocale } from "../src/control-ui/i18n/index.js";
 import { SCRIBES } from "../src/scribes/catalog.js";
 import { resultSummary } from "../src/scribes/run-history.js";
@@ -18,6 +18,10 @@ const row = (action: string, createdAt: string, detail?: unknown) => ({
 function snapshot(over: Partial<ScribeSnapshot> = {}): ScribeSnapshot {
   return { scribe: SCRIBES.find((scribe) => scribe.id === "memory")!, status: "on", jobs: [], ...over };
 }
+
+beforeEach(() => {
+  bindLocale({ locale: "en" });
+});
 
 describe("saved-record counting", () => {
   it("projects exact saves from the activity rows in the run window", () => {

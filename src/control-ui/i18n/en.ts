@@ -567,6 +567,9 @@ export const enMessages = {
         skipSameRunning: "this scribe is already running",
         skipSameQueued: "this scribe is already queued",
         skipOtherRunning: "another scribe is running: {scribe}",
+        idleOnlyFallback:
+          "The host idle-only gate refused the scheduled slot; this manual run continued in the scribe conversation.",
+        idleOnlyBlocked: "The host idle-only gate refused the run: {reason}",
         queuedNotice: "Queued behind {scribe}. It starts automatically when that run finishes.",
         skippedNotice: "Run skipped: {reason}",
       },
@@ -641,6 +644,7 @@ export const enMessages = {
           "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.",
         ownerless: "Couldn’t start the run because the automation no longer has an owner.",
         "invalid-spec": "Couldn’t start the run because the automation’s schedule isn’t valid.",
+        notIdle: "Couldn’t start the run because the Gateway is busy and this run is idle-only.",
         other: "Couldn’t start the run.",
       },
       noSaves: "No saves found for this run",

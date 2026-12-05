@@ -25,7 +25,7 @@ import {
   setupIdempotencyKey,
 } from "../src/scribes/catalog.js";
 import type { ScribeHost } from "../src/scribes/host.js";
-import { resetScribeSchedulerForTests } from "../src/scribes/scheduler.js";
+import { resetScribeSchedulerForTests, scribeRunHistory } from "../src/scribes/scheduler.js";
 import type { ScribeJob, ScribeSnapshot } from "../src/scribes/state.js";
 
 const conversations = scribeById("conversations")!;
@@ -406,6 +406,223 @@ describe("run now", () => {
       { method: "memory-sag.scribes.recordTotal", params: {} },
       { method: "cron.run", params: { id: "job-9", mode: "force" } },
     ]);
+  });
+});
+
+describe("manual vs automatic idle-only gating", () => {
+  it("falls back to chat.send when a manual run is refused as not-idle", async () => {
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.run") {
+        return { ok: true, ran: false, reason: "not-idle" };
+      }
+      if (method === "chat.send") {
+        return { runId: "run-fallback" };
+      }
+      if (method === "agent.wait") {
+        return { status: "completed" };
+      }
+      return {};
+    });
+    const admission = await runScribeNow(
+      hostWith(request),
+      job({ id: "job-manual", sessionKey: "s-manual", agentId: "main" }),
+    );
+
+    expect(admission.entry.degraded).toEqual({
+      kind: "idle-only-chat-fallback",
+      hostReason: "not-idle",
+    });
+    const chatSend = calls.find((call) => call.method === "chat.send");
+    expect(chatSend?.params).toMatchObject({
+      sessionKey: "s-manual",
+      agentId: "main",
+      message: "RUN MESSAGE",
+    });
+    expect(String(chatSend?.params?.idempotencyKey)).toContain("manual");
+    expect(calls.some((call) => call.method === "cron.update")).toBe(false);
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.method === "agent.wait")).toBe(true);
+    });
+  });
+
+  it("never falls back to chat.send for an automatic run refused as not-idle", async () => {
+    const { request, calls } = recorder((method) => {
+      if (method === "cron.add") {
+        return { created: true, job: { id: "job-auto", enabled: true } };
+      }
+      if (method === "cron.run") {
+        return { reason: "not-idle" };
+      }
+      return {};
+    });
+    const setup = scribeSetup(
+      "conversations",
+      "ongoing",
+      { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
+      "UTC",
+    );
+    await expect(
+      startScribe(hostWith(request), snapshot(), "main", setup, "RUN MESSAGE", "a-auto"),
+    ).rejects.toThrow(ScribeActionError);
+
+    expect(calls.some((call) => call.method === "chat.send")).toBe(false);
+    expect(calls.some((call) => call.method === "cron.update")).toBe(false);
+    const entry = scribeRunHistory("conversations", "main")[0]!;
+    expect(entry.trigger).toBe("automatic");
+    expect(entry.degraded).toEqual({
+      kind: "idle-only-blocked",
+      hostReason: "not-idle",
+    });
+  });
+
+  it("classifies a manual idle-only refusal without a session as not-idle", async () => {
+    const { request, calls } = recorder((method) =>
+      method === "cron.run" ? { ok: true, ran: false, reason: "not-idle" } : {},
+    );
+    await expect(
+      runScribeNow(
+        hostWith(request),
+        job({ id: "job-no-session", sessionKey: undefined }),
+      ),
+    ).rejects.toThrow(/idle|busy|gateway/i);
+
+    expect(calls.some((call) => call.method === "chat.send")).toBe(false);
+    const entry = scribeRunHistory("job-no-session")[0]!;
+    expect(entry.degraded).toEqual({
+      kind: "idle-only-blocked",
+      hostReason: "not-idle",
+    });
+  });
+});
+
+describe("three-scribe concurrent stress (actions + fake host)", () => {
+  it("serializes once, ongoing and run-now scribes and isolates record totals", async () => {
+    const releases = [deferred(), deferred(), deferred()];
+    let activeTurns = 0;
+    let maxActiveTurns = 0;
+    let total = 0;
+    let createCount = 0;
+    let waitIndex = 0;
+    const calls: Call[] = [];
+    const beginTurn = () => {
+      activeTurns += 1;
+      maxActiveTurns = Math.max(maxActiveTurns, activeTurns);
+    };
+    const endTurn = () => {
+      activeTurns -= 1;
+    };
+
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params });
+      switch (method) {
+        case "sessions.create":
+          return `s-${++createCount}`;
+        case "cron.add":
+          return { created: true, job: { id: "job-memory", enabled: true } };
+        case "memory-sag.scribes.recordTotal":
+          return { total: total++ };
+        case "chat.send":
+          beginTurn();
+          return { runId: "run-once" };
+        case "agent.wait":
+          await releases[waitIndex++].promise;
+          endTurn();
+          return { status: "completed" };
+        case "cron.run":
+          beginTurn();
+          return {
+            enqueued: true,
+            runId: params?.id === "job-memory" ? "run-memory" : "run-consolidation",
+          };
+        case "cron.runs": {
+          const index = params?.runId === "run-memory" ? 1 : 2;
+          await releases[index].promise;
+          endTurn();
+          return { entries: [{ status: "ok" }] };
+        }
+        default:
+          return {};
+      }
+    });
+    const host = hostWith(request);
+
+    const onceSetup = scribeSetup(
+      "conversations",
+      "once",
+      { scope: "active", since: "30d" },
+      "UTC",
+    );
+    const onceAdmission = await startScribe(host, snapshot(), "main", onceSetup, "ONCE", "a-once");
+
+    const memory = scribeById("memory")!;
+    const ongoingSetup = scribeSetup(
+      "memory",
+      "ongoing",
+      { schedule: CONVERSATIONS_SCHEDULE },
+      "UTC",
+    );
+    const ongoingAdmission = await startScribe(
+      host,
+      snapshot({ scribe: memory, status: "available", jobs: [] }),
+      "main",
+      ongoingSetup,
+      "ONGOING",
+      "a-ongoing",
+    );
+
+    const runNowAdmission = await runScribeNow(
+      host,
+      job({
+        id: "job-cons",
+        declarationKey: "knowledge:scribe:claim-consolidation",
+        sessionKey: "s-cons",
+        payload: { kind: "agentTurn", message: "CONS" },
+      }),
+      { agentId: "main" },
+    );
+
+    expect(activeTurns).toBe(1);
+    expect(maxActiveTurns).toBe(1);
+    expect(calls.filter((call) => call.method === "chat.send")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "cron.run")).toHaveLength(0);
+    expect(ongoingAdmission!.entry.state).toBe("queued");
+    expect(runNowAdmission.entry.state).toBe("queued");
+
+    releases[0]!.resolve();
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.method === "cron.run" && call.params?.id === "job-memory")).toBe(
+        true,
+      );
+      expect(activeTurns).toBe(1);
+    });
+    expect(calls.some((call) => call.method === "cron.run" && call.params?.id === "job-cons")).toBe(
+      false,
+    );
+
+    releases[1]!.resolve();
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.method === "cron.run" && call.params?.id === "job-cons")).toBe(
+        true,
+      );
+      expect(activeTurns).toBe(1);
+    });
+
+    releases[2]!.resolve();
+    await vi.waitFor(() => {
+      expect(onceAdmission.entry.state).toBe("succeeded");
+      expect(ongoingAdmission!.entry.state).toBe("succeeded");
+      expect(runNowAdmission.entry.state).toBe("succeeded");
+      expect(activeTurns).toBe(0);
+    });
+
+    expect(maxActiveTurns).toBe(1);
+    expect(onceAdmission.entry.recordTotalBefore).toBe(0);
+    expect(onceAdmission.entry.recordTotalAfter).toBe(1);
+    expect(ongoingAdmission!.entry.recordTotalBefore).toBe(2);
+    expect(ongoingAdmission!.entry.recordTotalAfter).toBe(3);
+    expect(runNowAdmission.entry.recordTotalBefore).toBe(4);
+    expect(runNowAdmission.entry.recordTotalAfter).toBe(5);
+    expect(calls.filter((call) => call.method === "chat.send")).toHaveLength(1);
   });
 });
 

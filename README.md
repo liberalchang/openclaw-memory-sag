@@ -57,7 +57,7 @@
 ## 核心能力
 
 - **双层存储** — `Vault`（分区 Markdown 页面/断言/关系，五阶段原子发布 + 本地 Git outbox + 生命周期）与 `Library`（用户级外部文档池，≤48 KiB 分片上传、只读 `mountedRoots`、Store/Agent ACL）。
-- **SAG2 多跳混合检索** — `Fast` / `Deep` / `Match` 三档；WASM `jieba` 中文分词 + Porter stemming + 分区 FTS5；统一打分器支持 OpenAI/TEI/vLLM/Infinity `/v1/rerank`、Zleap `jev-http`、宿主 `api.runtime.decisions`，自动降级 `bm25-only`。
+- **SAG2 多跳混合检索** — `Fast` / `Deep` / `Match` 三档；WASM `jieba` 中文分词 + Porter stemming + 分区 FTS5；统一打分器支持 OpenAI/TEI/vLLM/Infinity `/v1/rerank`（如 `BAAI/bge-reranker-v2-m3`）、Zleap `jev-http`、宿主 `api.runtime.decisions`，自动降级 `bm25-only`。
 - **五态证据锚点** — `intact / moved / changed / missing / unverified`，保留静态引文与告警徽章。
 - **39 个 Agent 工具** — 检索、文件库、写入、证据、生命周期、Explore、chronicle、Scribes。
 - **六个 Scribe 自动化** — Consolidation / Conversations / Memory / Mail / Slack / Granola；串行队列 + 启动宽限 + 幂等查重。
