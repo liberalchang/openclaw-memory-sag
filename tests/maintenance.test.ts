@@ -166,6 +166,18 @@ function fixture(options: FixtureOptions = {}) {
         calls.push(`chronicle:${access.storeKey}`);
         return { reconciled: 1, snapshot: `snap-${access.storeKey}` };
       },
+      async reconcileExploreGraph() {
+        calls.push(`explore:${access.storeKey}`);
+        return {
+          graphVersion: 1,
+          nodeCount: 1,
+          edgeCount: 0,
+          communityCount: 1,
+          mode: "full",
+          summaryFingerprint: "fp",
+          summaryCount: 1,
+        };
+      },
     };
     return fn(client, access);
   };
@@ -181,6 +193,18 @@ function fixture(options: FixtureOptions = {}) {
         }
         calls.push("library-rescan");
         return { scannedRoots: 0, indexedFiles: 0, removedFiles: 0 };
+      },
+      reconcileExploreGraph: async () => {
+        calls.push("library-explore");
+        return {
+          graphVersion: 1,
+          nodeCount: 0,
+          edgeCount: 0,
+          communityCount: 0,
+          mode: "full",
+          summaryFingerprint: "fp",
+          summaryCount: 0,
+        };
       },
     },
     runOnStore,
@@ -388,11 +412,13 @@ describe("Maintenance", () => {
     await target.maintenance.runNow();
     expect(target.calls).toEqual([
       "library-rescan",
+      "library-explore",
       "store:default",
       "sync-index:default",
       "relink:default",
       "anchors:default",
       "chronicle:default",
+      "explore:default",
     ]);
   });
 

@@ -346,6 +346,7 @@ describe("Plugin entry, 20 Phase 1 tools, and noop reload prefixes", () => {
         "relink",
         "anchor-reconcile",
         "chronicle-reconcile",
+        "explore-reconcile",
       ]);
       const maintenanceRun = await service.handlers.maintenance_run({}, adminCtx);
       expect(maintenanceRun.ok).toBe(true);
