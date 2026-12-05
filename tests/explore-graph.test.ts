@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Check } from "typebox/value";
 import { AccessDeniedError, resolveFeaturePrincipal } from "../src/access.js";
 import { browserContract } from "../src/browser-contract.js";
 import { contract } from "../src/contract.js";
+import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
   EVIDENCE_TEXT_MAX_CHARS,
   evidenceSnippet,
@@ -17,11 +19,18 @@ import {
   getExploreNeighbors,
   type ExploreNodeInput,
 } from "../src/explore/graph.js";
+import {
+  queryVaultExploreOverview,
+  reconcileVaultExploreGraph,
+} from "../src/explore/store.js";
+import { isPluginJsonValue } from "../src/feature-budget.js";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { ensureLibrarySchema } from "../src/library/schema.js";
 import { LibraryStorage } from "../src/library/storage.js";
 import { createMemorySagService } from "../src/service.js";
 import { StorageHost } from "../src/storage/host.js";
+import { ensureStateSchema } from "../src/storage/state-schema.js";
+import { seedLibraryDb } from "./helpers/synthetic-scale.js";
 
 function node(
   id: string,
@@ -829,6 +838,205 @@ describe("sag_explore ACL and storeless behaviour", () => {
       );
     } finally {
       await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
+describe("sag_explore LOD, degraded indexing and Library ACL", () => {
+  function seedVaultSummaries(db: DatabaseSync, count: number): void {
+    ensureStateSchema(db);
+    const insert = db.prepare(
+      `INSERT OR REPLACE INTO explore_summaries
+        (partition, source_id, title, summary_json, source_hash, updated_ms)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    db.exec("BEGIN IMMEDIATE");
+    for (let index = 0; index < count; index += 1) {
+      insert.run(
+        "private",
+        `rec-${index}`,
+        `Record ${index}`,
+        JSON.stringify([
+          { term: `cluster${Math.floor(index / 10)}core`, weight: 1 },
+          { term: `tail${index}`, weight: 0.2 },
+        ]),
+        `hash-${index}`,
+        1,
+      );
+    }
+    db.exec("COMMIT");
+  }
+
+  it("lazily flags a small old store, then builds the community layer", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      seedVaultSummaries(db, 3);
+      const before = queryVaultExploreOverview(db, "private");
+      expect(before.graphVersion).toBe(0);
+      expect(before.needsReconcile).toBe(true);
+      expect(before.coldStart).toBe(false);
+      expect(before.communities).toEqual([]);
+
+      const reconciled = reconcileVaultExploreGraph(db, "private", { minScore: 0 });
+      const after = queryVaultExploreOverview(db, "private");
+      expect(reconciled.communityCount).toBeGreaterThan(0);
+      expect(after.graphVersion).toBe(1);
+      expect(after.needsReconcile).toBe(false);
+      expect(after.communities.length).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("returns a bounded graph_indexing overview for a cold store over 2000 summaries", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      seedVaultSummaries(db, 2001);
+      const overview = queryVaultExploreOverview(db, "private");
+      expect(overview.coldStart).toBe(true);
+      expect(overview.degraded).toBe(true);
+      expect(overview.degradedReason).toBe("graph_indexing");
+      expect(overview.communities).toEqual([]);
+      expect(overview.edges).toEqual([]);
+      expect(overview.hint).toBeTruthy();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("degrades an oversized 200-node/300-edge payload until it fits the host budget", () => {
+    const nodes = Array.from({ length: 200 }, (_, index) => ({
+      id: `node-${index}`,
+      sourceKind: "vault" as const,
+      title: `Node ${index}`,
+      degree: 5,
+      nodeKind: "cluster" as const,
+      memberCount: 10,
+      communityId: `cluster:v:${index}`,
+      topTerms: Array.from({ length: 8 }, (_, term) => `term-${term}`),
+    }));
+    const edges = Array.from({ length: 300 }, (_, index) => ({
+      from: `node-${index % 200}`,
+      to: `node-${(index * 7 + 3) % 200}`,
+      score: 0.5,
+      weight: 4,
+      terms: Array.from({ length: 16 }, (_, term) => ({
+        term: `shared-${index}-${term}`,
+        score: 0.9,
+      })),
+    }));
+    const budgeted = fitExploreToBudget({
+      scope: "vault",
+      nodes,
+      edges,
+      total: 200,
+      offset: 0,
+      nextOffset: null,
+      level: "clusters",
+    });
+    expect(isPluginJsonValue(budgeted)).toBe(true);
+    expect(budgeted.nodes.length).toBeLessThanOrEqual(200);
+    expect(budgeted.edges.length).toBeLessThanOrEqual(300);
+    expect(Check(contract.operations.explore.output, budgeted)).toBe(true);
+  });
+
+  it("rejects cluster ids in explore_evidence with a clear expansion error", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-cluster-evidence-"));
+    const service = createMemorySagService({
+      id: "memory-sag",
+      pluginConfig: { operatorRead: true, writesEnabled: true, scoring: { provider: "bm25-only" } },
+      runtime: { stateDir: path.join(dir, "state") },
+    } as never);
+    try {
+      await expect(
+        service.handlers.explore_evidence(
+          { fromId: "cluster:v:abc", toId: "rec-1" },
+          {
+            source: "tool",
+            toolCallId: "tc-cluster-evidence",
+            tool: {
+              agentId: "main",
+              sessionKey: "priv:main",
+              sandboxed: false,
+              memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+            },
+          },
+        ),
+      ).rejects.toThrow(/expand the cluster first/);
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("filters invisible Library files out of the community layer and expansions", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-lib-acl-"));
+    const dbPath = path.join(dir, "library.sqlite");
+    const ids = ["lib-a", "lib-b", "lib-c", "lib-d"];
+    seedLibraryDb(
+      dbPath,
+      ids.map((fileId) => ({
+        fileId,
+        relPath: `mounted/${fileId}.pdf`,
+        filename: `${fileId}.pdf`,
+        mediaType: "application/pdf",
+      })),
+      ids.map((fileId, index) =>
+        node(fileId, { sharedcore: 1, [`unique${index}`]: 0.4 }, "library"),
+      ),
+    );
+    const db = openVerifiedDatabase(dbPath);
+    ensureLibrarySchema(db);
+    db.prepare("UPDATE library_files SET stores_json = ? WHERE file_id = ?").run(
+      '["other-store"]',
+      "lib-d",
+    );
+    const lib = new LibraryStorage({
+      libraryRoot: path.join(dir, "library"),
+      db,
+      stateDir: dir,
+    });
+    try {
+      const reconciled = lib.reconcileExploreGraph({ canReadLibrary: true });
+      expect(reconciled.communityCount).toBeGreaterThan(0);
+
+      const overview = lib.exploreOverview({
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(overview.visibleNodeCount).toBe(3);
+      expect(overview.communities.length).toBeGreaterThan(0);
+      expect(overview.communities.every((community) => community.memberCount === 3)).toBe(true);
+
+      const community = overview.communities[0]!;
+      const expanded = lib.exploreExpand({
+        id: community.id,
+        limit: 80,
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(expanded.nodes.map((entry) => entry.id).sort()).toEqual(["lib-a", "lib-b", "lib-c"]);
+      expect(expanded.nodes.some((entry) => entry.id === "lib-d")).toBe(false);
+
+      expect(
+        lib.exploreEdgeSummary({
+          fromId: "lib-a",
+          toId: "lib-d",
+          storeKey: "default",
+          agentId: "main",
+          canReadLibrary: true,
+        }),
+      ).toBeNull();
+
+      expect(() => lib.exploreOverview({ canReadLibrary: false })).toThrow(AccessDeniedError);
+      expect(() =>
+        lib.exploreExpand({ id: community.id, canReadLibrary: false }),
+      ).toThrow(AccessDeniedError);
+    } finally {
+      await lib.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);

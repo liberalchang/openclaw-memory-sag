@@ -8,7 +8,15 @@ import { Check } from "typebox/value";
 import { chronicleQuery } from "../src/chronicle/chronicle.js";
 import { contract } from "../src/contract.js";
 import { FEATURE_BUDGET, inspectPluginJsonValue } from "../src/feature-budget.js";
+import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
+  queryVaultExploreExpand,
+  queryVaultExploreOverview,
+  reconcileVaultExploreGraph,
+} from "../src/explore/store.js";
+import {
+  buildExploreClusterPayload,
+  buildExploreSubgraphPayload,
   buildRecentOutput,
   buildRecordsDetailOutput,
   buildRecordsListOutput,
@@ -20,7 +28,6 @@ import { collectUndefinedKeyPaths, countJsonNodes, expectHostBoundedOutput } fro
 import {
   POISON_COUNT,
   SCALE_STEPS,
-  buildPreLodExplorePayload,
   buildSyntheticEvidenceAnchors,
   buildSyntheticExploreInputs,
   buildSyntheticLibraryRows,
@@ -286,31 +293,90 @@ describe("bounded records/detail/recent/timeline at 1000/5000/10000", () => {
   }
 });
 
-describe("Explore pre-LOD red baseline at 1000/5000/10000", () => {
+describe("Explore LOD boundedness at 1000/5000/10000", () => {
   for (const scale of SCALE_STEPS) {
     it(
-      `records the unbounded pre-LOD graph at ${scale}`,
+      `serves a bounded community layer at ${scale}`,
       () => {
         const started = Date.now();
-        const payload = buildPreLodExplorePayload(buildSyntheticExploreInputs(scale));
-        const inspection = inspectPluginJsonValue(payload);
-        const counted = countJsonNodes(payload);
-        const pageIds = new Set(payload.nodes.slice(0, FEATURE_BUDGET.maxExploreNodes).map((n) => n.id));
-        const pageEdges = payload.edges.filter(
-          (edge) => pageIds.has(edge.from) && pageIds.has(edge.to),
-        ).length;
-        console.log(
-          `explore@${scale}: ok=${inspection.ok} reason=${inspection.reason} ` +
-            `countedNodes=${counted} bytes=${inspection.serializedBytes} ` +
-            `graphNodes=${payload.nodes.length} graphEdges=${payload.edges.length} ` +
-            `pageEdges=${pageEdges} elapsedMs=${Date.now() - started}`,
-        );
-        expect(payload.nodes.length).toBe(scale);
-        expect(payload.edges.length).toBeGreaterThan(0);
-        expect(inspection.ok).toBe(false);
-        expect(inspection.reason).toContain("maxNodes");
+        const db = new DatabaseSync(":memory:");
+        try {
+          ensureStateSchema(db);
+          const inputs = buildSyntheticExploreInputs(scale);
+          const insert = db.prepare(
+            `INSERT OR REPLACE INTO explore_summaries
+              (partition, source_id, title, summary_json, source_hash, updated_ms)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          );
+          db.exec("BEGIN IMMEDIATE");
+          for (const input of inputs) {
+            insert.run(
+              "private",
+              input.id,
+              input.title,
+              JSON.stringify(input.terms),
+              "a".repeat(64),
+              1,
+            );
+          }
+          db.exec("COMMIT");
+
+          const reconcileStarted = Date.now();
+          const reconciled = reconcileVaultExploreGraph(db, "private", { minScore: 0 });
+          const overview = queryVaultExploreOverview(db, "private");
+          const reconcileMs = Date.now() - reconcileStarted;
+
+          const clusters = fitExploreToBudget(
+            buildExploreClusterPayload(
+              "vault",
+              [{ sourceKind: "vault", overview }],
+              {
+                offset: 0,
+                limit: FEATURE_BUDGET.maxExploreNodes,
+                maxEdges: FEATURE_BUDGET.maxExploreEdges,
+              },
+            ),
+          );
+          expectHostBoundedOutput(`explore-clusters@${scale}`, clusters, {
+            strictNoUndefinedKeys: true,
+          });
+          expect(Check(contract.operations.explore.output, clusters)).toBe(true);
+          expect(clusters.nodes.length).toBeGreaterThan(0);
+          expect(clusters.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreNodes);
+          expect(clusters.edges.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEdges);
+          expect(clusters.level).toBe("clusters");
+          expect(clusters.totalRecords).toBe(scale);
+
+          const focus = clusters.nodes.find((node) => node.id.startsWith("cluster:"));
+          expect(focus).toBeTruthy();
+          const expanded = queryVaultExploreExpand(db, "private", {
+            id: focus!.id,
+            depth: 1,
+            limit: FEATURE_BUDGET.maxExploreExpandNodes,
+          });
+          const subgraph = fitExploreToBudget(
+            buildExploreSubgraphPayload("vault", "vault", expanded),
+          );
+          expectHostBoundedOutput(`explore-expand@${scale}`, subgraph, {
+            strictNoUndefinedKeys: true,
+          });
+          expect(Check(contract.operations.explore.output, subgraph)).toBe(true);
+          expect(subgraph.nodes.length).toBeGreaterThan(0);
+          expect(subgraph.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreExpandNodes);
+          expect(subgraph.edges.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEdges);
+
+          console.log(
+            `explore-lod@${scale}: communities=${clusters.nodes.length} ` +
+              `edges=${clusters.edges.length} expandNodes=${subgraph.nodes.length} ` +
+              `expandEdges=${subgraph.edges.length} graphVersion=${reconciled.graphVersion} ` +
+              `communitiesTotal=${reconciled.communityCount} reconcileMs=${reconcileMs} ` +
+              `totalMs=${Date.now() - started}`,
+          );
+        } finally {
+          db.close();
+        }
       },
-      60_000,
+      120_000,
     );
   }
 });
