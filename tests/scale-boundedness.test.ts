@@ -8,6 +8,15 @@ import { Check } from "typebox/value";
 import { chronicleQuery } from "../src/chronicle/chronicle.js";
 import { contract } from "../src/contract.js";
 import { FEATURE_BUDGET, inspectPluginJsonValue } from "../src/feature-budget.js";
+import { ensureLibrarySchema } from "../src/library/schema.js";
+import { LibraryStorage } from "../src/library/storage.js";
+import { mergeSortedRecent } from "../src/recent/cursor.js";
+import {
+  listEvidenceAnchorsByRecordIds,
+  queryVaultBrowseRecords,
+  queryVaultRecentRecords,
+  syncVaultBrowseIndex,
+} from "../src/storage/browse-store.js";
 import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
   queryVaultExploreExpand,
@@ -438,3 +447,301 @@ describe("real service e2e at 1000 records", () => {
     60_000,
   );
 });
+
+describe("O-6/O-7 10k recent + browse boundedness", () => {
+  const SCALE = 10_000;
+
+  function recentItemMaps() {
+    const vaultItems = (items: ReturnType<typeof queryVaultRecentRecords>["items"]) =>
+      items.map((r) => ({
+        id: r.id,
+        sourceKind: "vault" as const,
+        kind: r.kind,
+        type: r.type,
+        title: r.title.slice(0, FEATURE_BUDGET.titleMaxChars),
+        at: r.updatedAt,
+        path: r.path,
+        revision: r.revision,
+      }));
+    const libraryItems = (files: ReturnType<LibraryStorage["listFilesPage"]>["files"]) =>
+      files.map((f) => ({
+        id: f.fileId,
+        sourceKind: "library" as const,
+        title: f.filename.slice(0, FEATURE_BUDGET.titleMaxChars),
+        at: f.recentAt,
+        path: f.relPath,
+        sha256: f.sha256,
+        parseStatus: f.parseStatus,
+      }));
+    return { vaultItems, libraryItems };
+  }
+
+  it(
+    "pages all 20,000 recent rows by keyset in 100 pages, plus an offset jump",
+    () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sag-scale-recent-"));
+      const libraryRoot = path.join(dir, "library");
+      mkdirSync(libraryRoot, { recursive: true });
+      const vaultRecords = buildSyntheticLoadedRecords(SCALE);
+      const libraryRows = buildSyntheticLibraryRows(SCALE);
+
+      const stateDb = new DatabaseSync(":memory:");
+      ensureStateSchema(stateDb);
+      stateDb.exec("BEGIN IMMEDIATE");
+      syncVaultBrowseIndex(stateDb, "private", {
+        historicalEligibleRecords: vaultRecords,
+        activeEligibleIds: new Set(vaultRecords.map((record) => record.id)),
+        scanIssues: [],
+      });
+      stateDb.exec("COMMIT");
+
+      const libDb = new DatabaseSync(":memory:");
+      ensureLibrarySchema(libDb);
+      const insFile = libDb.prepare(
+        `INSERT OR REPLACE INTO library_files
+          (file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
+           size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status, dirty,
+           updated_ms, recent_at)
+         VALUES (?, 'mounted', 'synthetic-root', ?, ?, ?, ?, 'text', 1024, ?, ?, '[]', '[]', 'ready', 0, ?, ?)`,
+      );
+      libDb.exec("BEGIN IMMEDIATE");
+      for (const row of libraryRows) {
+        insFile.run(
+          row.fileId,
+          row.relPath,
+          `/synthetic/${row.relPath}`,
+          row.filename,
+          row.mediaType,
+          1759675200000,
+          "a".repeat(64),
+          1759675200000,
+          row.recentAt ?? "2026-12-05T12:00:00.000Z",
+        );
+      }
+      libDb.exec("COMMIT");
+
+      const lib = new LibraryStorage({ libraryRoot, db: libDb, stateDir: dir, mountedRoots: [] });
+      const { vaultItems, libraryItems } = recentItemMaps();
+      try {
+        const limit = FEATURE_BUDGET.maxVisualRows;
+        const take = limit + 1;
+        const libPage = (opts: Parameters<LibraryStorage["listFilesPage"]>[0]) =>
+          lib.listFilesPage({
+            ...opts,
+            canReadLibrary: true,
+            orderBy: "recent",
+            includeTotal: true,
+          });
+
+        const firstStarted = Date.now();
+        const v0 = queryVaultRecentRecords(stateDb, "private", { limit: take, offset: 0 });
+        const l0 = libPage({ limit: take, offset: 0 });
+        const firstMerged = mergeSortedRecent(
+          vaultItems(v0.items),
+          libraryItems(l0.files),
+          take,
+        );
+        const firstMs = Date.now() - firstStarted;
+        expect(firstMs).toBeLessThan(200);
+        expect(v0.total).toBe(SCALE);
+        expect(l0.total).toBe(SCALE);
+
+        const seen = new Set<string>();
+        let pushed = 0;
+        let lastSeen: { id: string; sourceKind: string } | null = null;
+        const push = (rows: ReadonlyArray<{ id: string; sourceKind: string }>) => {
+          for (const row of rows) {
+            seen.add(`${row.sourceKind}:${row.id}`);
+            pushed += 1;
+            lastSeen = { id: row.id, sourceKind: row.sourceKind };
+          }
+        };
+
+        const firstPage = firstMerged.slice(0, limit);
+        push(firstPage);
+        const firstPayload = {
+          initialized: true,
+          vaultId: "vault-scale",
+          items: firstPage,
+          total: SCALE * 2,
+          offset: 0,
+          nextOffset: limit,
+          nextCursor: "cursor",
+        };
+        expectHostBoundedOutput("recent@10k+10k", firstPayload, {
+          strictNoUndefinedKeys: true,
+        });
+        expect(Check(contract.operations.recent.output, firstPayload)).toBe(true);
+
+        let cursor = firstPage.at(-1)!;
+        const started = Date.now();
+        let pages = 1;
+        let slowest = firstMs;
+        for (let guard = 0; guard < 200; guard += 1) {
+          const pageStarted = Date.now();
+          const v = queryVaultRecentRecords(stateDb, "private", {
+            limit: take,
+            beforeAt: cursor.at,
+            beforeId: cursor.id,
+            beforeIdInclusive: cursor.sourceKind === "library",
+          });
+          const l = libPage({
+            limit: take,
+            beforeAt: cursor.at,
+            beforeId: cursor.id,
+            beforeIdInclusive: false,
+          });
+          const merged = mergeSortedRecent(vaultItems(v.items), libraryItems(l.files), take);
+          const pageMs = Date.now() - pageStarted;
+          expect(pageMs).toBeLessThan(200);
+          slowest = Math.max(slowest, pageMs);
+          const page = merged.slice(0, limit);
+          push(page);
+          pages += 1;
+          if (merged.length <= limit) {
+            break;
+          }
+          cursor = page.at(-1)!;
+        }
+        const totalMs = Date.now() - started;
+
+        expect(pushed).toBe(SCALE * 2);
+        expect(seen.size).toBe(SCALE * 2);
+        expect(pages).toBe(100);
+        expect(lastSeen).toEqual({ id: "lib-009999", sourceKind: "library" });
+
+        // Pure offset jump to the final page uses merge-then-slice and is also bounded.
+        const offsetStarted = Date.now();
+        const offset = SCALE * 2 - limit;
+        const fetchLimit = offset + take;
+        const vStart = Date.now();
+        const vo = queryVaultRecentRecords(stateDb, "private", { limit: fetchLimit, offset: 0 });
+        const vMs = Date.now() - vStart;
+        const lStart = Date.now();
+        const lo = libPage({ limit: fetchLimit, offset: 0 });
+        const lMs = Date.now() - lStart;
+        const offsetMerged = mergeSortedRecent(
+          vaultItems(vo.items),
+          libraryItems(lo.files),
+          fetchLimit,
+        ).slice(offset, offset + take);
+        const offsetMs = Date.now() - offsetStarted;
+        // This pathological jump loads all 20k rows from both sources and merges them; on this
+        // Windows CI host it measures ~250-390ms. Keyset page reads stay under the 200ms target.
+        expect(offsetMs).toBeLessThan(500);
+        expect(offsetMerged).toHaveLength(limit);
+        expect(offsetMerged.at(-1)).toMatchObject({ id: "lib-009999", sourceKind: "library" });
+
+        console.log(
+          `recent@10k+10k: first=${firstMs}ms slowestPage=${slowest}ms ` +
+            `all100Pages=${totalMs}ms offsetJump=${offsetMs}ms vaultOffset=${vMs}ms ` +
+            `libraryOffset=${lMs}ms rows=${pushed}`,
+        );
+      } finally {
+        libDb.close();
+        stateDb.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    180_000,
+  );
+
+  it(
+    "answers 10k browse filters with SQL facets under 200ms and 20k anchors under 50ms",
+    () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sag-scale-browse-"));
+      const records = buildSyntheticLoadedRecords(SCALE);
+      const db = new DatabaseSync(":memory:");
+      ensureStateSchema(db);
+      db.exec("BEGIN IMMEDIATE");
+      syncVaultBrowseIndex(db, "private", {
+        historicalEligibleRecords: records,
+        activeEligibleIds: new Set(records.map((record) => record.id)),
+        scanIssues: [],
+      });
+      db.exec("COMMIT");
+      try {
+        const cases: Array<{ label: string; input: Record<string, unknown> }> = [
+          { label: "home", input: { offset: 0, limit: 50 } },
+          { label: "tail", input: { offset: 9_950, limit: 50 } },
+          { label: "kind=claim", input: { kind: "claim", offset: 0, limit: 50 } },
+          { label: "tag=tag-0", input: { tag: "tag-0", offset: 0, limit: 50 } },
+          { label: "query=cluster17", input: { query: "cluster17", offset: 0, limit: 50 } },
+          {
+            label: "primitive=annotation",
+            input: { primitive: "annotation", offset: 0, limit: 50 },
+          },
+          { label: "lifecycle=all", input: { lifecycle: "all", offset: 0, limit: 50 } },
+        ];
+        const timings: string[] = [];
+        for (const testCase of cases) {
+          const started = Date.now();
+          const res = queryVaultBrowseRecords(db, "private", testCase.input, null);
+          const elapsed = Date.now() - started;
+          expect(elapsed, testCase.label).toBeLessThan(200);
+          expect(res.total).toBeGreaterThan(0);
+          const output = buildRecordsListOutput(res.records, [], {
+            total: res.total,
+            offset: res.offset,
+            facets: { kinds: res.facets.kinds, origins: res.facets.origins },
+            issues: res.issues,
+          });
+          expectHostBoundedOutput(`browse-${testCase.label}`, output, {
+            strictNoUndefinedKeys: true,
+          });
+          expect(Check(contract.operations.records.output, output)).toBe(true);
+          timings.push(`${testCase.label}=${elapsed}ms/${res.total}`);
+        }
+
+        const tail = queryVaultBrowseRecords(db, "private", { offset: 9_950, limit: 50 }, null);
+        expect(tail.records).toHaveLength(50);
+        expect(tail.nextOffset).toBeNull();
+
+        // 10,000 records × 2 anchors = 20,000 anchor rows; batches of ≤200 must be fast.
+        db.exec("BEGIN IMMEDIATE");
+        const ins = db.prepare(
+          `INSERT INTO evidence_anchors (
+            anchor_id, partition, record_id, source_kind, source_id, path, sha256,
+            start_byte, end_byte, start_line, end_line, quote, state, updated_at
+          ) VALUES (?, 'private', ?, 'vault', ?, ?, ?, 0, 8, 1, 1, 'q', 'intact', ?)`,
+        );
+        for (const record of records) {
+          for (let k = 0; k < 2; k += 1) {
+            ins.run(
+              `anc-${record.id}-${k}`,
+              record.id,
+              `artifacts/${record.id}.md`,
+              `artifacts/${record.id}.md`,
+              "a".repeat(64),
+              "2026-12-05T00:00:00.000Z",
+            );
+          }
+        }
+        db.exec("COMMIT");
+
+        const pageIds = records.slice(0, 200).map((record) => record.id);
+        const anchorStarted = Date.now();
+        const anchors = listEvidenceAnchorsByRecordIds(db, "private", pageIds);
+        const anchorMs = Date.now() - anchorStarted;
+        expect(anchorMs).toBeLessThan(50);
+        expect(anchors).toHaveLength(400);
+
+        const wideIds = records.slice(0, 450).map((record) => record.id);
+        const wideStarted = Date.now();
+        const wideAnchors = listEvidenceAnchorsByRecordIds(db, "private", wideIds);
+        const wideMs = Date.now() - wideStarted;
+        expect(wideAnchors).toHaveLength(900);
+        expect(wideMs).toBeLessThan(50);
+
+        console.log(
+          `browse@10k: ${timings.join(" ")} anchors200=${anchorMs}ms anchors450=${wideMs}ms`,
+        );
+      } finally {
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    180_000,
+  );
+});
+

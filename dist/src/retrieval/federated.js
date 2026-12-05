@@ -167,12 +167,12 @@ export class FederatedSearchEngine {
         }
         const listAnchors = this.deps.listEvidenceAnchors ??
             (this.deps.storageClient
-                ? (a) => this.deps.storageClient.listEvidenceAnchors(a)
+                ? (a) => this.deps.storageClient.listEvidenceAnchors(a, { recordIds: [...targetIds] })
                 : undefined);
         if (!listAnchors) {
             return warnings;
         }
-        const rows = await listAnchors(access);
+        const rows = await listAnchors(access, { recordIds: [...targetIds] });
         for (const row of rows) {
             if (!row.recordId || !targetIds.has(row.recordId)) {
                 continue;

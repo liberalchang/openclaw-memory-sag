@@ -189,7 +189,7 @@ export type FederatedSearchDeps = {
   ) => Promise<string[]> | string[];
   listEvidenceAnchors?: (
     access: VaultAccess,
-    opts?: { recordId?: string },
+    opts?: { recordId?: string; recordIds?: readonly string[] },
   ) => Promise<EvidenceAnchorRow[]>;
   getTotalChunks?: (access: VaultAccess, includeLibrary: boolean) => Promise<number>;
 };
@@ -384,13 +384,14 @@ export class FederatedSearchEngine {
     const listAnchors =
       this.deps.listEvidenceAnchors ??
       (this.deps.storageClient
-        ? (a: VaultAccess) => this.deps.storageClient!.listEvidenceAnchors(a)
+        ? (a: VaultAccess) =>
+            this.deps.storageClient!.listEvidenceAnchors(a, { recordIds: [...targetIds] })
         : undefined);
     if (!listAnchors) {
       return warnings;
     }
 
-    const rows = await listAnchors(access);
+    const rows = await listAnchors(access, { recordIds: [...targetIds] });
     for (const row of rows) {
       if (!row.recordId || !targetIds.has(row.recordId)) {
         continue;

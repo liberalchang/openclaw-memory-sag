@@ -33,7 +33,6 @@ import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import { Stores } from "./stores/stores.js";
 import { projectLeanToolResult } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
-import { loadEffectiveOntology } from "./vault/ontology.js";
 import { bundledOntologyView } from "./ontology/view.js";
 import { toRememberInput } from "./vault/structured-ops.js";
 const SERVICE_ID = "memory-sag:live-state";
@@ -190,15 +189,6 @@ function resolveWikilinkTargets(body, records) {
         }
     }
     return out;
-}
-function buildPrimitiveMap(ontology) {
-    const map = new Map();
-    for (const def of ontology?.definitions ?? []) {
-        if (def.kind === "page" && def.primitive) {
-            map.set(def.name, def.primitive);
-        }
-    }
-    return map;
 }
 /**
  * Project lifecycle replacement/merge chain metadata into optional list-summary fields.
@@ -1148,9 +1138,16 @@ export function createMemorySagService(api, events, options) {
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
             const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecordsLimit)));
             const res = await runOnStore(access, async (client, pinned) => {
-                const out = await client.records(pinned, { ...input, limit });
-                const anchors = await client.listEvidenceAnchors(pinned);
-                return buildRecordsListOutput(out.records, anchors, out);
+                const out = await client.browseRecords(pinned, { ...input, offset, limit });
+                const anchors = await client.listEvidenceAnchors(pinned, {
+                    recordIds: out.records.map((record) => record.id),
+                });
+                return buildRecordsListOutput(out.records, anchors, {
+                    total: out.total,
+                    offset: out.offset,
+                    facets: { kinds: out.facets.kinds, origins: out.facets.origins },
+                    issues: out.issues,
+                });
             });
             return maybeProject(context, "records", res);
         },
@@ -2204,44 +2201,29 @@ export function createMemorySagService(api, events, options) {
                 };
             }
             return runOnStore(access, async (client, pinned, store) => {
-                const [recRes, anchors, ontInfo] = await Promise.all([
-                    client.records(pinned, {
-                        kind: input.kind,
-                        type: input.type,
-                        tag: input.tag,
-                        query: input.query,
-                        assertionOrigin: input.assertionOrigin,
-                        lifecycle: input.lifecycle,
-                        historical: input.historical,
-                        offset: 0,
-                        limit: 1000,
-                    }),
-                    client.listEvidenceAnchors(pinned),
-                    loadEffectiveOntology(path.join(store.vaultDir, partitionKey(pinned.scope))).catch(() => null),
-                ]);
-                const primitiveMap = buildPrimitiveMap(ontInfo?.ontology ?? null);
-                const primitivesFacet = {};
-                const entries = recRes.records
-                    .map((record) => {
-                    const primitive = record.kind === "page"
-                        ? (primitiveMap.get(record.type) ?? "concept")
-                        : record.kind === "claim"
-                            ? "annotation"
-                            : "concept";
-                    primitivesFacet[primitive] = (primitivesFacet[primitive] ?? 0) + 1;
-                    return { record, primitive };
-                })
-                    .filter((entry) => !input.primitive || entry.primitive === input.primitive);
-                return buildRecordsDetailOutput(entries, anchors, {
+                const out = await client.browseRecords(pinned, {
+                    kind: input.kind,
+                    type: input.type,
+                    primitive: input.primitive,
+                    tag: input.tag,
+                    query: input.query,
+                    assertionOrigin: input.assertionOrigin,
+                    lifecycle: input.lifecycle,
+                    historical: input.historical,
+                    offset,
+                    limit,
+                });
+                const anchors = await client.listEvidenceAnchors(pinned, {
+                    recordIds: out.records.map((record) => record.id),
+                });
+                return buildRecordsDetailOutput(out.records.map((record) => ({ record, primitive: record.primitive })), anchors, {
                     vaultId: store.vaultId,
                     offset,
                     limit,
-                    facets: {
-                        kinds: recRes.facets.kinds,
-                        origins: recRes.facets.origins,
-                        primitives: primitivesFacet,
-                    },
-                    issues: recRes.issues,
+                    preSliced: true,
+                    total: out.total,
+                    facets: out.facets,
+                    issues: out.issues,
                 });
             });
         },
