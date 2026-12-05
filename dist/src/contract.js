@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { FEATURE_BUDGET } from "./feature-budget.js";
 function defineContract(def) {
     return def;
 }
@@ -422,7 +423,7 @@ const ChronicleCoverageSchema = Type.Object({
 });
 const PagingProps = {
     offset: Type.Optional(Type.Integer({ minimum: 0 })),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxTimelineLimit })),
     snapshot: Type.Optional(Type.String({ maxLength: 64 })),
 };
 const TemporalFilterProps = {
@@ -916,7 +917,7 @@ export const contract = defineContract({
                 lifecycle: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("all")])),
                 historical: Type.Optional(Type.Boolean()),
                 offset: Type.Optional(Type.Integer({ minimum: 0 })),
-                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
             }, { additionalProperties: false }),
             output: Type.Object({
                 records: Type.Array(Type.Object({
@@ -1055,7 +1056,7 @@ export const contract = defineContract({
                 ])),
                 rootId: Type.Optional(Type.String({ maxLength: 64 })),
                 offset: Type.Optional(Type.Integer({ minimum: 0 })),
-                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
             }, { additionalProperties: false }),
             output: Type.Object({
                 files: Type.Array(LibraryFileSummarySchema),
@@ -1753,8 +1754,8 @@ export const contract = defineContract({
             output: Type.Union([
                 Type.Object({
                     scope: ExploreScopeSchema,
-                    nodes: Type.Array(ExploreGraphNodeSchema, { maxItems: 500 }),
-                    edges: Type.Array(ExploreEdgeSchema),
+                    nodes: Type.Array(ExploreGraphNodeSchema, { maxItems: FEATURE_BUDGET.maxExploreNodes }),
+                    edges: Type.Array(ExploreEdgeSchema, { maxItems: FEATURE_BUDGET.maxExploreEdges }),
                     total: Type.Integer({ minimum: 0 }),
                     offset: Type.Integer({ minimum: 0 }),
                     nextOffset: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
@@ -2057,7 +2058,7 @@ export const contract = defineContract({
                 agentId: Type.Optional(AgentIdSchema),
                 cursor: Type.Optional(Type.String()),
                 offset: Type.Optional(Type.Integer({ minimum: 0 })),
-                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
                 includeLibrary: Type.Optional(Type.Boolean()),
             }, { additionalProperties: false }),
             output: Type.Object({
@@ -2098,7 +2099,7 @@ export const contract = defineContract({
                 lifecycle: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("all")])),
                 historical: Type.Optional(Type.Boolean()),
                 offset: Type.Optional(Type.Integer({ minimum: 0 })),
-                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
             }, { additionalProperties: false }),
             output: Type.Object({
                 initialized: Type.Boolean(),

@@ -6,7 +6,9 @@ import { validateOutboundUrl } from "./client/network-policy.js";
 import { emptyChronicle, emptyLastSeen, lastSeenOutput } from "./chronicle/chronicle.js";
 import { parsePluginConfig, redactConfigSecrets, } from "./config/schema.js";
 import { evidenceSnippet, resolveEvidenceTerm } from "./explore/evidence.js";
+import { capExploreEdges, truncateExploreTitles } from "./explore/budget.js";
 import { buildExploreGraph, getExploreNeighbors, } from "./explore/graph.js";
+import { FEATURE_BUDGET, SAFE_OUTPUT_BUDGET, admitRowsWithinBudget, truncateExcerpt, truncateTitle, } from "./feature-budget.js";
 import { normalizeAgentId } from "./host-compat/openclaw-sdk.js";
 import { truncateUtf16Safe } from "./host-compat/text.js";
 import { resolvePluginWorkerSdkUrls, setPluginPackageRoot } from "./host-compat/worker.js";
@@ -142,6 +144,15 @@ function toAnchorWarningBadges(recordId, anchors) {
     }
     return badges;
 }
+/** Keep list outputs within the shared per-row anchor-warning budget. */
+function budgetAnchorWarnings(warnings) {
+    return warnings
+        .slice(0, FEATURE_BUDGET.maxListAnchorWarningsPerRow)
+        .map((warning) => ({
+        ...warning,
+        quote: truncateUtf16Safe(warning.quote, FEATURE_BUDGET.anchorQuoteMaxChars),
+    }));
+}
 function resolveWikilinkTargets(body, records) {
     const out = {};
     const byId = new Map(records.map((r) => [r.id, r]));
@@ -270,6 +281,15 @@ export function recordOutputFields(record) {
         ...(occurredAt ? { occurredAt } : {}),
         ...(dueAt ? { dueAt } : {}),
         ...recordLifecycleFields(metadata),
+    };
+}
+/** Bound the list-shaped fields of a `records` / `records_detail` row. */
+function applyRecordListBudget(fields) {
+    return {
+        ...fields,
+        title: truncateTitle(fields.title),
+        aliases: fields.aliases.slice(0, FEATURE_BUDGET.maxListAliasesPerRow),
+        tags: fields.tags.slice(0, FEATURE_BUDGET.maxListTagsPerRow),
     };
 }
 function normalizeOptionalText(raw) {
@@ -787,23 +807,25 @@ export function createMemorySagService(api, events, options) {
                     list.push(a);
                     byRecord.set(a.recordId, list);
                 }
-                return {
-                    records: out.records.map((r) => {
-                        const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
-                        const body = typeof r.body === "string" ? r.body : "";
-                        return {
-                            ...recordOutputFields(r),
-                            excerpt: truncateUtf16Safe(body.trim(), 240),
-                            hasEvidenceWarning: warnings.length > 0,
-                            ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
-                        };
-                    }),
+                const page = out.records.map((r) => {
+                    const warnings = budgetAnchorWarnings(toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []));
+                    const body = typeof r.body === "string" ? r.body : "";
+                    return {
+                        ...applyRecordListBudget(recordOutputFields(r)),
+                        excerpt: truncateExcerpt(body),
+                        hasEvidenceWarning: warnings.length > 0,
+                        ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
+                    };
+                });
+                const admitted = admitRowsWithinBudget(page, (rows) => ({
+                    records: rows,
                     total: out.total,
                     offset: out.offset,
-                    nextOffset: out.nextOffset,
+                    nextOffset: out.offset + rows.length < out.total ? out.offset + rows.length : null,
                     facets: out.facets,
-                    issues: out.issues,
-                };
+                    issues: out.issues.slice(0, FEATURE_BUDGET.maxListIssues),
+                }));
+                return admitted.payload;
             });
             return maybeProject(context, "records", res);
         },
@@ -882,7 +904,7 @@ export function createMemorySagService(api, events, options) {
                 canReadLibrary: true,
             }, access.assertCurrent);
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)));
             const page = allFiles.slice(offset, offset + limit);
             const mountedRoots = currentConfig.library.mountedRoots
                 .filter((r) => {
@@ -898,13 +920,14 @@ export function createMemorySagService(api, events, options) {
                 enabled: r.enabled,
                 reachable: existsSync(r.path),
             }));
-            return maybeProject(context, "library_list", {
-                files: page,
+            const admitted = admitRowsWithinBudget(page, (rows) => ({
+                files: rows,
                 mountedRoots,
                 total: allFiles.length,
                 offset,
-                nextOffset: offset + page.length < allFiles.length ? offset + page.length : null,
-            });
+                nextOffset: offset + rows.length < allFiles.length ? offset + rows.length : null,
+            }));
+            return maybeProject(context, "library_list", admitted.payload);
         },
         async library_read(input, context) {
             const access = await resolveContextAccess(context, { write: false });
@@ -1163,7 +1186,7 @@ export function createMemorySagService(api, events, options) {
                 requireLibraryRead(access);
             }
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(500, Math.floor(input.limit ?? 100)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(input.limit ?? 100)));
             const minScore = Math.max(0, Math.min(1, input.minScore ?? 0.05));
             const includeVault = scope !== "library";
             const includeLibrary = scope !== "vault" && access.canReadLibrary === true;
@@ -1197,9 +1220,9 @@ export function createMemorySagService(api, events, options) {
                 const neighbors = getExploreNeighbors(graph, input.id).map((neighbor) => ({
                     id: neighbor.id,
                     sourceKind: neighbor.sourceKind,
-                    title: neighbor.title,
+                    title: truncateTitle(neighbor.title),
                     score: neighbor.score,
-                    terms: neighbor.terms,
+                    terms: neighbor.terms.slice(0, FEATURE_BUDGET.maxExploreNeighborTerms),
                 }));
                 return maybeProject(context, "explore", {
                     scope,
@@ -1211,16 +1234,26 @@ export function createMemorySagService(api, events, options) {
             }
             const total = graph.nodes.length;
             const page = graph.nodes.slice(offset, offset + limit);
-            const pageIds = new Set(page.map((node) => node.id));
-            const edges = graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to));
-            return maybeProject(context, "explore", {
-                scope,
-                nodes: page,
-                edges,
-                total,
-                offset,
-                nextOffset: offset + page.length < total ? offset + page.length : null,
+            const pageNodes = truncateExploreTitles(page);
+            const pageIds = new Set(pageNodes.map((node) => node.id));
+            const edges = capExploreEdges(graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to)));
+            const admitted = admitRowsWithinBudget(pageNodes, (rows) => {
+                const ids = new Set(rows.map((node) => node.id));
+                return {
+                    scope,
+                    nodes: rows,
+                    edges: rows.length === pageNodes.length
+                        ? edges
+                        : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
+                    total,
+                    offset,
+                    nextOffset: offset + rows.length < total ? offset + rows.length : null,
+                };
+            }, {
+                maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+                maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
             });
+            return maybeProject(context, "explore", admitted.payload);
         },
         async explore_evidence(input, context) {
             const access = await resolveContextAccess(context, { write: false });
@@ -1471,7 +1504,7 @@ export function createMemorySagService(api, events, options) {
                 operatorAgentId: input.agentId,
             });
             const offset = Math.max(0, Math.floor(input.offset ?? (input.cursor ? Number(input.cursor) || 0 : 0)));
-            const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecentLimit)));
             const items = [];
             let vaultId = null;
             const initialized = await checkStoreExists(access.storeKey);
@@ -1495,7 +1528,7 @@ export function createMemorySagService(api, events, options) {
                         sourceKind: "vault",
                         kind: r.kind,
                         type: r.type,
-                        title: r.title,
+                        title: truncateTitle(r.title),
                         at: r.metadata.updated_at,
                         path: r.path,
                         revision: r.revision,
@@ -1509,7 +1542,7 @@ export function createMemorySagService(api, events, options) {
                     items.push({
                         id: f.fileId,
                         sourceKind: "library",
-                        title: f.filename,
+                        title: truncateTitle(f.filename),
                         at: f.indexedAt ?? f.uploadedAt ?? new Date(f.mtimeMs).toISOString(),
                         path: f.relPath,
                         sha256: f.sha256,
@@ -1519,16 +1552,19 @@ export function createMemorySagService(api, events, options) {
             }
             items.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
             const page = items.slice(offset, offset + limit);
-            const nextOffset = offset + page.length < items.length ? offset + page.length : null;
-            return {
-                initialized,
-                vaultId,
-                items: page,
-                total: items.length,
-                offset,
-                nextOffset,
-                nextCursor: nextOffset !== null ? String(nextOffset) : null,
-            };
+            const admitted = admitRowsWithinBudget(page, (rows) => {
+                const nextOffset = offset + rows.length < items.length ? offset + rows.length : null;
+                return {
+                    initialized,
+                    vaultId,
+                    items: rows,
+                    total: items.length,
+                    offset,
+                    nextOffset,
+                    nextCursor: nextOffset !== null ? String(nextOffset) : null,
+                };
+            });
+            return admitted.payload;
         },
         async records_detail(input, context) {
             const access = await resolveContextAccess(context, {
@@ -1536,7 +1572,7 @@ export function createMemorySagService(api, events, options) {
                 operatorAgentId: input.agentId,
             });
             const offset = Math.max(0, Math.floor(input.offset ?? 0));
-            const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
+            const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)));
             const initialized = await checkStoreExists(access.storeKey);
             if (!initialized) {
                 return {
@@ -1588,29 +1624,30 @@ export function createMemorySagService(api, events, options) {
                 })
                     .filter((entry) => !input.primitive || entry.prim === input.primitive);
                 const page = mapped.slice(offset, offset + limit).map(({ rec: r, prim }) => {
-                    const warnings = toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []);
+                    const warnings = budgetAnchorWarnings(toAnchorWarningBadges(r.id, byRecord.get(r.id) ?? []));
                     return {
-                        ...recordOutputFields(r),
+                        ...applyRecordListBudget(recordOutputFields(r)),
                         primitive: prim,
-                        body: typeof r.body === "string" ? r.body : "",
+                        body: truncateExcerpt(typeof r.body === "string" ? r.body : ""),
                         hasEvidenceWarning: warnings.length > 0,
                         ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
                     };
                 });
-                return {
+                const admitted = admitRowsWithinBudget(page, (rows) => ({
                     initialized: true,
                     vaultId: store.vaultId,
-                    records: page,
+                    records: rows,
                     total: mapped.length,
                     offset,
-                    nextOffset: offset + page.length < mapped.length ? offset + page.length : null,
+                    nextOffset: offset + rows.length < mapped.length ? offset + rows.length : null,
                     facets: {
                         kinds: recRes.facets.kinds,
                         origins: recRes.facets.origins,
                         primitives: primitivesFacet,
                     },
-                    issues: recRes.issues,
-                };
+                    issues: recRes.issues.slice(0, FEATURE_BUDGET.maxListIssues),
+                }));
+                return admitted.payload;
             });
         },
         async record_detail(input, context) {

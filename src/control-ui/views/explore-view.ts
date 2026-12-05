@@ -1,5 +1,6 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "../../browser-contract.js";
+import { FEATURE_BUDGET } from "../../feature-budget.js";
 import { button, chip, el } from "../dom.js";
 import {
   mountForceGraph,
@@ -17,7 +18,7 @@ type ExploreGraph = Extract<ExploreResult, { nodes: unknown[] }>;
 type ExploreEvidence = FeatureOutput<FullOutputContract, "explore_evidence">;
 type EvidenceSnippet = ExploreEvidence["from"][number];
 
-const GRAPH_LIMIT = 100;
+const GRAPH_LIMIT = Math.min(100, FEATURE_BUDGET.maxExploreNodes);
 const MIN_SCORE_DEBOUNCE_MS = 200;
 
 function sourceLabel(kind: "vault" | "library"): string {

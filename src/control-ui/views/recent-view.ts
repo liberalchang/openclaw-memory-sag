@@ -1,9 +1,10 @@
+import { FEATURE_BUDGET } from "../../feature-budget.js";
 import { button, chip, dayHeading, el, formatTime } from "../dom.js";
 import { t } from "../i18n/index.js";
 import { icon } from "../icons.js";
 import type { SagUiController } from "../view-frame.js";
 
-const PAGE_LIMIT = 30;
+const PAGE_LIMIT = Math.min(30, FEATURE_BUDGET.maxVisualRows);
 
 /** Render day-grouped recent Vault and Library changes with cursor/offset pagination. */
 export async function renderRecentView(
