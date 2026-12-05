@@ -10,6 +10,7 @@ import { digest, parseMarkdownRecord } from "../vault/model.js";
 import { PublicationFiles } from "../vault/publication-files.js";
 import { VaultScanner } from "../vault/scanner.js";
 import { VaultStorage, } from "../vault/storage.js";
+import { queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreOverview, reconcileVaultExploreGraph, } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
 import { buildFtsMatchExpr, executeHistoryFtsQuery, queryFilteredTempFtsBm25, resolveQueryTerms, } from "./fts-utils.js";
 import { searchFtsBm25 } from "../retrieval/bm25.js";
@@ -858,19 +859,59 @@ export class StorageHost {
          ORDER BY df DESC, term ASC LIMIT ?`)
             .all(partition, limit);
     }
-    /** Return Top-64 weighted Explore summaries for records in the authorized partition. */
-    async getExploreSummaries(access) {
+    /** Return Explore summaries for records in the authorized partition (all, by id, or Top-N). */
+    async getExploreSummaries(access, opts) {
         access.assertCurrent();
         await this.syncIfNeeded(access);
         const partition = partitionKey(access.scope);
-        const rows = this.db
-            .prepare("SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?")
-            .all(partition);
+        const ids = opts?.ids?.filter((id) => typeof id === "string" && id.length > 0);
+        const rows = ids && ids.length > 0
+            ? this.db
+                .prepare(`SELECT source_id, title, summary_json FROM explore_summaries
+             WHERE partition = ? AND source_id IN (${ids.map(() => "?").join(",")})`)
+                .all(partition, ...ids)
+            : opts?.limit !== undefined
+                ? this.db
+                    .prepare(`SELECT source_id, title, summary_json FROM explore_summaries
+               WHERE partition = ? ORDER BY updated_ms DESC, source_id ASC LIMIT ?`)
+                    .all(partition, Math.max(0, Math.min(2000, Math.floor(opts.limit))))
+                : this.db
+                    .prepare("SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?")
+                    .all(partition);
         return rows.map((r) => ({
             sourceId: r.source_id,
             title: r.title,
             terms: JSON.parse(r.summary_json),
         }));
+    }
+    /** Rebuild the Vault Explore graph projection for `access.scope` (maintenance or small-library lazy build). */
+    async reconcileExploreGraph(access, opts) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        const partition = partitionKey(access.scope);
+        return reconcileVaultExploreGraph(this.db, partition, opts);
+    }
+    /** Read the precomputed Vault community layer; never builds the graph. */
+    async exploreOverview(access, opts) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultExploreOverview(this.db, partitionKey(access.scope), opts);
+    }
+    /** Expand a Vault cluster or a node's bounded neighbourhood from the projection. */
+    async exploreExpand(access, opts) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultExploreExpand(this.db, partitionKey(access.scope), opts);
+    }
+    /** Point-read one precomputed Vault edge. */
+    async exploreEdgeSummary(access, fromId, toId) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultExploreEdge(this.db, partitionKey(access.scope), fromId, toId);
     }
     /**
      * Read-only co-occurrence evidence: return up to `limit` chunks of one

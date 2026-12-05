@@ -16,6 +16,7 @@ import { assertPathInsideRoot, isSecretOrIgnoredPath, validateMountPath } from "
 import { decodeTextBuffer, parseLibraryDocument } from "./parser.js";
 import { inferMediaType, isBinaryExtractedFormat, MemoryBudgetSemaphore, prepareLibraryDocument, scanMountedRoot, } from "./scanner.js";
 import { ensureLibrarySchema } from "./schema.js";
+import { markLibraryExploreDirty, queryLibraryExploreEdge, queryLibraryExploreExpand, queryLibraryExploreOverview, reconcileLibraryExploreGraph, } from "./explore-store.js";
 const UPLOAD_CHUNK_BYTES = 48 * 1024;
 const O_NOFOLLOW_SAFE = fsConstants.O_NOFOLLOW ?? 0;
 function sanitizeUploadFilename(rawFilename) {
@@ -178,6 +179,7 @@ export class LibraryStorage {
         this.db.prepare("DELETE FROM library_extracted_texts WHERE file_id = ?").run(fileId);
         this.db.prepare("DELETE FROM library_explore_summaries WHERE file_id = ?").run(fileId);
         this.db.prepare("DELETE FROM library_files WHERE file_id = ?").run(fileId);
+        markLibraryExploreDirty(this.db);
     }
     persistPreparedDocument(doc, meta) {
         const nowIso = new Date().toISOString();
@@ -245,6 +247,7 @@ export class LibraryStorage {
            source_hash = excluded.source_hash,
            updated_ms = excluded.updated_ms`)
             .run(doc.fileId, doc.filename, doc.exploreSummaryJson, doc.sha256, doc.updatedMs);
+        markLibraryExploreDirty(this.db);
     }
     /** Validate and apply updated `LibraryConfig` (`mountedRoots`, budgets, chunk params). */
     async reconfigure(config) {
@@ -1186,14 +1189,25 @@ export class LibraryStorage {
          ORDER BY df DESC, term ASC LIMIT ?`)
             .all(limit);
     }
-    /** Return Top-64 Explore summaries visible to the caller's `storeKey`/`agentId`. */
+    /**
+     * Return Explore summaries visible to the caller's `storeKey`/`agentId`.
+     * `ids` narrows to specific file ids; `limit` caps the ACL-filtered result.
+     */
     getExploreSummaries(opts) {
         assertCanReadLibrary(opts?.canReadLibrary);
-        const rows = this.db
-            .prepare(`SELECT e.file_id, e.title, e.summary_json, f.stores_json, f.agents_json
-         FROM library_explore_summaries e
-         JOIN library_files f ON f.file_id = e.file_id`)
-            .all();
+        const ids = opts?.ids?.filter((id) => typeof id === "string" && id.length > 0);
+        const rows = (ids && ids.length > 0
+            ? this.db
+                .prepare(`SELECT e.file_id, e.title, e.summary_json, f.stores_json, f.agents_json
+               FROM library_explore_summaries e
+               JOIN library_files f ON f.file_id = e.file_id
+               WHERE e.file_id IN (${ids.map(() => "?").join(",")})`)
+                .all(...ids)
+            : this.db
+                .prepare(`SELECT e.file_id, e.title, e.summary_json, f.stores_json, f.agents_json
+               FROM library_explore_summaries e
+               JOIN library_files f ON f.file_id = e.file_id`)
+                .all());
         const out = [];
         for (const r of rows) {
             if (!isFileVisibleToCaller(parseJsonStringArray(r.stores_json), parseJsonStringArray(r.agents_json), opts?.storeKey, opts?.agentId)) {
@@ -1205,7 +1219,166 @@ export class LibraryStorage {
                 terms: JSON.parse(r.summary_json),
             });
         }
+        return opts?.limit !== undefined ? out.slice(0, Math.max(0, Math.floor(opts.limit))) : out;
+    }
+    /** Rebuild the global Library Explore projection (ACL is applied at read time). */
+    reconcileExploreGraph(opts) {
+        assertCanReadLibrary(opts?.canReadLibrary);
+        return reconcileLibraryExploreGraph(this.db);
+    }
+    /** ACL-filtered Library community layer: invisible files never contribute members or counts. */
+    exploreOverview(opts) {
+        assertCanReadLibrary(opts?.canReadLibrary);
+        const raw = queryLibraryExploreOverview(this.db, { limit: 200, maxEdges: opts?.maxEdges });
+        const visibleMembers = this.visibleExploreMembers(opts?.storeKey, opts?.agentId);
+        const byCommunity = new Map();
+        for (const member of visibleMembers) {
+            const bucket = byCommunity.get(member.communityId);
+            if (!bucket) {
+                byCommunity.set(member.communityId, {
+                    count: 1,
+                    representativeId: member.nodeId,
+                    degree: member.degree,
+                });
+            }
+            else {
+                bucket.count += 1;
+                if (member.degree > bucket.degree ||
+                    (member.degree === bucket.degree && member.nodeId < bucket.representativeId)) {
+                    bucket.representativeId = member.nodeId;
+                    bucket.degree = member.degree;
+                }
+            }
+        }
+        const communities = raw.communities
+            .flatMap((community) => {
+            const bucket = byCommunity.get(community.id);
+            if (!bucket)
+                return [];
+            return [
+                {
+                    ...community,
+                    memberCount: bucket.count,
+                    representativeId: bucket.representativeId,
+                },
+            ];
+        });
+        // Re-derive labels and top terms from visible members only, so aggregate
+        // terms or a representative title from an invisible file never leak.
+        const memberCommunity = new Map(visibleMembers.map((member) => [member.nodeId, member.communityId]));
+        const visibleIds = [...memberCommunity.keys()];
+        const titleById = new Map();
+        const termsByCommunity = new Map();
+        for (let start = 0; start < visibleIds.length; start += 400) {
+            const chunk = visibleIds.slice(start, start + 400);
+            const rows = this.db
+                .prepare(`SELECT file_id, title, summary_json FROM library_explore_summaries
+           WHERE file_id IN (${chunk.map(() => "?").join(",")})`)
+                .all(...chunk);
+            for (const row of rows) {
+                titleById.set(row.file_id, row.title);
+                const communityId = memberCommunity.get(row.file_id);
+                if (!communityId)
+                    continue;
+                const weights = termsByCommunity.get(communityId) ?? new Map();
+                for (const term of JSON.parse(row.summary_json)) {
+                    if (!term.term || !Number.isFinite(term.weight) || term.weight <= 0)
+                        continue;
+                    weights.set(term.term, (weights.get(term.term) ?? 0) + term.weight);
+                }
+                termsByCommunity.set(communityId, weights);
+            }
+        }
+        for (const community of communities) {
+            const weights = termsByCommunity.get(community.id);
+            community.label = truncateUtf16Safe(titleById.get(community.representativeId) ?? "", 120);
+            community.topTerms = weights
+                ? [...weights.entries()]
+                    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                    .slice(0, 8)
+                    .map(([term, weight]) => ({ term, weight }))
+                : [];
+        }
+        const visibleCommunityIds = new Set(communities.map((community) => community.id));
+        const edges = raw.edges.filter((edge) => visibleCommunityIds.has(edge.from) && visibleCommunityIds.has(edge.to));
+        return {
+            ...raw,
+            nodeCount: visibleMembers.length,
+            communityCount: communities.length,
+            communities,
+            edges,
+            visibleNodeCount: visibleMembers.length,
+        };
+    }
+    /** ACL-filtered Library cluster/node expansion; an invisible focus yields an empty subgraph. */
+    exploreExpand(opts) {
+        assertCanReadLibrary(opts.canReadLibrary);
+        const depth = Math.max(1, Math.min(2, Math.floor(opts.depth ?? 1)));
+        if (!opts.id.startsWith("cluster:l:")) {
+            if (!this.isExploreNodeVisible(opts.id, opts.storeKey, opts.agentId)) {
+                return { level: "subgraph", focusId: opts.id, depth, total: 0, nodes: [], edges: [] };
+            }
+        }
+        const raw = queryLibraryExploreExpand(this.db, {
+            id: opts.id,
+            depth: opts.depth,
+            limit: opts.limit,
+            maxEdges: opts.maxEdges,
+        });
+        const visible = this.visibleExploreNodeIds(raw.nodes.map((node) => node.id), opts.storeKey, opts.agentId);
+        const nodes = raw.nodes.filter((node) => visible.has(node.id));
+        const edges = raw.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to));
+        return { ...raw, nodes, edges, total: nodes.length };
+    }
+    /** ACL-filtered point-read of one Library edge. */
+    exploreEdgeSummary(opts) {
+        assertCanReadLibrary(opts.canReadLibrary);
+        const edge = queryLibraryExploreEdge(this.db, opts.fromId, opts.toId);
+        if (!edge)
+            return null;
+        if (!this.isExploreNodeVisible(edge.fromId, opts.storeKey, opts.agentId) ||
+            !this.isExploreNodeVisible(edge.toId, opts.storeKey, opts.agentId)) {
+            return null;
+        }
+        return edge;
+    }
+    visibleExploreMembers(storeKey, agentId) {
+        const rows = this.db
+            .prepare(`SELECT m.community_id, m.node_id, m.node_degree, f.stores_json, f.agents_json
+         FROM library_explore_community_members_v1 m
+         JOIN library_files f ON f.file_id = m.node_id`)
+            .all();
+        const out = [];
+        for (const row of rows) {
+            if (isFileVisibleToCaller(parseJsonStringArray(row.stores_json), parseJsonStringArray(row.agents_json), storeKey, agentId)) {
+                out.push({
+                    communityId: row.community_id,
+                    nodeId: row.node_id,
+                    degree: row.node_degree,
+                });
+            }
+        }
         return out;
+    }
+    visibleExploreNodeIds(ids, storeKey, agentId) {
+        const unique = [...new Set(ids)];
+        if (unique.length === 0)
+            return new Set();
+        const rows = this.db
+            .prepare(`SELECT f.file_id, f.stores_json, f.agents_json
+         FROM library_files f
+         WHERE f.file_id IN (${unique.map(() => "?").join(",")})`)
+            .all(...unique);
+        const visible = new Set();
+        for (const row of rows) {
+            if (isFileVisibleToCaller(parseJsonStringArray(row.stores_json), parseJsonStringArray(row.agents_json), storeKey, agentId)) {
+                visible.add(row.file_id);
+            }
+        }
+        return visible;
+    }
+    isExploreNodeVisible(id, storeKey, agentId) {
+        return this.visibleExploreNodeIds([id], storeKey, agentId).has(id);
     }
     /**
      * Read-only co-occurrence evidence: return up to `limit` chunks of one

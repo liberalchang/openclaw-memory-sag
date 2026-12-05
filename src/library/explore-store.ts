@@ -52,3 +52,13 @@ export function queryLibraryExploreEdge(
 export function markLibraryExploreDirty(db: DatabaseSync, now?: number): void {
   markExploreDirty(db, libraryExploreStoreConfig(), now);
 }
+
+export type {
+  ExploreEdgeSummary,
+  ExploreExpandedGraph,
+  ExploreExpandOptions,
+  ExploreOverview,
+  ExploreOverviewOptions,
+  ExploreReconcileOptions,
+  ExploreReconcileResult,
+} from "../explore/store.js";

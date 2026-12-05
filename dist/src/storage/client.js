@@ -154,8 +154,20 @@ export class StorageClient {
     getVocabulary(access, opts) {
         return this.callWithAccess("getVocabulary", access, { opts });
     }
-    getExploreSummaries(access) {
-        return this.callWithAccess("getExploreSummaries", access);
+    getExploreSummaries(access, opts) {
+        return this.callWithAccess("getExploreSummaries", access, { opts });
+    }
+    reconcileExploreGraph(access, opts) {
+        return this.callWithAccess("reconcileExploreGraph", access, { opts });
+    }
+    exploreOverview(access, opts) {
+        return this.callWithAccess("exploreOverview", access, { opts });
+    }
+    exploreExpand(access, opts) {
+        return this.callWithAccess("exploreExpand", access, { opts });
+    }
+    exploreEdgeSummary(access, fromId, toId) {
+        return this.callWithAccess("exploreEdgeSummary", access, { fromId, toId });
     }
     exploreSnippets(access, sourceId, term, limit) {
         return this.callWithAccess("exploreSnippets", access, { sourceId, term, limit });

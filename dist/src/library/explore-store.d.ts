@@ -10,4 +10,5 @@ export declare function queryLibraryExploreExpand(db: DatabaseSync, options: Exp
 export declare function queryLibraryExploreEdge(db: DatabaseSync, fromId: string, toId: string): ExploreEdgeSummary | null;
 /** O(1) dirty mark for Library index mutations. */
 export declare function markLibraryExploreDirty(db: DatabaseSync, now?: number): void;
+export type { ExploreEdgeSummary, ExploreExpandedGraph, ExploreExpandOptions, ExploreOverview, ExploreOverviewOptions, ExploreReconcileOptions, ExploreReconcileResult, } from "../explore/store.js";
 //# sourceMappingURL=explore-store.d.ts.map
