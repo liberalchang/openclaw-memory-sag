@@ -1019,8 +1019,12 @@ export function createMemorySagService(
 
     async records(input, context) {
       const access = await resolveContextAccess(context, { write: false });
+      const limit = Math.max(
+        1,
+        Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecordsLimit)),
+      );
       const res = await runOnStore(access, async (client, pinned) => {
-        const out = await client.records(pinned, input);
+        const out = await client.records(pinned, { ...input, limit });
         const anchors = await client.listEvidenceAnchors(pinned);
         const byRecord = new Map<string, EvidenceAnchorRow[]>();
         for (const a of anchors) {
@@ -1531,7 +1535,7 @@ export function createMemorySagService(
         return maybeProject(context, "explore", {
           scope,
           node: found
-            ? { id: found.id, sourceKind: found.sourceKind, title: found.title }
+            ? { id: found.id, sourceKind: found.sourceKind, title: truncateTitle(found.title) }
             : null,
           neighbors,
         });
