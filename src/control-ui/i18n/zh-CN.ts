@@ -278,7 +278,6 @@ export const zhCnMessages: DeepString<SagMessages> = {
       evidenceFailed: "加载共现证据失败。",
       termScore: "{term}（{score}）",
       statsClusters: "簇 {nodes}（共 {totalRecords} 条记录）· 关联 {edges}",
-      levelClusters: "主题簇",
       breadcrumbRoot: "全局概览",
       backToGlobal: "返回全局",
       depthLabel: "展开深度",
@@ -288,7 +287,6 @@ export const zhCnMessages: DeepString<SagMessages> = {
       expandNeighborhood: "展开邻域",
       focusTopNeighbors: "聚焦 Top-5",
       memberCount: "成员 {count} 条",
-      membersHeading: "簇成员",
       clusterEdgeHint: "请先展开主题簇，再查看具体记录证据。",
       degradedTitle: "图谱索引提示",
       degradedReasons: {
