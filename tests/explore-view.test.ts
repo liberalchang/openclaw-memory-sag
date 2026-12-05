@@ -750,8 +750,8 @@ describe("Explore LOD community layer and drill-down", () => {
     };
   }
 
-  function makeLodHost() {
-    const mock = createExploreHost();
+  function makeLodHost(overrides: Record<string, unknown> = {}) {
+    const mock = createExploreHost(overrides);
     const calls: Array<ExplorePayload & { depth?: number }> = [];
     mock.host.request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
       if (method === "plugins.sessionAction") {
@@ -941,6 +941,124 @@ describe("Explore LOD community layer and drill-down", () => {
       const last = calls.at(-1)!;
       expect(last.id).toBe("rec-1");
       expect("depth" in last).toBe(false);
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-depth-2']")).toBeNull();
+      expect(root.querySelector("[data-action='explore-depth-1']")).toBeNull();
+    });
+  });
+
+  it("clears the focus breadcrumb and resets depth when the viewed agent changes", async () => {
+    const { mock, calls } = makeLodHost({
+      stores_snapshot: {
+        initialized: true,
+        registryId: "reg-1",
+        generation: 1,
+        defaultAgent: "main",
+        stores: [
+          {
+            storeKey: "default",
+            vaultId: "v1",
+            label: "Default Store",
+            status: "active",
+            agents: ["main"],
+            createdAt: "2026-12-03T00:00:00.000Z",
+            updatedAt: "2026-12-03T00:00:00.000Z",
+          },
+          {
+            storeKey: "worker",
+            vaultId: "v2",
+            label: "Worker Store",
+            status: "active",
+            agents: ["worker"],
+            createdAt: "2026-12-03T00:00:00.000Z",
+            updatedAt: "2026-12-03T00:00:00.000Z",
+          },
+        ],
+        grants: [],
+        activeCutover: null,
+        agentBindings: { main: "default", worker: "worker" },
+        configuredStores: {},
+      },
+    });
+    mock.host.agents.rows.push({ id: "worker", name: "Worker" });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='cluster:v:a']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-cluster-expand']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-cluster-expand']",
+    )!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-node-id='rec-1']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-node-id='rec-1']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-expand-node']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-expand-node']",
+    )!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-depth-2']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-depth-2']")!.click();
+    await vi.waitFor(() => {
+      expect(calls.at(-1)).toMatchObject({ id: "rec-1", depth: 2 });
+    });
+    expect(root.querySelector(".sag-explore-breadcrumb-current")?.textContent).toBe(
+      "AGV Safety Spec",
+    );
+
+    const select = root.querySelector<HTMLSelectElement>(".sag-agent-select select")!;
+    select.value = "worker";
+    select.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() => {
+      const last = calls.at(-1)!;
+      expect(last.id).toBeUndefined();
+      expect("depth" in last).toBe(false);
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-breadcrumb")).toBeNull();
+    });
+
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='cluster:v:a']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-cluster-expand']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-cluster-expand']",
+    )!.click();
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-node-id='rec-1']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-node-id='rec-1']")!.click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector(".sag-explore-detail [data-action='explore-expand-node']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>(
+      ".sag-explore-detail [data-action='explore-expand-node']",
+    )!.click();
+    await vi.waitFor(() => {
+      const depthOne = root.querySelector<HTMLButtonElement>("[data-action='explore-depth-1']");
+      expect(depthOne?.getAttribute("aria-pressed")).toBe("true");
+      expect(calls.at(-1)).toMatchObject({ id: "rec-1", depth: 1 });
     });
   });
 
