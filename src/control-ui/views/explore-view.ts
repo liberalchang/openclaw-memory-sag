@@ -15,11 +15,86 @@ import type { SagUiController } from "../view-frame.js";
 
 type ExploreResult = FeatureOutput<FullOutputContract, "explore">;
 type ExploreGraph = Extract<ExploreResult, { nodes: unknown[] }>;
+type ExploreNeighbors = Extract<ExploreResult, { node: unknown }>;
 type ExploreEvidence = FeatureOutput<FullOutputContract, "explore_evidence">;
 type EvidenceSnippet = ExploreEvidence["from"][number];
+type DegradedReason = "graph_indexing" | "stale_cache" | "budget_capped";
 
-const GRAPH_LIMIT = Math.min(100, FEATURE_BUDGET.maxExploreNodes);
+type ExploreViewGraph = ExploreGraph & {
+  level?: "nodes" | "clusters" | "subgraph";
+  totalRecords?: number;
+  degraded?: boolean;
+  degradedReason?: DegradedReason;
+  hint?: string;
+};
+
+const GRAPH_LIMIT = FEATURE_BUDGET.maxExploreNodes;
+const EXPAND_LIMIT = FEATURE_BUDGET.maxExploreExpandNodes;
 const MIN_SCORE_DEBOUNCE_MS = 200;
+
+function exploreRequest(s: SagUiController["s"]): Record<string, unknown> {
+  const base = { scope: s.scope, minScore: s.exploreMinScore };
+  if (!s.exploreFocusId) {
+    return { ...base, limit: GRAPH_LIMIT };
+  }
+  if (s.exploreFocusMode === "neighbors" || s.exploreFocusId.startsWith("cluster:")) {
+    return { ...base, id: s.exploreFocusId };
+  }
+  return { ...base, id: s.exploreFocusId, depth: s.exploreDepth, limit: EXPAND_LIMIT };
+}
+
+function normalizeExploreGraph(
+  res: ExploreResult,
+): { graph: ExploreViewGraph; nodes: GraphNode[]; edges: GraphEdge[] } {
+  if ("nodes" in res) {
+    return {
+      graph: res as ExploreViewGraph,
+      nodes: res.nodes as GraphNode[],
+      edges: res.edges as GraphEdge[],
+    };
+  }
+  if (!res.node) {
+    return {
+      graph: { scope: res.scope, nodes: [], edges: [], total: 0, offset: 0, nextOffset: null },
+      nodes: [],
+      edges: [],
+    };
+  }
+  const focus = res.node;
+  const seen = new Set<string>([focus.id]);
+  const neighbors = res.neighbors.filter((neighbor) => {
+    if (seen.has(neighbor.id)) return false;
+    seen.add(neighbor.id);
+    return true;
+  });
+  const nodes: GraphNode[] = [
+    { ...focus, degree: neighbors.length },
+    ...neighbors.map((neighbor) => ({
+      id: neighbor.id,
+      sourceKind: neighbor.sourceKind,
+      title: neighbor.title,
+      degree: 0,
+    })),
+  ];
+  const edges: GraphEdge[] = neighbors.map((neighbor) => ({
+    from: focus.id,
+    to: neighbor.id,
+    score: neighbor.score,
+    terms: neighbor.terms,
+  }));
+  return {
+    graph: {
+      scope: res.scope,
+      nodes,
+      edges,
+      total: nodes.length,
+      offset: 0,
+      nextOffset: null,
+    } as ExploreViewGraph,
+    nodes,
+    edges,
+  };
+}
 
 function sourceLabel(kind: "vault" | "library"): string {
   return kind === "vault" ? t("sag.explore.legendVault") : t("sag.explore.legendLibrary");
@@ -89,28 +164,57 @@ export async function renderExploreView(
   s.exploreController?.destroy();
   s.exploreController = undefined;
 
-  const res = await feature.invoke("explore", {
-    scope: s.scope,
-    minScore: s.exploreMinScore,
-    limit: GRAPH_LIMIT,
-  });
+  const res = await feature.invoke("explore", exploreRequest(s));
   if (!live(gen)) {
     return;
   }
-  if (!("nodes" in res)) {
-    return;
-  }
-  const graphRes: ExploreGraph = res;
-
-  const nodes = graphRes.nodes as GraphNode[];
-  const edges = graphRes.edges as GraphEdge[];
+  const { graph: graphRes, nodes, edges } = normalizeExploreGraph(res);
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   if (s.exploreSelectedId && !nodeById.has(s.exploreSelectedId)) {
     s.exploreSelectedId = "";
   }
+  const isClusterLayer = graphRes.level === "clusters";
 
   const wrap = el("section", undefined, "sag-explore");
   wrap.append(el("h2", t("sag.explore.heading"), "sag-section-title sag-explore-heading"));
+
+  if (s.exploreFocusId) {
+    const crumbs = el("nav", undefined, "sag-explore-breadcrumb");
+    crumbs.setAttribute("aria-label", t("sag.explore.breadcrumbRoot"));
+    const back = button(
+      t("sag.explore.backToGlobal"),
+      () => {
+        clearFocus();
+        reloadNow();
+      },
+      "sag-button sag-quiet",
+    );
+    back.dataset.action = "explore-back-global";
+    crumbs.append(
+      back,
+      el("span", s.exploreFocusTitle || s.exploreFocusId, "sag-explore-breadcrumb-current"),
+    );
+    if (!s.exploreFocusId.startsWith("cluster:")) {
+      const depthWrap = el("div", undefined, "sag-segmented sag-explore-depth");
+      depthWrap.append(el("span", t("sag.explore.depthLabel"), "sag-eyebrow"));
+      for (const depth of [1, 2] as const) {
+        const depthBtn = button(
+          t(`sag.explore.depth${depth}`),
+          () => {
+            if (s.exploreDepth === depth) return;
+            s.exploreDepth = depth;
+            reloadNow();
+          },
+          "sag-segment",
+        );
+        depthBtn.dataset.action = `explore-depth-${depth}`;
+        depthBtn.setAttribute("aria-pressed", String(s.exploreDepth === depth));
+        depthWrap.append(depthBtn);
+      }
+      crumbs.append(depthWrap);
+    }
+    wrap.append(crumbs);
+  }
 
   function reloadNow(): void {
     if (s.exploreTimer) {
@@ -118,6 +222,37 @@ export async function renderExploreView(
       s.exploreTimer = undefined;
     }
     void load();
+  }
+
+  function clearFocus(): void {
+    s.exploreFocusId = "";
+    s.exploreFocusTitle = "";
+    s.exploreFocusMode = "";
+    s.exploreSelectedId = "";
+  }
+
+  function focusCluster(id: string, title: string): void {
+    s.exploreFocusId = id;
+    s.exploreFocusTitle = title;
+    s.exploreFocusMode = "subgraph";
+    s.exploreSelectedId = id;
+    reloadNow();
+  }
+
+  function expandNode(id: string, title: string): void {
+    s.exploreFocusId = id;
+    s.exploreFocusTitle = title;
+    s.exploreFocusMode = "subgraph";
+    s.exploreSelectedId = id;
+    reloadNow();
+  }
+
+  function focusNodeNeighbors(id: string, title: string): void {
+    s.exploreFocusId = id;
+    s.exploreFocusTitle = title;
+    s.exploreFocusMode = "neighbors";
+    s.exploreSelectedId = id;
+    reloadNow();
   }
 
   const scopeGroup = el("div", undefined, "sag-explore-scope");
@@ -129,7 +264,7 @@ export async function renderExploreView(
       () => {
         if (s.scope === scope) return;
         s.scope = scope;
-        s.exploreSelectedId = "";
+        clearFocus();
         reloadNow();
       },
       "sag-segment",
@@ -175,14 +310,40 @@ export async function renderExploreView(
   stats.dataset.testid = "explore-stats";
   stats.append(
     chip(
-      t("sag.explore.stats", {
-        nodes: String(nodes.length),
-        edges: String(edges.length),
-      }),
+      isClusterLayer
+        ? t("sag.explore.statsClusters", {
+            nodes: String(nodes.length),
+            totalRecords: String(graphRes.totalRecords ?? 0),
+            edges: String(edges.length),
+          })
+        : t("sag.explore.stats", {
+            nodes: String(nodes.length),
+            edges: String(edges.length),
+          }),
     ),
     chip(t("sag.explore.legendVault"), sourceChipClass("vault")),
     chip(t("sag.explore.legendLibrary"), sourceChipClass("library")),
   );
+
+  let degradedBanner: HTMLElement | null = null;
+  if (graphRes.degraded === true) {
+    const reason: DegradedReason = graphRes.degradedReason ?? "stale_cache";
+    degradedBanner = el("div", undefined, "sag-explore-degraded");
+    degradedBanner.dataset.testid = "explore-degraded";
+    degradedBanner.dataset.reason = reason;
+    degradedBanner.setAttribute("role", "status");
+    degradedBanner.append(
+      el("strong", t("sag.explore.degradedTitle")),
+      el("p", t(`sag.explore.degradedReasons.${reason}`), "sag-muted"),
+    );
+    const degradedRefresh = button(
+      t("sag.explore.degradedRefresh"),
+      () => reloadNow(),
+      "sag-button sag-quiet",
+    );
+    degradedRefresh.dataset.action = "explore-degraded-refresh";
+    degradedBanner.append(degradedRefresh);
+  }
 
   if (nodes.length === 0) {
     const toolbar = el("div", undefined, "sag-explore-toolbar");
@@ -192,7 +353,7 @@ export async function renderExploreView(
       el("h3", t("sag.explore.emptyTitle")),
       el("p", t("sag.explore.emptyBody")),
     );
-    wrap.append(toolbar, stats, empty);
+    wrap.append(toolbar, stats, ...(degradedBanner ? [degradedBanner] : []), empty);
     target.replaceChildren(wrap);
     return;
   }
@@ -209,7 +370,7 @@ export async function renderExploreView(
 
   const toolbar = el("div", undefined, "sag-explore-toolbar");
   toolbar.append(scopeGroup, scoreWrap, toolbarActions);
-  wrap.append(toolbar, stats);
+  wrap.append(toolbar, stats, ...(degradedBanner ? [degradedBanner] : []));
 
   const layout = el("div", undefined, "sag-explore-layout");
   const stage = el("div", undefined, "sag-explore-stage");
@@ -398,7 +559,61 @@ export async function renderExploreView(
       chip(sourceLabel(selected.sourceKind), sourceChipClass(selected.sourceKind)),
       chip(t("sag.explore.degree", { degree: String(selected.degree) })),
     );
+    if (selected.nodeKind === "cluster") {
+      meta.append(
+        chip(t("sag.explore.memberCount", { count: String(selected.memberCount ?? 0) })),
+      );
+    }
     detail.append(meta);
+
+    if (selected.nodeKind === "cluster") {
+      const clusterAction = el("div", undefined, "sag-actions");
+      const expandBtn = button(
+        t("sag.explore.expandCluster"),
+        () => focusCluster(selected.id, selected.title),
+        "sag-button",
+      );
+      expandBtn.dataset.action = "explore-cluster-expand";
+      clusterAction.append(expandBtn);
+      detail.append(clusterAction);
+
+      const topTerms = selected.topTerms ?? [];
+      detail.append(el("h4", t("sag.explore.sharedTerms"), "sag-eyebrow"));
+      if (topTerms.length === 0) {
+        detail.append(el("p", t("sag.explore.noSharedTerms"), "sag-muted"));
+      } else {
+        const termRow = el("div", undefined, "sag-inline-facts");
+        for (const term of topTerms.slice(0, 8)) {
+          termRow.append(chip(term));
+        }
+        detail.append(termRow);
+      }
+
+      detail.append(el("h4", t("sag.explore.topNeighbors"), "sag-eyebrow"));
+      const clusterNeighbors = neighborsFor(selected.id);
+      if (clusterNeighbors.length === 0) {
+        detail.append(el("p", t("sag.explore.noNeighbors"), "sag-muted"));
+        return;
+      }
+      const clusterList = el("div", undefined, "sag-explore-neighbors");
+      for (const neighbor of clusterNeighbors) {
+        const neighborBtn = button(
+          "",
+          () => selectNode(neighbor.node.id),
+          "sag-explore-neighbor",
+        );
+        neighborBtn.dataset.neighborId = neighbor.node.id;
+        const line = el("div", undefined, "sag-item-header");
+        line.append(
+          el("strong", neighbor.node.title),
+          chip(neighbor.score.toFixed(2)),
+        );
+        neighborBtn.append(line);
+        clusterList.append(neighborBtn);
+      }
+      detail.append(clusterList);
+      return;
+    }
 
     const neighbors = neighborsFor(selected.id);
     const actionRow = el("div", undefined, "sag-actions");
@@ -411,6 +626,12 @@ export async function renderExploreView(
       "sag-button sag-quiet",
     );
     locateBtn.dataset.action = "explore-locate";
+    const expandNeighborhoodBtn = button(
+      t("sag.explore.expandNeighborhood"),
+      () => expandNode(selected.id, selected.title),
+      "sag-button sag-quiet",
+    );
+    expandNeighborhoodBtn.dataset.action = "explore-expand-node";
     const evidenceBtn = button(
       t("sag.explore.viewEvidence"),
       () => {
@@ -423,7 +644,13 @@ export async function renderExploreView(
     );
     evidenceBtn.dataset.action = "explore-detail-evidence";
     evidenceBtn.disabled = neighbors.length === 0;
-    actionRow.append(locateBtn, evidenceBtn);
+    const focusBtn = button(
+      t("sag.explore.focusTopNeighbors"),
+      () => focusNodeNeighbors(selected.id, selected.title),
+      "sag-button sag-quiet",
+    );
+    focusBtn.dataset.action = "explore-node-focus";
+    actionRow.append(locateBtn, expandNeighborhoodBtn, evidenceBtn, focusBtn);
     detail.append(actionRow);
 
     detail.append(el("h4", t("sag.explore.sharedTerms"), "sag-eyebrow"));
@@ -495,13 +722,23 @@ export async function renderExploreView(
     const nodeBody = el("tbody");
     for (const node of nodes) {
       const row = el("tr");
-      const selectBtn = button(node.title, () => selectNode(node.id), "sag-link-button");
+      const isCluster = node.nodeKind === "cluster";
+      const activate = () => selectNode(node.id);
+      const selectBtn = button(node.title, activate, "sag-link-button");
       selectBtn.dataset.nodeId = node.id;
-      bindKeyboardActivation(selectBtn, () => selectNode(node.id));
+      bindKeyboardActivation(selectBtn, activate);
+      const degreeCell = el("td");
+      if (isCluster) {
+        degreeCell.append(
+          chip(t("sag.explore.memberCount", { count: String(node.memberCount ?? 0) })),
+        );
+      } else {
+        degreeCell.textContent = String(node.degree);
+      }
       row.append(
         tableCell(selectBtn),
         tableCell(chip(sourceLabel(node.sourceKind), sourceChipClass(node.sourceKind))),
-        tableCell(String(node.degree)),
+        degreeCell,
       );
       nodeBody.append(row);
     }
@@ -530,26 +767,39 @@ export async function renderExploreView(
       for (const term of edge.terms.slice(0, 4)) {
         termsCell.append(chip(term.term));
       }
-      const evidenceBtn = button(
-        t("sag.explore.viewEvidence"),
-        () => void openEvidence(edge.from, edge.to, edge.terms[0]?.term),
-        "sag-button sag-quiet",
-      );
-      evidenceBtn.dataset.action = "explore-edge-evidence";
-      evidenceBtn.dataset.edgeFrom = edge.from;
-      evidenceBtn.dataset.edgeTo = edge.to;
-      if (edge.terms[0]) {
-        evidenceBtn.dataset.edgeTerm = edge.terms[0].term;
+      const fromNode = nodeById.get(edge.from);
+      const toNode = nodeById.get(edge.to);
+      const clusterNode =
+        fromNode?.nodeKind === "cluster"
+          ? fromNode
+          : toNode?.nodeKind === "cluster"
+            ? toNode
+            : undefined;
+      let actionBtn: HTMLButtonElement;
+      if (clusterNode) {
+        const activate = () => focusCluster(clusterNode.id, clusterNode.title);
+        actionBtn = button(t("sag.explore.expandCluster"), activate, "sag-button sag-quiet");
+        actionBtn.dataset.action = "explore-cluster-expand";
+        actionBtn.dataset.clusterId = clusterNode.id;
+        bindKeyboardActivation(actionBtn, activate);
+      } else {
+        const activate = () =>
+          void openEvidence(edge.from, edge.to, edge.terms[0]?.term);
+        actionBtn = button(t("sag.explore.viewEvidence"), activate, "sag-button sag-quiet");
+        actionBtn.dataset.action = "explore-edge-evidence";
+        actionBtn.dataset.edgeFrom = edge.from;
+        actionBtn.dataset.edgeTo = edge.to;
+        if (edge.terms[0]) {
+          actionBtn.dataset.edgeTerm = edge.terms[0].term;
+        }
+        bindKeyboardActivation(actionBtn, activate);
       }
-      bindKeyboardActivation(evidenceBtn, () =>
-        void openEvidence(edge.from, edge.to, edge.terms[0]?.term),
-      );
       row.append(
-        tableCell(nodeById.get(edge.from)?.title ?? edge.from),
-        tableCell(nodeById.get(edge.to)?.title ?? edge.to),
+        tableCell(fromNode?.title ?? edge.from),
+        tableCell(toNode?.title ?? edge.to),
         tableCell(edge.score.toFixed(2)),
         termsCell,
-        tableCell(evidenceBtn),
+        tableCell(actionBtn),
       );
       edgeBody.append(row);
     }
@@ -593,7 +843,26 @@ export async function renderExploreView(
     ariaLabel: canvas.getAttribute("aria-label") ?? "",
     kindLabel: (kind) => sourceLabel(kind),
     onSelectNode: (id) => selectNode(id),
-    onSelectEdge: (edge) => void openEvidence(edge.from, edge.to, edge.terms[0]?.term),
+    onSelectEdge: (edge) => {
+      const fromNode = nodeById.get(edge.from);
+      const toNode = nodeById.get(edge.to);
+      if (fromNode?.nodeKind === "cluster" || toNode?.nodeKind === "cluster") {
+        const cluster = fromNode?.nodeKind === "cluster" ? fromNode : toNode!;
+        selectNode(cluster.id);
+        ui.announce(t("sag.explore.clusterEdgeHint"));
+        return;
+      }
+      void openEvidence(edge.from, edge.to, edge.terms[0]?.term);
+    },
+    onActivateNode: (id) => {
+      const node = nodeById.get(id);
+      if (!node) return;
+      if (node.nodeKind === "cluster") {
+        focusCluster(node.id, node.title);
+      } else {
+        expandNode(node.id, node.title);
+      }
+    },
   });
   s.exploreController = controller;
 }

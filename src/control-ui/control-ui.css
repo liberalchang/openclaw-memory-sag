@@ -911,6 +911,45 @@
   text-align: left;
 }
 
+.sag-explore-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 10px;
+}
+
+.sag-explore-breadcrumb-current {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sag-explore-depth {
+  margin-left: auto;
+}
+
+.sag-explore-degraded {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 10px 14px;
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.sag-explore-degraded strong {
+  flex: 0 0 auto;
+}
+
+.sag-explore-degraded p {
+  flex: 1 1 260px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .sag-explore-toolbar {
   display: flex;
   flex-wrap: wrap;
