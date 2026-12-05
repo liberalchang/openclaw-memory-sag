@@ -70,7 +70,7 @@ export type ExploreOverview = {
 export type ExploreExpandedGraph = {
     level: "subgraph";
     focusId: string;
-    depth: number;
+    depth?: number;
     total: number;
     nodes: Array<{
         id: string;

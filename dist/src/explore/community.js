@@ -90,7 +90,6 @@ export function detectExploreCommunities(nodes, edges, options = {}) {
         let changed = false;
         for (const id of connectedIds) {
             const totals = new Map();
-            totals.set(labels.get(id), 1);
             for (const neighbor of adjacency.get(id) ?? []) {
                 const label = labels.get(neighbor.id);
                 totals.set(label, (totals.get(label) ?? 0) + neighbor.weight);
@@ -118,25 +117,48 @@ export function detectExploreCommunities(nodes, edges, options = {}) {
         group.push(id);
         groups.set(label, group);
     }
-    const communityOf = new Map();
+    const usedIds = new Set();
+    const uniqueId = (base) => {
+        if (!usedIds.has(base)) {
+            usedIds.add(base);
+            return base;
+        }
+        let suffix = 2;
+        while (usedIds.has(`${base}-${suffix}`))
+            suffix += 1;
+        const id = `${base}-${suffix}`;
+        usedIds.add(id);
+        return id;
+    };
     const communities = [];
     for (const memberIds of groups.values()) {
         memberIds.sort(compareText);
-        const id = `${idPrefix}${hash8(memberIds.join("|"))}`;
-        for (const memberId of memberIds) {
-            communityOf.set(memberId, id);
-        }
+        const id = uniqueId(`${idPrefix}${hash8(memberIds.join("|"))}`);
         communities.push({ id, memberIds, ...emptyCommunityFields() });
     }
     if (isolated.length > 0) {
         isolated.sort(compareText);
-        const id = `${idPrefix}isolated`;
-        for (const memberId of isolated) {
-            communityOf.set(memberId, id);
-        }
-        communities.push({ id, memberIds: isolated, ...emptyCommunityFields() });
+        communities.push({
+            id: uniqueId(`${idPrefix}isolated`),
+            memberIds: isolated,
+            ...emptyCommunityFields(),
+        });
     }
-    // Count internal and external degree for every community in one edge pass.
+    applyCommunityStats(communities, edges, nodesById, degreeById, maxTopTerms);
+    communities.sort((a, b) => b.memberCount - a.memberCount ||
+        b.internalEdges - a.internalEdges ||
+        b.degree - a.degree ||
+        compareText(a.id, b.id));
+    return capCommunities(communities, edges, nodesById, degreeById, idPrefix, maxCommunities, maxTopTerms);
+}
+/** Recompute internal edges, cross-community degree, terms, and labels. */
+function applyCommunityStats(communities, edges, nodesById, degreeById, maxTopTerms) {
+    const communityOf = new Map();
+    for (const community of communities) {
+        for (const memberId of community.memberIds) {
+            communityOf.set(memberId, community.id);
+        }
+    }
     const internal = new Map();
     const externalGroups = new Map();
     for (const edge of edges) {
@@ -166,11 +188,6 @@ export function detectExploreCommunities(nodes, edges, options = {}) {
         community.representativeId = representativeFor(memberSet, degreeById);
         community.label = labelFor(community.topTerms, nodesById.get(community.representativeId)?.title ?? "");
     }
-    communities.sort((a, b) => b.memberCount - a.memberCount ||
-        b.internalEdges - a.internalEdges ||
-        b.degree - a.degree ||
-        compareText(a.id, b.id));
-    return capCommunities(communities, nodesById, degreeById, idPrefix, maxCommunities, maxTopTerms);
 }
 function emptyCommunityFields() {
     return {
@@ -182,27 +199,38 @@ function emptyCommunityFields() {
         representativeId: "",
     };
 }
-function capCommunities(communities, nodesById, degreeById, idPrefix, maxCommunities, maxTopTerms) {
+function capCommunities(communities, edges, nodesById, degreeById, idPrefix, maxCommunities, maxTopTerms) {
     if (communities.length <= maxCommunities) {
         return communities;
     }
-    const keep = communities.slice(0, Math.max(1, maxCommunities - 1));
-    const overflow = communities.slice(keep.length);
+    const keepCount = Math.max(0, maxCommunities - 1);
+    const keep = communities.slice(0, keepCount);
+    const overflow = communities.slice(keepCount);
     const memberIds = overflow.flatMap((community) => community.memberIds);
     const memberSet = new Set(memberIds);
-    const overflowInternal = overflow.reduce((total, community) => total + community.internalEdges, 0);
+    const existingIds = new Set(communities.map((community) => community.id));
+    let otherId = `${idPrefix}other`;
+    let suffix = 2;
+    while (existingIds.has(otherId)) {
+        otherId = `${idPrefix}other-${suffix}`;
+        suffix += 1;
+    }
     const other = {
-        id: `${idPrefix}other`,
+        id: otherId,
         label: "",
         memberCount: memberIds.length,
-        internalEdges: overflowInternal,
+        internalEdges: 0,
         degree: 0,
         topTerms: sumTerms(memberSet, nodesById, maxTopTerms),
         representativeId: representativeFor(memberSet, degreeById),
         memberIds,
     };
-    other.label = labelFor(other.topTerms, nodesById.get(other.representativeId)?.title ?? "");
-    return [...keep, other];
+    const capped = [...keep, other];
+    // Recompute every community's internal edges and cross-community degree against
+    // the folded community set, so the overflow bucket counts edges inside itself and
+    // kept communities no longer count folded neighbours.
+    applyCommunityStats(capped, edges, nodesById, degreeById, maxTopTerms);
+    return capped;
 }
 /**
  * Aggregate stored edges into community-level edges (both endpoints inside one

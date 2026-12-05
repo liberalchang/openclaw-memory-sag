@@ -102,7 +102,7 @@ export type ExploreOverview = {
 export type ExploreExpandedGraph = {
   level: "subgraph";
   focusId: string;
-  depth: number;
+  depth?: number;
   total: number;
   nodes: Array<{ id: string; title: string; degree: number }>;
   edges: ExploreEdge[];
@@ -245,15 +245,20 @@ function loadEdges(db: DatabaseSync, cfg: ExploreGraphStoreConfig): ExploreEdge[
   }));
 }
 
-function previousMemberIds(db: DatabaseSync, cfg: ExploreGraphStoreConfig): Set<string> {
+function previousMemberHashes(
+  db: DatabaseSync,
+  cfg: ExploreGraphStoreConfig,
+): Map<string, string> {
   const rows = (
     cfg.partition === null
-      ? db.prepare(`SELECT node_id FROM ${cfg.tables.members}`).all()
+      ? db.prepare(`SELECT node_id, source_hash FROM ${cfg.tables.members}`).all()
       : db
-          .prepare(`SELECT node_id FROM ${cfg.tables.members} WHERE partition = ?`)
+          .prepare(
+            `SELECT node_id, source_hash FROM ${cfg.tables.members} WHERE partition = ?`,
+          )
           .all(cfg.partition)
-  ) as Array<{ node_id: string }>;
-  return new Set(rows.map((row) => row.node_id));
+  ) as Array<{ node_id: string; source_hash: string }>;
+  return new Map(rows.map((row) => [row.node_id, row.source_hash]));
 }
 
 function degreeByNode(edges: ReadonlyArray<ExploreEdge>): Map<string, number> {
@@ -278,6 +283,7 @@ function writeGraph(
     edges: ReadonlyArray<ExploreEdge>;
     communities: ReadonlyArray<ExploreCommunity>;
     communityEdges: ReadonlyArray<ExploreCommunityEdge>;
+    sourceHashes: ReadonlyMap<string, string>;
   },
 ): void {
   const { tables, partition } = cfg;
@@ -292,29 +298,54 @@ function writeGraph(
   const degree = degreeByNode(params.edges);
   const titleById = new Map(params.inputs.map((input) => [input.id, input.title]));
 
-  const insertEdge = (edge: ExploreEdge) => {
+  const insertEdgeStmt =
+    partition === null
+      ? db.prepare(
+          `INSERT INTO ${tables.edges} (from_id, to_id, score, terms_json) VALUES (?, ?, ?, ?)`,
+        )
+      : db.prepare(
+          `INSERT INTO ${tables.edges} (partition, from_id, to_id, score, terms_json)
+           VALUES (?, ?, ?, ?, ?)`,
+        );
+  for (const edge of params.edges) {
     const termsJson = JSON.stringify(edge.terms);
     if (partition === null) {
-      db.prepare(
-        `INSERT INTO ${tables.edges} (from_id, to_id, score, terms_json) VALUES (?, ?, ?, ?)`,
-      ).run(edge.from, edge.to, edge.score, termsJson);
+      insertEdgeStmt.run(edge.from, edge.to, edge.score, termsJson);
     } else {
-      db.prepare(
-        `INSERT INTO ${tables.edges} (partition, from_id, to_id, score, terms_json) VALUES (?, ?, ?, ?, ?)`,
-      ).run(partition, edge.from, edge.to, edge.score, termsJson);
+      insertEdgeStmt.run(partition, edge.from, edge.to, edge.score, termsJson);
     }
-  };
-  for (const edge of params.edges) insertEdge(edge);
+  }
 
-  const insertCommunity = (community: ExploreCommunity) => {
+  const insertCommunityStmt =
+    partition === null
+      ? db.prepare(
+          `INSERT INTO ${tables.communities}
+            (community_id, label, member_count, internal_edges, degree, top_terms_json,
+             representative_id, graph_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+      : db.prepare(
+          `INSERT INTO ${tables.communities}
+            (partition, community_id, label, member_count, internal_edges, degree, top_terms_json,
+             representative_id, graph_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+  const insertMemberStmt =
+    partition === null
+      ? db.prepare(
+          `INSERT INTO ${tables.members}
+            (node_id, community_id, node_title, node_degree, source_hash)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+      : db.prepare(
+          `INSERT INTO ${tables.members}
+            (partition, node_id, community_id, node_title, node_degree, source_hash)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+  for (const community of params.communities) {
     const topTermsJson = JSON.stringify(community.topTerms);
     if (partition === null) {
-      db.prepare(
-        `INSERT INTO ${tables.communities}
-          (community_id, label, member_count, internal_edges, degree, top_terms_json,
-           representative_id, graph_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
+      insertCommunityStmt.run(
         community.id,
         community.label,
         community.memberCount,
@@ -325,12 +356,7 @@ function writeGraph(
         params.version,
       );
     } else {
-      db.prepare(
-        `INSERT INTO ${tables.communities}
-          (partition, community_id, label, member_count, internal_edges, degree, top_terms_json,
-           representative_id, graph_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
+      insertCommunityStmt.run(
         partition,
         community.id,
         community.label,
@@ -342,42 +368,79 @@ function writeGraph(
         params.version,
       );
     }
-    const insertMember = (nodeId: string) => {
-      const title = titleById.get(nodeId) ?? "";
-      const nodeDegree = degree.get(nodeId) ?? 0;
+    for (const memberId of community.memberIds) {
+      const title = titleById.get(memberId) ?? "";
+      const nodeDegree = degree.get(memberId) ?? 0;
+      const sourceHash = params.sourceHashes.get(memberId) ?? "";
       if (partition === null) {
-        db.prepare(
-          `INSERT INTO ${tables.members} (node_id, community_id, node_title, node_degree)
-           VALUES (?, ?, ?, ?)`,
-        ).run(nodeId, community.id, title, nodeDegree);
+        insertMemberStmt.run(memberId, community.id, title, nodeDegree, sourceHash);
       } else {
-        db.prepare(
-          `INSERT INTO ${tables.members}
-            (partition, node_id, community_id, node_title, node_degree)
-           VALUES (?, ?, ?, ?, ?)`,
-        ).run(partition, nodeId, community.id, title, nodeDegree);
+        insertMemberStmt.run(partition, memberId, community.id, title, nodeDegree, sourceHash);
       }
-    };
-    for (const memberId of community.memberIds) insertMember(memberId);
-  };
-  for (const community of params.communities) insertCommunity(community);
-
-  for (const edge of params.communityEdges) {
-    const termsJson = JSON.stringify(edge.terms);
-    if (partition === null) {
-      db.prepare(
-        `INSERT INTO ${tables.communityEdges}
-          (from_community, to_community, weight, score, terms_json) VALUES (?, ?, ?, ?, ?)`,
-      ).run(edge.from, edge.to, edge.weight, edge.score, termsJson);
-    } else {
-      db.prepare(
-        `INSERT INTO ${tables.communityEdges}
-          (partition, from_community, to_community, weight, score, terms_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(partition, edge.from, edge.to, edge.weight, edge.score, termsJson);
     }
   }
 
+  const insertCommunityEdgeStmt =
+    partition === null
+      ? db.prepare(
+          `INSERT INTO ${tables.communityEdges}
+            (from_community, to_community, weight, score, terms_json) VALUES (?, ?, ?, ?, ?)`,
+        )
+      : db.prepare(
+          `INSERT INTO ${tables.communityEdges}
+            (partition, from_community, to_community, weight, score, terms_json)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+  for (const edge of params.communityEdges) {
+    const termsJson = JSON.stringify(edge.terms);
+    if (partition === null) {
+      insertCommunityEdgeStmt.run(edge.from, edge.to, edge.weight, edge.score, termsJson);
+    } else {
+      insertCommunityEdgeStmt.run(
+        partition,
+        edge.from,
+        edge.to,
+        edge.weight,
+        edge.score,
+        termsJson,
+      );
+    }
+  }
+
+  const upsertMetaStmt =
+    partition === null
+      ? db.prepare(
+          `INSERT INTO ${tables.meta}
+            (id, graph_version, summary_fingerprint, node_count, edge_count, community_count,
+             min_score, dirty, incremental_runs, updated_ms)
+           VALUES (1, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             graph_version = excluded.graph_version,
+             summary_fingerprint = excluded.summary_fingerprint,
+             node_count = excluded.node_count,
+             edge_count = excluded.edge_count,
+             community_count = excluded.community_count,
+             min_score = excluded.min_score,
+             dirty = 0,
+             incremental_runs = excluded.incremental_runs,
+             updated_ms = excluded.updated_ms`,
+        )
+      : db.prepare(
+          `INSERT INTO ${tables.meta}
+            (partition, graph_version, summary_fingerprint, node_count, edge_count, community_count,
+             min_score, dirty, incremental_runs, updated_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+           ON CONFLICT(partition) DO UPDATE SET
+             graph_version = excluded.graph_version,
+             summary_fingerprint = excluded.summary_fingerprint,
+             node_count = excluded.node_count,
+             edge_count = excluded.edge_count,
+             community_count = excluded.community_count,
+             min_score = excluded.min_score,
+             dirty = 0,
+             incremental_runs = excluded.incremental_runs,
+             updated_ms = excluded.updated_ms`,
+        );
   const metaArgs = [
     params.version,
     params.fingerprint,
@@ -389,39 +452,9 @@ function writeGraph(
     params.now,
   ];
   if (partition === null) {
-    db.prepare(
-      `INSERT INTO ${tables.meta}
-        (id, graph_version, summary_fingerprint, node_count, edge_count, community_count,
-         min_score, dirty, incremental_runs, updated_ms)
-       VALUES (1, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         graph_version = excluded.graph_version,
-         summary_fingerprint = excluded.summary_fingerprint,
-         node_count = excluded.node_count,
-         edge_count = excluded.edge_count,
-         community_count = excluded.community_count,
-         min_score = excluded.min_score,
-         dirty = 0,
-         incremental_runs = excluded.incremental_runs,
-         updated_ms = excluded.updated_ms`,
-    ).run(...metaArgs);
+    upsertMetaStmt.run(...metaArgs);
   } else {
-    db.prepare(
-      `INSERT INTO ${tables.meta}
-        (partition, graph_version, summary_fingerprint, node_count, edge_count, community_count,
-         min_score, dirty, incremental_runs, updated_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-       ON CONFLICT(partition) DO UPDATE SET
-         graph_version = excluded.graph_version,
-         summary_fingerprint = excluded.summary_fingerprint,
-         node_count = excluded.node_count,
-         edge_count = excluded.edge_count,
-         community_count = excluded.community_count,
-         min_score = excluded.min_score,
-         dirty = 0,
-         incremental_runs = excluded.incremental_runs,
-         updated_ms = excluded.updated_ms`,
-    ).run(partition, ...metaArgs);
+    upsertMetaStmt.run(partition, ...metaArgs);
   }
 }
 
@@ -429,16 +462,12 @@ function buildDerived(
   cfg: ExploreGraphStoreConfig,
   inputs: ReadonlyArray<ExploreNodeInput>,
   edges: ReadonlyArray<ExploreEdge>,
-  minScore: number,
 ): {
   edges: ExploreEdge[];
   communities: ExploreCommunity[];
   communityEdges: ExploreCommunityEdge[];
 } {
-  const graphed =
-    edges.length > 0 && inputs.length > 0
-      ? edges
-      : buildExploreGraph(inputs, { minScore }).edges;
+  const graphed = [...edges];
   const communityNodes: CommunityNodeInput[] = inputs.map((input) => ({
     id: input.id,
     title: input.title,
@@ -448,7 +477,7 @@ function buildDerived(
     idPrefix: cfg.idPrefix,
   });
   const communityEdges = buildCommunityEdges(communities, graphed);
-  return { edges: [...graphed], communities, communityEdges };
+  return { edges: graphed, communities, communityEdges };
 }
 
 function toInputs(
@@ -473,8 +502,9 @@ function fullReconcile(
   now: number,
 ): ExploreReconcileResult {
   const inputs = toInputs(cfg, rows);
+  const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
   const graph = buildExploreGraph(inputs, { minScore });
-  const derived = buildDerived(cfg, inputs, graph.edges, minScore);
+  const derived = buildDerived(cfg, inputs, graph.edges);
   const version = (previous?.graph_version ?? 0) + 1;
   runImmediateTx(db, () => {
     writeGraph(db, cfg, {
@@ -487,6 +517,7 @@ function fullReconcile(
       edges: derived.edges,
       communities: derived.communities,
       communityEdges: derived.communityEdges,
+      sourceHashes,
     });
   });
   return {
@@ -511,9 +542,11 @@ function incrementalReconcile(
   now: number,
 ): ExploreReconcileResult {
   const inputs = toInputs(cfg, rows);
-  const previousIds = previousMemberIds(db, cfg);
+  const inputById = new Map(inputs.map((input) => [input.id, input]));
+  const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
+  const previousHashes = previousMemberHashes(db, cfg);
   const currentIds = new Set(inputs.map((input) => input.id));
-  const deletedIds = new Set([...previousIds].filter((id) => !currentIds.has(id)));
+  const deletedIds = new Set([...previousHashes.keys()].filter((id) => !currentIds.has(id)));
   const incident = new Set([...changedIds, ...deletedIds]);
 
   const existing = loadEdges(db, cfg).filter(
@@ -533,7 +566,7 @@ function incrementalReconcile(
   }
   const candidates = new Set(changedIds);
   for (const id of changedIds) {
-    const input = inputs.find((candidate) => candidate.id === id);
+    const input = inputById.get(id);
     if (!input) continue;
     for (const term of input.terms) {
       for (const neighbor of termIndex.get(term.term) ?? []) {
@@ -579,6 +612,7 @@ function incrementalReconcile(
       edges,
       communities,
       communityEdges,
+      sourceHashes,
     });
   });
   return {
@@ -631,13 +665,14 @@ export function reconcileExploreGraph(
     return fullReconcile(db, cfg, rows, fingerprint, minScore, previous, now);
   }
 
+  const previousHashes = previousMemberHashes(db, cfg);
   const changedIds = new Set(
     rows
-      .filter((row) => row.updatedMs > previous.updated_ms)
+      .filter((row) => previousHashes.get(row.sourceId) !== row.sourceHash)
       .map((row) => row.sourceId),
   );
   const currentIds = new Set(rows.map((row) => row.sourceId));
-  const deletedCount = [...previousMemberIds(db, cfg)].filter((id) => !currentIds.has(id)).length;
+  const deletedCount = [...previousHashes.keys()].filter((id) => !currentIds.has(id)).length;
   const changedCount = changedIds.size + deletedCount;
   const threshold = Math.max(20, Math.ceil(rows.length * 0.05));
   const canIncrement =
@@ -842,14 +877,14 @@ function edgesAmong(
       ? db
           .prepare(
             `SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
-             WHERE (from_id IN (${placeholders}) OR to_id IN (${placeholders}))
+             WHERE from_id IN (${placeholders}) AND to_id IN (${placeholders})
              ORDER BY score DESC LIMIT ?`,
           )
           .all(...ids, ...ids, maxEdges)
       : db
           .prepare(
             `SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
-             WHERE partition = ? AND (from_id IN (${placeholders}) OR to_id IN (${placeholders}))
+             WHERE partition = ? AND from_id IN (${placeholders}) AND to_id IN (${placeholders})
              ORDER BY score DESC LIMIT ?`,
           )
           .all(cfg.partition, ...ids, ...ids, maxEdges)
@@ -874,74 +909,73 @@ export function queryExploreExpand(
   const limit = Math.max(1, Math.min(80, Math.floor(options.limit ?? 80)));
   const maxEdges = Math.max(0, Math.min(300, Math.floor(options.maxEdges ?? 300)));
 
+  const memberStmt =
+    cfg.partition === null
+      ? db.prepare(
+          `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
+           WHERE node_id = ?`,
+        )
+      : db.prepare(
+          `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
+           WHERE partition = ? AND node_id = ?`,
+        );
+  const memberFor = (id: string) =>
+    (cfg.partition === null
+      ? memberStmt.get(id)
+      : memberStmt.get(cfg.partition, id)) as
+      | { node_id: string; node_title: string; node_degree: number }
+      | undefined;
+
   if (options.id.startsWith(cfg.idPrefix)) {
     const nodes = memberNodes(db, cfg, options.id, limit);
     const ids = new Set(nodes.map((node) => node.id));
     return {
       level: "subgraph",
       focusId: options.id,
-      depth: 0,
       total: nodes.length,
       nodes,
       edges: edgesAmong(db, cfg, ids, maxEdges),
     };
   }
 
+  const incidentStmt =
+    cfg.partition === null
+      ? db.prepare(
+          `SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+           WHERE from_id = ? OR to_id = ?
+           ORDER BY score DESC LIMIT ?`,
+        )
+      : db.prepare(
+          `SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+           WHERE partition = ? AND (from_id = ? OR to_id = ?)
+           ORDER BY score DESC LIMIT ?`,
+        );
+
   const frontier = [options.id];
   const selected = new Map<string, { id: string; title: string; degree: number }>();
-  const edges = new Map<string, ExploreEdge>();
   for (let hop = 0; hop < depth && frontier.length > 0 && selected.size < limit; hop += 1) {
     const next: string[] = [];
     for (const id of frontier) {
       if (selected.has(id)) continue;
-      const rows = (
-        cfg.partition === null
-          ? db
-              .prepare(
-                `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
-                 WHERE node_id = ?`,
-              )
-              .get(id)
-          : db
-              .prepare(
-                `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
-                 WHERE partition = ? AND node_id = ?`,
-              )
-              .get(cfg.partition, id)
-      ) as { node_id: string; node_title: string; node_degree: number } | undefined;
-      if (!rows) continue;
+      const row = memberFor(id);
+      if (!row) continue;
       selected.set(id, {
-        id: rows.node_id,
-        title: rows.node_title,
-        degree: rows.node_degree,
+        id: row.node_id,
+        title: row.node_title,
+        degree: row.node_degree,
       });
-      const incident = (
-        cfg.partition === null
-          ? db
-              .prepare(
-                `SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
-                 WHERE from_id = ? OR to_id = ?
-                 ORDER BY score DESC LIMIT ?`,
-              )
-              .all(id, id, limit)
-          : db
-              .prepare(
-                `SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
-                 WHERE partition = ? AND (from_id = ? OR to_id = ?)
-                 ORDER BY score DESC LIMIT ?`,
-              )
-              .all(cfg.partition, id, id, limit)
-      ) as Array<{ from_id: string; to_id: string; score: number; terms_json: string }>;
-      for (const row of incident) {
-        const other = row.from_id === id ? row.to_id : row.from_id;
+      const incident = (cfg.partition === null
+        ? incidentStmt.all(id, id, limit)
+        : incidentStmt.all(cfg.partition, id, id, limit)) as Array<{
+        from_id: string;
+        to_id: string;
+        score: number;
+        terms_json: string;
+      }>;
+      for (const edgeRow of incident) {
+        const other = edgeRow.from_id === id ? edgeRow.to_id : edgeRow.from_id;
         if (!selected.has(other) && selected.size + next.length >= limit) continue;
         if (!next.includes(other)) next.push(other);
-        edges.set(`${row.from_id}|${row.to_id}`, {
-          from: row.from_id,
-          to: row.to_id,
-          score: row.score,
-          terms: parseTerms(row.terms_json),
-        });
       }
     }
     frontier.length = 0;
@@ -950,21 +984,7 @@ export function queryExploreExpand(
 
   for (const id of frontier) {
     if (selected.has(id) || selected.size >= limit) continue;
-    const row = (
-      cfg.partition === null
-        ? db
-            .prepare(
-              `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
-               WHERE node_id = ?`,
-            )
-            .get(id)
-        : db
-            .prepare(
-              `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
-               WHERE partition = ? AND node_id = ?`,
-            )
-            .get(cfg.partition, id)
-    ) as { node_id: string; node_title: string; node_degree: number } | undefined;
+    const row = memberFor(id);
     if (row) {
       selected.set(id, { id: row.node_id, title: row.node_title, degree: row.node_degree });
     }
@@ -978,9 +998,7 @@ export function queryExploreExpand(
     depth,
     total: nodes.length,
     nodes,
-    edges: [...edges.values()].filter(
-      (edge) => ids.has(edge.from) && ids.has(edge.to),
-    ),
+    edges: edgesAmong(db, cfg, ids, maxEdges),
   };
 }
 

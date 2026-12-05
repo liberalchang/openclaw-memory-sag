@@ -495,6 +495,7 @@ export function ensureExploreGraphSchema(db: DatabaseSync): void {
       community_id TEXT NOT NULL,
       node_title TEXT NOT NULL,
       node_degree INTEGER NOT NULL,
+      source_hash TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (partition, node_id)
     ) STRICT;
 
@@ -514,4 +515,17 @@ export function ensureExploreGraphSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_explore_comm_edges_rank
       ON explore_community_edges_v1(partition, score DESC, weight DESC, from_community, to_community);
   `);
+  addColumnIfMissing(db, "explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
+}
+
+function addColumnIfMissing(
+  db: DatabaseSync,
+  table: string,
+  column: string,
+  definition: string,
+): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((entry) => entry.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }

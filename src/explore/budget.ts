@@ -1,4 +1,9 @@
-import { FEATURE_BUDGET, isPluginJsonValue, truncateTitle } from "../feature-budget.js";
+import {
+  FEATURE_BUDGET,
+  SAFE_OUTPUT_BUDGET,
+  isPluginJsonValue,
+  truncateTitle,
+} from "../feature-budget.js";
 import type { ExploreEdge } from "./graph.js";
 
 /** Truncate Explore node titles to the shared display budget. */
@@ -65,6 +70,11 @@ export type ExploreBudgetPayload = {
 const BUDGET_HINT =
   "输出超出宿主预算，已降级为 Top-50 节点概览；请缩小 scope 或使用 id 展开。";
 
+const SAFE_LIMITS = {
+  maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+  maxSerializedBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+} as const;
+
 function byScoreDesc(a: ExploreBudgetEdge, b: ExploreBudgetEdge): number {
   return (
     b.score - a.score ||
@@ -102,13 +112,13 @@ export function fitExploreToBudget<T extends ExploreBudgetPayload>(
       terms: (edge.terms ?? []).map((term) => ({ ...term })),
     })),
   };
-  if (isPluginJsonValue(base)) {
+  if (isPluginJsonValue(base, SAFE_LIMITS)) {
     return base;
   }
 
   for (const maxTerms of [2, 1, 0]) {
     const candidate = { ...base, edges: withTerms(base.edges, maxTerms) } as T;
-    if (isPluginJsonValue(candidate)) {
+    if (isPluginJsonValue(candidate, SAFE_LIMITS)) {
       return candidate;
     }
   }
@@ -117,8 +127,14 @@ export function fitExploreToBudget<T extends ExploreBudgetPayload>(
   while (edges.length > 1) {
     const kept = Math.floor(edges.length / 2);
     edges = edges.slice(0, kept);
-    const candidate = { ...base, edges } as T;
-    if (isPluginJsonValue(candidate)) {
+    const candidate = {
+      ...base,
+      edges,
+      degraded: true,
+      degradedReason: "budget_capped" as const,
+      hint: BUDGET_HINT,
+    } as T & ExploreBudgetFlags;
+    if (isPluginJsonValue(candidate, SAFE_LIMITS)) {
       return candidate;
     }
   }
@@ -132,7 +148,7 @@ export function fitExploreToBudget<T extends ExploreBudgetPayload>(
       degradedReason: "budget_capped" as const,
       hint: BUDGET_HINT,
     } as T & ExploreBudgetFlags;
-    if (isPluginJsonValue(candidate)) {
+    if (isPluginJsonValue(candidate, SAFE_LIMITS)) {
       return candidate;
     }
   }

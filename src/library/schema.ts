@@ -244,7 +244,8 @@ export function ensureLibraryExploreGraphSchema(db: DatabaseSync): void {
       node_id TEXT NOT NULL PRIMARY KEY,
       community_id TEXT NOT NULL,
       node_title TEXT NOT NULL,
-      node_degree INTEGER NOT NULL
+      node_degree INTEGER NOT NULL,
+      source_hash TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
     CREATE INDEX IF NOT EXISTS idx_library_explore_comm_members_comm
@@ -262,4 +263,17 @@ export function ensureLibraryExploreGraphSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_library_explore_comm_edges_rank
       ON library_explore_community_edges_v1(score DESC, weight DESC, from_community, to_community);
   `);
+  addColumnIfMissing(db, "library_explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
+}
+
+function addColumnIfMissing(
+  db: DatabaseSync,
+  table: string,
+  column: string,
+  definition: string,
+): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((entry) => entry.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }

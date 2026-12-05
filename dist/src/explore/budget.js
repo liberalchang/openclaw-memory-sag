@@ -1,4 +1,4 @@
-import { FEATURE_BUDGET, isPluginJsonValue, truncateTitle } from "../feature-budget.js";
+import { FEATURE_BUDGET, SAFE_OUTPUT_BUDGET, isPluginJsonValue, truncateTitle, } from "../feature-budget.js";
 /** Truncate Explore node titles to the shared display budget. */
 export function truncateExploreTitles(nodes) {
     return nodes.map((node) => (node.title.length > FEATURE_BUDGET.titleMaxChars
@@ -23,6 +23,10 @@ export function capExploreEdges(edges, maxTerms = FEATURE_BUDGET.maxExploreCoars
         .map((edge) => edge.terms.length > termLimit ? { ...edge, terms: edge.terms.slice(0, termLimit) } : edge);
 }
 const BUDGET_HINT = "输出超出宿主预算，已降级为 Top-50 节点概览；请缩小 scope 或使用 id 展开。";
+const SAFE_LIMITS = {
+    maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+    maxSerializedBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+};
 function byScoreDesc(a, b) {
     return (b.score - a.score ||
         String(a.from).localeCompare(String(b.from)) ||
@@ -51,12 +55,12 @@ export function fitExploreToBudget(payload) {
             terms: (edge.terms ?? []).map((term) => ({ ...term })),
         })),
     };
-    if (isPluginJsonValue(base)) {
+    if (isPluginJsonValue(base, SAFE_LIMITS)) {
         return base;
     }
     for (const maxTerms of [2, 1, 0]) {
         const candidate = { ...base, edges: withTerms(base.edges, maxTerms) };
-        if (isPluginJsonValue(candidate)) {
+        if (isPluginJsonValue(candidate, SAFE_LIMITS)) {
             return candidate;
         }
     }
@@ -64,8 +68,14 @@ export function fitExploreToBudget(payload) {
     while (edges.length > 1) {
         const kept = Math.floor(edges.length / 2);
         edges = edges.slice(0, kept);
-        const candidate = { ...base, edges };
-        if (isPluginJsonValue(candidate)) {
+        const candidate = {
+            ...base,
+            edges,
+            degraded: true,
+            degradedReason: "budget_capped",
+            hint: BUDGET_HINT,
+        };
+        if (isPluginJsonValue(candidate, SAFE_LIMITS)) {
             return candidate;
         }
     }
@@ -78,7 +88,7 @@ export function fitExploreToBudget(payload) {
             degradedReason: "budget_capped",
             hint: BUDGET_HINT,
         };
-        if (isPluginJsonValue(candidate)) {
+        if (isPluginJsonValue(candidate, SAFE_LIMITS)) {
             return candidate;
         }
     }
