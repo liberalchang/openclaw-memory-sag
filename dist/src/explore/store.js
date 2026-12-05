@@ -531,11 +531,11 @@ function memberNodes(db, cfg, communityId, limit) {
         ? db
             .prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
              WHERE community_id = ? ORDER BY node_degree DESC, node_id LIMIT ?`)
-            .all(communityId, limit)
+            .all(communityId, limit ?? -1)
         : db
             .prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
              WHERE partition = ? AND community_id = ? ORDER BY node_degree DESC, node_id LIMIT ?`)
-            .all(cfg.partition, communityId, limit));
+            .all(cfg.partition, communityId, limit ?? -1));
     return rows.map((row) => ({ id: row.node_id, title: row.node_title, degree: row.node_degree }));
 }
 function edgesAmong(db, cfg, ids, maxEdges) {
@@ -567,6 +567,8 @@ export function queryExploreExpand(db, cfg, options) {
     const depth = Math.max(1, Math.min(2, Math.floor(options.depth ?? 1)));
     const limit = Math.max(1, Math.min(80, Math.floor(options.limit ?? 80)));
     const maxEdges = Math.max(0, Math.min(300, Math.floor(options.maxEdges ?? 300)));
+    const allowed = options.filterNode;
+    const isAllowed = (id) => allowed === undefined || allowed(id);
     const memberStmt = cfg.partition === null
         ? db.prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
            WHERE node_id = ?`)
@@ -576,7 +578,10 @@ export function queryExploreExpand(db, cfg, options) {
         ? memberStmt.get(id)
         : memberStmt.get(cfg.partition, id));
     if (options.id.startsWith(cfg.idPrefix)) {
-        const nodes = memberNodes(db, cfg, options.id, limit);
+        const members = allowed
+            ? memberNodes(db, cfg, options.id).filter((node) => isAllowed(node.id))
+            : memberNodes(db, cfg, options.id, limit);
+        const nodes = members.slice(0, limit);
         const ids = new Set(nodes.map((node) => node.id));
         return {
             level: "subgraph",
@@ -600,6 +605,8 @@ export function queryExploreExpand(db, cfg, options) {
         for (const id of frontier) {
             if (selected.has(id))
                 continue;
+            if (!isAllowed(id))
+                continue;
             const row = memberFor(id);
             if (!row)
                 continue;
@@ -613,6 +620,8 @@ export function queryExploreExpand(db, cfg, options) {
                 : incidentStmt.all(cfg.partition, id, id, limit));
             for (const edgeRow of incident) {
                 const other = edgeRow.from_id === id ? edgeRow.to_id : edgeRow.from_id;
+                if (!isAllowed(other))
+                    continue;
                 if (!selected.has(other) && selected.size + next.length >= limit)
                     continue;
                 if (!next.includes(other))
@@ -624,6 +633,8 @@ export function queryExploreExpand(db, cfg, options) {
     }
     for (const id of frontier) {
         if (selected.has(id) || selected.size >= limit)
+            continue;
+        if (!isAllowed(id))
             continue;
         const row = memberFor(id);
         if (row) {

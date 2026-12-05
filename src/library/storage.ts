@@ -28,6 +28,7 @@ import {
 } from "../config/defaults.js";
 import type { LibraryConfig, MountedRootConfig } from "../config/schema.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
+import { buildCommunityEdges } from "../explore/community.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { AnchorTargetInfo } from "../evidence/anchor.js";
 import {
@@ -229,8 +230,23 @@ function isFileVisibleToCaller(
   return true;
 }
 
-function assertCanReadLibrary(canReadLibrary?: boolean): void {
-  if (canReadLibrary !== true) {
+function parseExploreEdgeTerms(raw: string): Array<{ term: string; score: number }> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (term): term is { term: string; score: number } =>
+        typeof term === "object" &&
+        term !== null &&
+        typeof (term as { term?: unknown }).term === "string" &&
+        typeof (term as { score?: unknown }).score === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function assertCanReadLibrary(canReadLibrary?: boolean): void {  if (canReadLibrary !== true) {
     throw new AccessDeniedError(
       "Library access denied: caller lacks canReadLibrary=true authorization.",
     );
@@ -1880,6 +1896,50 @@ export class LibraryStorage {
         }
       }
     }
+    // Re-derive every community statistic from visible members and their edges
+    // only. Raw community rows aggregate invisible files, so internalEdges,
+    // degree and coarse-edge terms must never be copied through.
+    const memberCommunity = new Map(
+      visibleMembers.map((member) => [member.nodeId, member.communityId]),
+    );
+    const communityMembers = new Map<string, string[]>();
+    for (const member of visibleMembers) {
+      const members = communityMembers.get(member.communityId) ?? [];
+      members.push(member.nodeId);
+      communityMembers.set(member.communityId, members);
+    }
+    const internal = new Map<string, number>();
+    const external = new Map<string, Set<string>>();
+    const visibleEdges: Array<{
+      from: string;
+      to: string;
+      score: number;
+      terms: Array<{ term: string; score: number }>;
+    }> = [];
+    const edgeRows = this.db
+      .prepare("SELECT from_id, to_id, score, terms_json FROM library_explore_edges_v1")
+      .all() as Array<{ from_id: string; to_id: string; score: number; terms_json: string }>;
+    for (const row of edgeRows) {
+      const fromCommunity = memberCommunity.get(row.from_id);
+      const toCommunity = memberCommunity.get(row.to_id);
+      if (!fromCommunity || !toCommunity) continue;
+      visibleEdges.push({
+        from: row.from_id,
+        to: row.to_id,
+        score: row.score,
+        terms: parseExploreEdgeTerms(row.terms_json),
+      });
+      if (fromCommunity === toCommunity) {
+        internal.set(fromCommunity, (internal.get(fromCommunity) ?? 0) + 1);
+        continue;
+      }
+      const fromSet = external.get(fromCommunity) ?? new Set<string>();
+      fromSet.add(toCommunity);
+      external.set(fromCommunity, fromSet);
+      const toSet = external.get(toCommunity) ?? new Set<string>();
+      toSet.add(fromCommunity);
+      external.set(toCommunity, toSet);
+    }
     const communities = raw.communities
       .flatMap((community) => {
         const bucket = byCommunity.get(community.id);
@@ -1889,15 +1949,14 @@ export class LibraryStorage {
             ...community,
             memberCount: bucket.count,
             representativeId: bucket.representativeId,
+            internalEdges: internal.get(community.id) ?? 0,
+            degree: external.get(community.id)?.size ?? 0,
           },
         ];
       });
 
     // Re-derive labels and top terms from visible members only, so aggregate
     // terms or a representative title from an invisible file never leak.
-    const memberCommunity = new Map(
-      visibleMembers.map((member) => [member.nodeId, member.communityId]),
-    );
     const visibleIds = [...memberCommunity.keys()];
     const titleById = new Map<string, string>();
     const termsByCommunity = new Map<string, Map<string, number>>();
@@ -1935,9 +1994,13 @@ export class LibraryStorage {
         : [];
     }
 
-    const visibleCommunityIds = new Set(communities.map((community) => community.id));
-    const edges = raw.edges.filter(
-      (edge) => visibleCommunityIds.has(edge.from) && visibleCommunityIds.has(edge.to),
+    const edges = buildCommunityEdges(
+      communities.map((community) => ({
+        id: community.id,
+        memberIds: communityMembers.get(community.id) ?? [],
+      })),
+      visibleEdges,
+      { maxEdges: opts?.maxEdges ?? 300, maxTerms: 4 },
     );
     return {
       ...raw,
@@ -1966,22 +2029,22 @@ export class LibraryStorage {
         return { level: "subgraph", focusId: opts.id, depth, total: 0, nodes: [], edges: [] };
       }
     }
-    const raw = queryLibraryExploreExpand(this.db, {
+    const visibilityCache = new Map<string, boolean>();
+    const isVisible = (nodeId: string): boolean => {
+      let cached = visibilityCache.get(nodeId);
+      if (cached === undefined) {
+        cached = this.isExploreNodeVisible(nodeId, opts.storeKey, opts.agentId);
+        visibilityCache.set(nodeId, cached);
+      }
+      return cached;
+    };
+    return queryLibraryExploreExpand(this.db, {
       id: opts.id,
       depth: opts.depth,
       limit: opts.limit,
       maxEdges: opts.maxEdges,
+      filterNode: isVisible,
     });
-    const visible = this.visibleExploreNodeIds(
-      raw.nodes.map((node) => node.id),
-      opts.storeKey,
-      opts.agentId,
-    );
-    const nodes = raw.nodes.filter((node) => visible.has(node.id));
-    const edges = raw.edges.filter(
-      (edge) => visible.has(edge.from) && visible.has(edge.to),
-    );
-    return { ...raw, nodes, edges, total: nodes.length };
   }
 
   /** ACL-filtered point-read of one Library edge. */

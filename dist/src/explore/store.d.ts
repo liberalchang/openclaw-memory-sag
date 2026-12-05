@@ -100,6 +100,8 @@ export type ExploreExpandOptions = {
     depth?: number;
     limit?: number;
     maxEdges?: number;
+    /** Restrict expansion to allowed nodes before LIMIT/BFS (ACL at the storage boundary). */
+    filterNode?: (id: string) => boolean;
 };
 /** Expand a cluster or a node's k-hop neighbourhood (depth <= 2, limit <= 80). */
 export declare function queryExploreExpand(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options: ExploreExpandOptions): ExploreExpandedGraph;

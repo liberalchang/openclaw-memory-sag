@@ -838,13 +838,15 @@ export type ExploreExpandOptions = {
   depth?: number;
   limit?: number;
   maxEdges?: number;
+  /** Restrict expansion to allowed nodes before LIMIT/BFS (ACL at the storage boundary). */
+  filterNode?: (id: string) => boolean;
 };
 
 function memberNodes(
   db: DatabaseSync,
   cfg: ExploreGraphStoreConfig,
   communityId: string,
-  limit: number,
+  limit?: number,
 ): Array<{ id: string; title: string; degree: number }> {
   const rows = (
     cfg.partition === null
@@ -853,13 +855,13 @@ function memberNodes(
             `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
              WHERE community_id = ? ORDER BY node_degree DESC, node_id LIMIT ?`,
           )
-          .all(communityId, limit)
+          .all(communityId, limit ?? -1)
       : db
           .prepare(
             `SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
              WHERE partition = ? AND community_id = ? ORDER BY node_degree DESC, node_id LIMIT ?`,
           )
-          .all(cfg.partition, communityId, limit)
+          .all(cfg.partition, communityId, limit ?? -1)
   ) as Array<{ node_id: string; node_title: string; node_degree: number }>;
   return rows.map((row) => ({ id: row.node_id, title: row.node_title, degree: row.node_degree }));
 }
@@ -908,6 +910,8 @@ export function queryExploreExpand(
   const depth = Math.max(1, Math.min(2, Math.floor(options.depth ?? 1)));
   const limit = Math.max(1, Math.min(80, Math.floor(options.limit ?? 80)));
   const maxEdges = Math.max(0, Math.min(300, Math.floor(options.maxEdges ?? 300)));
+  const allowed = options.filterNode;
+  const isAllowed = (id: string): boolean => allowed === undefined || allowed(id);
 
   const memberStmt =
     cfg.partition === null
@@ -927,7 +931,10 @@ export function queryExploreExpand(
       | undefined;
 
   if (options.id.startsWith(cfg.idPrefix)) {
-    const nodes = memberNodes(db, cfg, options.id, limit);
+    const members = allowed
+      ? memberNodes(db, cfg, options.id).filter((node) => isAllowed(node.id))
+      : memberNodes(db, cfg, options.id, limit);
+    const nodes = members.slice(0, limit);
     const ids = new Set(nodes.map((node) => node.id));
     return {
       level: "subgraph",
@@ -957,6 +964,7 @@ export function queryExploreExpand(
     const next: string[] = [];
     for (const id of frontier) {
       if (selected.has(id)) continue;
+      if (!isAllowed(id)) continue;
       const row = memberFor(id);
       if (!row) continue;
       selected.set(id, {
@@ -974,6 +982,7 @@ export function queryExploreExpand(
       }>;
       for (const edgeRow of incident) {
         const other = edgeRow.from_id === id ? edgeRow.to_id : edgeRow.from_id;
+        if (!isAllowed(other)) continue;
         if (!selected.has(other) && selected.size + next.length >= limit) continue;
         if (!next.includes(other)) next.push(other);
       }
@@ -984,6 +993,7 @@ export function queryExploreExpand(
 
   for (const id of frontier) {
     if (selected.has(id) || selected.size >= limit) continue;
+    if (!isAllowed(id)) continue;
     const row = memberFor(id);
     if (row) {
       selected.set(id, { id: row.node_id, title: row.node_title, degree: row.node_degree });

@@ -6,6 +6,7 @@ import { inflateSync } from "node:zlib";
 import { AccessDeniedError } from "../access.js";
 import { DEFAULT_CHUNK_CHARS, DEFAULT_MAX_PARSED_TEXT_BYTES, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_OVERLAP_CHARS, DEFAULT_PREPARE_BUDGET_BYTES, } from "../config/defaults.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
+import { buildCommunityEdges } from "../explore/community.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { deleteFtsRowsByRowIds, queryFilteredTempFtsBm25, } from "../storage/fts-utils.js";
 import { searchFtsBm25 } from "../retrieval/bm25.js";
@@ -49,6 +50,20 @@ function isFileVisibleToCaller(stores, agents, storeKey, agentId) {
         return false;
     }
     return true;
+}
+function parseExploreEdgeTerms(raw) {
+    try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed))
+            return [];
+        return parsed.filter((term) => typeof term === "object" &&
+            term !== null &&
+            typeof term.term === "string" &&
+            typeof term.score === "number");
+    }
+    catch {
+        return [];
+    }
 }
 function assertCanReadLibrary(canReadLibrary) {
     if (canReadLibrary !== true) {
@@ -1250,6 +1265,44 @@ export class LibraryStorage {
                 }
             }
         }
+        // Re-derive every community statistic from visible members and their edges
+        // only. Raw community rows aggregate invisible files, so internalEdges,
+        // degree and coarse-edge terms must never be copied through.
+        const memberCommunity = new Map(visibleMembers.map((member) => [member.nodeId, member.communityId]));
+        const communityMembers = new Map();
+        for (const member of visibleMembers) {
+            const members = communityMembers.get(member.communityId) ?? [];
+            members.push(member.nodeId);
+            communityMembers.set(member.communityId, members);
+        }
+        const internal = new Map();
+        const external = new Map();
+        const visibleEdges = [];
+        const edgeRows = this.db
+            .prepare("SELECT from_id, to_id, score, terms_json FROM library_explore_edges_v1")
+            .all();
+        for (const row of edgeRows) {
+            const fromCommunity = memberCommunity.get(row.from_id);
+            const toCommunity = memberCommunity.get(row.to_id);
+            if (!fromCommunity || !toCommunity)
+                continue;
+            visibleEdges.push({
+                from: row.from_id,
+                to: row.to_id,
+                score: row.score,
+                terms: parseExploreEdgeTerms(row.terms_json),
+            });
+            if (fromCommunity === toCommunity) {
+                internal.set(fromCommunity, (internal.get(fromCommunity) ?? 0) + 1);
+                continue;
+            }
+            const fromSet = external.get(fromCommunity) ?? new Set();
+            fromSet.add(toCommunity);
+            external.set(fromCommunity, fromSet);
+            const toSet = external.get(toCommunity) ?? new Set();
+            toSet.add(fromCommunity);
+            external.set(toCommunity, toSet);
+        }
         const communities = raw.communities
             .flatMap((community) => {
             const bucket = byCommunity.get(community.id);
@@ -1260,12 +1313,13 @@ export class LibraryStorage {
                     ...community,
                     memberCount: bucket.count,
                     representativeId: bucket.representativeId,
+                    internalEdges: internal.get(community.id) ?? 0,
+                    degree: external.get(community.id)?.size ?? 0,
                 },
             ];
         });
         // Re-derive labels and top terms from visible members only, so aggregate
         // terms or a representative title from an invisible file never leak.
-        const memberCommunity = new Map(visibleMembers.map((member) => [member.nodeId, member.communityId]));
         const visibleIds = [...memberCommunity.keys()];
         const titleById = new Map();
         const termsByCommunity = new Map();
@@ -1299,8 +1353,10 @@ export class LibraryStorage {
                     .map(([term, weight]) => ({ term, weight }))
                 : [];
         }
-        const visibleCommunityIds = new Set(communities.map((community) => community.id));
-        const edges = raw.edges.filter((edge) => visibleCommunityIds.has(edge.from) && visibleCommunityIds.has(edge.to));
+        const edges = buildCommunityEdges(communities.map((community) => ({
+            id: community.id,
+            memberIds: communityMembers.get(community.id) ?? [],
+        })), visibleEdges, { maxEdges: opts?.maxEdges ?? 300, maxTerms: 4 });
         return {
             ...raw,
             nodeCount: visibleMembers.length,
@@ -1319,16 +1375,22 @@ export class LibraryStorage {
                 return { level: "subgraph", focusId: opts.id, depth, total: 0, nodes: [], edges: [] };
             }
         }
-        const raw = queryLibraryExploreExpand(this.db, {
+        const visibilityCache = new Map();
+        const isVisible = (nodeId) => {
+            let cached = visibilityCache.get(nodeId);
+            if (cached === undefined) {
+                cached = this.isExploreNodeVisible(nodeId, opts.storeKey, opts.agentId);
+                visibilityCache.set(nodeId, cached);
+            }
+            return cached;
+        };
+        return queryLibraryExploreExpand(this.db, {
             id: opts.id,
             depth: opts.depth,
             limit: opts.limit,
             maxEdges: opts.maxEdges,
+            filterNode: isVisible,
         });
-        const visible = this.visibleExploreNodeIds(raw.nodes.map((node) => node.id), opts.storeKey, opts.agentId);
-        const nodes = raw.nodes.filter((node) => visible.has(node.id));
-        const edges = raw.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to));
-        return { ...raw, nodes, edges, total: nodes.length };
     }
     /** ACL-filtered point-read of one Library edge. */
     exploreEdgeSummary(opts) {
