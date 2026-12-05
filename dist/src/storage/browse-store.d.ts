@@ -1,8 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EvidenceAnchorRow } from "../evidence/anchor.js";
+import { type Ontology } from "../vault/ontology.js";
 import type { LoadedRecord } from "../vault/model.js";
+import type { RecordsQueryInput } from "../vault/storage.js";
 import type { ScanIssue } from "../vault/scanner.js";
 export declare const EVIDENCE_ANCHOR_BATCH_SIZE = 200;
+/** Internal safety cap for browse/recent page fetches; display callers clamp to FEATURE_BUDGET. */
+export declare const BROWSE_FETCH_LIMIT = 100000;
 /**
  * Batch-load `evidence_anchors` rows for a bounded set of record IDs within one partition.
  * Never falls back to a full-partition scan: an empty input returns `[]` without querying.
@@ -31,4 +35,67 @@ export declare function syncVaultBrowseIndex(db: DatabaseSync, partition: string
  * recomputed to apply transitive dependency pruning.
  */
 export declare function hasBrowseExpiryDue(db: DatabaseSync, partition: string, nowMs: number): boolean;
+export type VaultRecentRow = {
+    id: string;
+    kind: "page" | "claim" | "relationship";
+    type: string;
+    title: string;
+    updatedAt: string;
+    path: string;
+    revision: number;
+};
+export type VaultRecentQueryInput = {
+    limit: number;
+    offset?: number;
+    beforeAt?: string;
+    beforeId?: string;
+    beforeIdInclusive?: boolean;
+    includeTotal?: boolean;
+    nowMs?: number;
+};
+export type VaultRecentQueryResult = {
+    items: VaultRecentRow[];
+    total: number;
+};
+/**
+ * Query active Vault records ordered by `updated_at DESC, record_id ASC` with optional keyset
+ * continuation. Identical double-seek shape to `LibraryStorage.listFilesPage` so neither source is
+ * silently truncated at the old `limit: 100` boundary.
+ */
+export declare function queryVaultRecentRecords(db: DatabaseSync, partition: string, input: VaultRecentQueryInput): VaultRecentQueryResult;
+export type VaultBrowseQueryInput = RecordsQueryInput & {
+    primitive?: string;
+};
+export type BrowseRecordRow = {
+    id: string;
+    title: string;
+    kind: "page" | "claim" | "relationship";
+    type: string;
+    path: string;
+    lifecycle: string;
+    revision: number;
+    hash: string;
+    metadata: Record<string, unknown>;
+    /** The already-truncated excerpt, reused as the list/detail body. */
+    body: string;
+    /** Primitive grouping (page→ontology primitive, claim→annotation, else concept). */
+    primitive: string;
+};
+export type VaultBrowseQueryResult = {
+    records: BrowseRecordRow[];
+    total: number;
+    offset: number;
+    nextOffset: number | null;
+    facets: {
+        kinds: Record<string, number>;
+        origins: Record<string, number>;
+        primitives: Record<string, number>;
+    };
+    issues: ScanIssue[];
+};
+/**
+ * Query the Browse surface from the derived projection with pool/filter/facets/primitives/tag/query
+ * all evaluated in SQLite, preserving exact parity with `VaultStorage.records`.
+ */
+export declare function queryVaultBrowseRecords(db: DatabaseSync, partition: string, input: VaultBrowseQueryInput, ontology: Ontology | null): VaultBrowseQueryResult;
 //# sourceMappingURL=browse-store.d.ts.map

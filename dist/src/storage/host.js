@@ -13,7 +13,8 @@ import { VaultScanner } from "../vault/scanner.js";
 import { VaultStorage, } from "../vault/storage.js";
 import { queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreOverview, reconcileVaultExploreGraph, } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
-import { hasBrowseExpiryDue, listEvidenceAnchorsByRecordIds } from "./browse-store.js";
+import { hasBrowseExpiryDue, listEvidenceAnchorsByRecordIds, queryVaultBrowseRecords, queryVaultRecentRecords, } from "./browse-store.js";
+import { loadEffectiveOntology } from "../vault/ontology.js";
 import { buildFtsMatchExpr, executeHistoryFtsQuery, queryFilteredTempFtsBm25, resolveQueryTerms, } from "./fts-utils.js";
 import { searchFtsBm25 } from "../retrieval/bm25.js";
 import { LiveState } from "./live-state.js";
@@ -107,6 +108,7 @@ export class StorageHost {
     dirtyPartitions = new Set();
     syncedPartitions = new Set();
     partitionDirStamps = new Map();
+    partitionOntologies = new Map();
     scanner = new VaultScanner();
     constructor(options) {
         this.storeKey = options.storeKey;
@@ -250,6 +252,7 @@ export class StorageHost {
         this.dirtyPartitions.delete(partition);
         this.syncedPartitions.add(partition);
         this.partitionDirStamps.set(partition, this.computePartitionDirStamp(partDir));
+        this.partitionOntologies.set(partition, scan.ontology);
         return res;
     }
     /**
@@ -580,6 +583,39 @@ export class StorageHost {
     }
     records(access, input) {
         return this.vault.records(access, input);
+    }
+    /**
+     * Query the derived browse projection for Browse reads (no full-partition scan). Syncs first so
+     * the projection reflects on-disk records.
+     */
+    async browseRecords(access, input) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        const partition = partitionKey(access.scope);
+        const ontology = await this.loadPartitionOntology(partition);
+        return queryVaultBrowseRecords(this.db, partition, input ?? {}, ontology);
+    }
+    /** Query active Vault records for the cross-source Recent timeline with keyset continuation. */
+    async listRecentRecords(access, input) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultRecentRecords(this.db, partitionKey(access.scope), input);
+    }
+    async loadPartitionOntology(partition) {
+        const cached = this.partitionOntologies.get(partition);
+        if (cached) {
+            return cached;
+        }
+        try {
+            const loaded = await loadEffectiveOntology(path.join(this.vaultDir, partition));
+            this.partitionOntologies.set(partition, loaded.ontology);
+            return loaded.ontology;
+        }
+        catch {
+            return null;
+        }
     }
     connections(access, input) {
         return this.vault.connections(access, input);

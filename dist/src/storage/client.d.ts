@@ -1,4 +1,5 @@
 import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
+import type { VaultBrowseQueryInput, VaultBrowseQueryResult, VaultRecentQueryInput, VaultRecentQueryResult } from "./browse-store.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
 import type { AnnotateInput, AnnotateOutput, AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, ConversationPlanInput, ConversationPlanOutput, CorrectInput, CreateRelationshipInput, CreateRelationshipOutput, EditBodyInput, EvidenceReadInput, ExtractSectionInput, ExtractSectionOutput, FinishConversationInput, FinishConversationOutput, MergeInput, MergeOutput, PublishBatchInput, PublishBatchOutput, RecallInput, RecallOutput, ReconcileEvidenceInput, ReconcileEvidenceOutput, RecordsQueryInput, RelinkInput, RelinkOutput, RememberInput, RememberOutput, SavePageInput, ScribeStatusOutput, SourceCheckInput, SourceCheckOutput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
@@ -76,6 +77,8 @@ export declare class StorageClient implements StoreClientLike {
         historical?: boolean;
     }): ReturnType<StorageHost["record"]>;
     records(access: VaultStorageAccess, input?: RecordsQueryInput): ReturnType<StorageHost["records"]>;
+    browseRecords(access: VaultStorageAccess, input?: VaultBrowseQueryInput): Promise<VaultBrowseQueryResult>;
+    listRecentRecords(access: VaultStorageAccess, input: VaultRecentQueryInput): Promise<VaultRecentQueryResult>;
     connections(access: VaultStorageAccess, input: ConnectionsQueryInput): ReturnType<StorageHost["connections"]>;
     attach(access: VaultStorageAccess, input: AttachInput): Promise<AttachOutput>;
     attachFile(access: VaultStorageAccess, input: AttachFileInput): Promise<AttachOutput>;

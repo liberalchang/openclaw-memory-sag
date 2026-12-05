@@ -2083,7 +2083,7 @@ export const contract = defineContract({
             description: "Control UI query returning recent Vault and Library changes without auto-creating a Store.",
             input: Type.Object({
                 agentId: Type.Optional(AgentIdSchema),
-                cursor: Type.Optional(Type.String()),
+                cursor: Type.Optional(Type.String({ maxLength: 512 })),
                 offset: Type.Optional(Type.Integer({ minimum: 0 })),
                 limit: Type.Optional(Type.Integer({ minimum: 1, maximum: FEATURE_BUDGET.maxVisualRows })),
                 includeLibrary: Type.Optional(Type.Boolean()),

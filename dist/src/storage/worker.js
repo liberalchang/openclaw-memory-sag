@@ -82,6 +82,10 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.record(access, args.input);
         case "records":
             return activeHost.records(access, args.input);
+        case "browseRecords":
+            return activeHost.browseRecords(access, args.input);
+        case "listRecentRecords":
+            return activeHost.listRecentRecords(access, args.input);
         case "connections":
             return activeHost.connections(access, args.input);
         case "attach":

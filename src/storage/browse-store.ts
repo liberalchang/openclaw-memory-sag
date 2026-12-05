@@ -1,10 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EvidenceAnchorRow } from "../evidence/anchor.js";
 import { FEATURE_BUDGET, truncateExcerpt } from "../feature-budget.js";
+import { expandTypes, type Ontology } from "../vault/ontology.js";
 import type { LoadedRecord } from "../vault/model.js";
+import type { RecordsQueryInput } from "../vault/storage.js";
 import type { ScanIssue } from "../vault/scanner.js";
 
 export const EVIDENCE_ANCHOR_BATCH_SIZE = 200;
+
+/** Internal safety cap for browse/recent page fetches; display callers clamp to FEATURE_BUDGET. */
+export const BROWSE_FETCH_LIMIT = 100_000;
 
 type RawEvidenceAnchorRow = {
   anchor_id: string;
@@ -360,4 +365,447 @@ export function hasBrowseExpiryDue(db: DatabaseSync, partition: string, nowMs: n
     )
     .get(partition, nowMs, nowMs) as { due?: number } | undefined;
   return row?.due === 1;
+}
+
+// ===========================================================================
+// Recent (O-6) — active-only keyset/deep pagination over the browse projection
+// ===========================================================================
+
+export type VaultRecentRow = {
+  id: string;
+  kind: "page" | "claim" | "relationship";
+  type: string;
+  title: string;
+  updatedAt: string;
+  path: string;
+  revision: number;
+};
+
+export type VaultRecentQueryInput = {
+  limit: number;
+  offset?: number;
+  beforeAt?: string;
+  beforeId?: string;
+  beforeIdInclusive?: boolean;
+  includeTotal?: boolean;
+  nowMs?: number;
+};
+
+export type VaultRecentQueryResult = {
+  items: VaultRecentRow[];
+  total: number;
+};
+
+const RECENT_ACTIVE_WHERE = `b.partition = ? AND b.eligible_active = 1 AND b.lifecycle = 'active'
+  AND (b.valid_from_ms IS NULL OR b.valid_from_ms <= ?)
+  AND (b.valid_until_ms IS NULL OR b.valid_until_ms > ?)
+  AND (b.expires_at_ms IS NULL OR b.expires_at_ms > ?)`;
+
+const RECENT_COLUMNS =
+  "b.record_id, b.kind, b.record_type, b.title, b.updated_at, b.path, b.revision";
+
+function mapRecentRows(
+  rows: Array<{
+    record_id: string;
+    kind: string;
+    record_type: string;
+    title: string;
+    updated_at: string;
+    path: string;
+    revision: number;
+  }>,
+): VaultRecentRow[] {
+  return rows.map((r) => ({
+    id: r.record_id,
+    kind: r.kind as VaultRecentRow["kind"],
+    type: r.record_type,
+    title: r.title,
+    updatedAt: r.updated_at,
+    path: r.path,
+    revision: r.revision,
+  }));
+}
+
+/**
+ * Query active Vault records ordered by `updated_at DESC, record_id ASC` with optional keyset
+ * continuation. Identical double-seek shape to `LibraryStorage.listFilesPage` so neither source is
+ * silently truncated at the old `limit: 100` boundary.
+ */
+export function queryVaultRecentRecords(
+  db: DatabaseSync,
+  partition: string,
+  input: VaultRecentQueryInput,
+): VaultRecentQueryResult {
+  const limit = Math.max(1, Math.min(BROWSE_FETCH_LIMIT, Math.floor(input.limit)));
+  const offset = Math.max(0, Math.floor(input.offset ?? 0));
+  const nowMs = input.nowMs ?? Date.now();
+  const includeTotal = input.includeTotal !== false;
+  const baseParams = [partition, nowMs, nowMs, nowMs];
+
+  const total = includeTotal
+    ? (
+        db
+          .prepare(`SELECT COUNT(*) AS total FROM vault_browse_index_v1 b WHERE ${RECENT_ACTIVE_WHERE}`)
+          .get(...baseParams) as { total: number }
+      ).total
+    : 0;
+
+  const beforeAt = input.beforeAt;
+  if (!beforeAt) {
+    const rows = db
+      .prepare(
+        `SELECT ${RECENT_COLUMNS} FROM vault_browse_index_v1 b
+         WHERE ${RECENT_ACTIVE_WHERE}
+         ORDER BY b.updated_at DESC, b.record_id ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...baseParams, limit, offset) as Parameters<typeof mapRecentRows>[0];
+    return { items: mapRecentRows(rows), total };
+  }
+
+  const rows: Parameters<typeof mapRecentRows>[0] = [];
+  const beforeId = input.beforeId;
+  if (beforeId) {
+    const comparator = input.beforeIdInclusive ? ">=" : ">";
+    const sameAt = db
+      .prepare(
+        `SELECT ${RECENT_COLUMNS} FROM vault_browse_index_v1 b
+         WHERE ${RECENT_ACTIVE_WHERE} AND b.updated_at = ? AND b.record_id ${comparator} ?
+         ORDER BY b.record_id ASC
+         LIMIT ?`,
+      )
+      .all(...baseParams, beforeAt, beforeId, limit) as Parameters<typeof mapRecentRows>[0];
+    rows.push(...sameAt);
+  }
+  if (rows.length < limit) {
+    const remaining = limit - rows.length;
+    const older = db
+      .prepare(
+        `SELECT ${RECENT_COLUMNS} FROM vault_browse_index_v1 b
+         WHERE ${RECENT_ACTIVE_WHERE} AND b.updated_at < ?
+         ORDER BY b.updated_at DESC, b.record_id ASC
+         LIMIT ?`,
+      )
+      .all(...baseParams, beforeAt, remaining) as Parameters<typeof mapRecentRows>[0];
+    rows.push(...older);
+  }
+  return { items: mapRecentRows(rows), total };
+}
+
+// ===========================================================================
+// Browse (O-7) — pool/filter/facets/primitive/tag/query all pushed into SQL
+// ===========================================================================
+
+export type VaultBrowseQueryInput = RecordsQueryInput & { primitive?: string };
+
+export type BrowseRecordRow = {
+  id: string;
+  title: string;
+  kind: "page" | "claim" | "relationship";
+  type: string;
+  path: string;
+  lifecycle: string;
+  revision: number;
+  hash: string;
+  metadata: Record<string, unknown>;
+  /** The already-truncated excerpt, reused as the list/detail body. */
+  body: string;
+  /** Primitive grouping (page→ontology primitive, claim→annotation, else concept). */
+  primitive: string;
+};
+
+export type VaultBrowseQueryResult = {
+  records: BrowseRecordRow[];
+  total: number;
+  offset: number;
+  nextOffset: number | null;
+  facets: {
+    kinds: Record<string, number>;
+    origins: Record<string, number>;
+    primitives: Record<string, number>;
+  };
+  issues: ScanIssue[];
+};
+
+type BrowseDbRow = {
+  record_id: string;
+  title: string;
+  kind: string;
+  record_type: string;
+  lifecycle: string;
+  revision: number;
+  hash: string;
+  path: string;
+  assertion_origin: string;
+  claim_kind: string;
+  updated_at: string;
+  recorded_at: string;
+  occurred_at: string;
+  due_at: string;
+  aliases_json: string;
+  tags_json: string;
+  excerpt: string;
+  superseded_by: string;
+  merged_into: string;
+  merged_from_json: string;
+};
+
+const BROWSE_COLUMNS = `b.record_id, b.title, b.kind, b.record_type, b.lifecycle, b.revision,
+  b.hash, b.path, b.assertion_origin, b.claim_kind, b.updated_at, b.recorded_at, b.occurred_at,
+  b.due_at, b.aliases_json, b.tags_json, b.excerpt, b.superseded_by, b.merged_into,
+  b.merged_from_json`;
+
+function parseJsonArray(raw: string): unknown[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseStringArray(raw: string): string[] {
+  return parseJsonArray(raw).filter((x): x is string => typeof x === "string");
+}
+
+function primitiveMapFor(ontology: Ontology | null): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const def of ontology?.definitions ?? []) {
+    if (def.kind === "page" && def.primitive) {
+      map.set(def.name, def.primitive);
+    }
+  }
+  return map;
+}
+
+function primitiveFor(kind: string, recordType: string, primitiveMap: Map<string, string>): string {
+  return kind === "page"
+    ? (primitiveMap.get(recordType) ?? "concept")
+    : kind === "claim"
+      ? "annotation"
+      : "concept";
+}
+
+function placeholders(count: number): string {
+  return new Array(count).fill("?").join(", ");
+}
+
+/** Build the SQL predicate for a `primitive` filter, mirroring the JS kind→primitive mapping. */
+function primitivePredicate(
+  primitive: string,
+  primitiveMap: Map<string, string>,
+): { sql: string; params: string[] } {
+  const matchedPageTypes: string[] = [];
+  const nonConceptPageTypes: string[] = [];
+  for (const [type, value] of primitiveMap) {
+    if (value !== "concept") {
+      nonConceptPageTypes.push(type);
+    }
+    if (value === primitive) {
+      matchedPageTypes.push(type);
+    }
+  }
+  if (primitive === "annotation") {
+    const parts = ["b.kind = 'claim'"];
+    if (matchedPageTypes.length > 0) {
+      parts.push(`(b.kind = 'page' AND b.record_type IN (${placeholders(matchedPageTypes.length)}))`);
+    }
+    return { sql: parts.join(" OR "), params: matchedPageTypes };
+  }
+  if (primitive === "concept") {
+    const pagePredicate =
+      nonConceptPageTypes.length > 0
+        ? `b.kind = 'page' AND b.record_type NOT IN (${placeholders(nonConceptPageTypes.length)})`
+        : "b.kind = 'page'";
+    return {
+      sql: `b.kind = 'relationship' OR (${pagePredicate})`,
+      params: nonConceptPageTypes,
+    };
+  }
+  if (matchedPageTypes.length === 0) {
+    return { sql: "1 = 0", params: [] };
+  }
+  return {
+    sql: `b.kind = 'page' AND b.record_type IN (${placeholders(matchedPageTypes.length)})`,
+    params: matchedPageTypes,
+  };
+}
+
+/**
+ * Query the Browse surface from the derived projection with pool/filter/facets/primitives/tag/query
+ * all evaluated in SQLite, preserving exact parity with `VaultStorage.records`.
+ */
+export function queryVaultBrowseRecords(
+  db: DatabaseSync,
+  partition: string,
+  input: VaultBrowseQueryInput,
+  ontology: Ontology | null,
+): VaultBrowseQueryResult {
+  const offset = Math.max(0, Math.floor(input.offset ?? 0));
+  const limit = Math.max(1, Math.min(BROWSE_FETCH_LIMIT, Math.floor(input.limit ?? 50)));
+  const nowMs = Date.now();
+  const historical = input.lifecycle === "all" || input.historical === true;
+
+  const primitiveMap = primitiveMapFor(ontology);
+
+  // Pool predicate for facets: active-eligible when not historical, otherwise the whole projection.
+  const poolWhere = historical
+    ? ["b.partition = ?"]
+    : [
+        "b.partition = ? AND b.eligible_active = 1 AND b.lifecycle = 'active'",
+        "(b.valid_from_ms IS NULL OR b.valid_from_ms <= ?)",
+        "(b.valid_until_ms IS NULL OR b.valid_until_ms > ?)",
+        "(b.expires_at_ms IS NULL OR b.expires_at_ms > ?)",
+      ];
+  const poolSql = poolWhere.join(" AND ");
+  const poolParams: Array<string | number> = historical
+    ? [partition]
+    : [partition, nowMs, nowMs, nowMs];
+
+  const kinds: Record<string, number> = {};
+  const kindRows = db
+    .prepare(
+      `SELECT b.record_type AS key, COUNT(*) AS cnt FROM vault_browse_index_v1 b
+       WHERE ${poolSql} AND b.kind = 'claim' AND b.lifecycle = 'active'
+       GROUP BY b.record_type`,
+    )
+    .all(...poolParams) as Array<{ key: string; cnt: number }>;
+  for (const row of kindRows) {
+    kinds[row.key] = row.cnt;
+  }
+
+  const origins: Record<string, number> = {};
+  const originRows = db
+    .prepare(
+      `SELECT CASE WHEN b.assertion_origin = '' THEN 'unknown' ELSE b.assertion_origin END AS key,
+              COUNT(*) AS cnt
+       FROM vault_browse_index_v1 b
+       WHERE ${poolSql} AND b.kind = 'claim' AND b.lifecycle = 'active'
+       GROUP BY key`,
+    )
+    .all(...poolParams) as Array<{ key: string; cnt: number }>;
+  for (const row of originRows) {
+    origins[row.key] = row.cnt;
+  }
+
+  // Filter predicate (everything except the primitive filter).
+  const where: string[] = [poolSql];
+  const params: Array<string | number> = [...poolParams];
+  if (input.lifecycle !== "all") {
+    where.push("b.lifecycle = 'active'");
+  }
+  if (input.kind) {
+    where.push("b.kind = ?");
+    params.push(input.kind);
+  }
+  if (input.assertionOrigin) {
+    where.push(
+      "(CASE WHEN b.assertion_origin = '' THEN 'unknown' ELSE b.assertion_origin END) = ?",
+    );
+    params.push(input.assertionOrigin);
+  }
+  if (input.type) {
+    const expandedTypes = expandTypes(ontology, input.type);
+    const list = [...expandedTypes];
+    where.push(
+      `((b.kind = 'page' AND b.record_type IN (${placeholders(list.length)})) OR (b.kind != 'page' AND b.record_type = ?))`,
+    );
+    params.push(...list, input.type);
+  }
+  if (input.tag) {
+    where.push(
+      "b.record_id IN (SELECT t.record_id FROM vault_browse_tags_v1 t WHERE t.partition = ? AND t.tag = ?)",
+    );
+    params.push(partition, input.tag);
+  }
+  const normalizedQuery = input.query ? normalizeBrowseQueryText(input.query) : "";
+  if (normalizedQuery) {
+    where.push("instr(b.search_text, ?) > 0");
+    params.push(normalizedQuery);
+  }
+  const filterSql = where.join(" AND ");
+
+  // Primitive facets count everything matching the filter, before the primitive filter itself.
+  const primitives: Record<string, number> = {};
+  const primitiveGroups = db
+    .prepare(
+      `SELECT b.kind AS kind, b.record_type AS record_type, COUNT(*) AS cnt
+       FROM vault_browse_index_v1 b
+       WHERE ${filterSql}
+       GROUP BY b.kind, b.record_type`,
+    )
+    .all(...params) as Array<{ kind: string; record_type: string; cnt: number }>;
+  for (const group of primitiveGroups) {
+    const primitive = primitiveFor(group.kind, group.record_type, primitiveMap);
+    primitives[primitive] = (primitives[primitive] ?? 0) + group.cnt;
+  }
+
+  let finalSql = filterSql;
+  let finalParams: Array<string | number> = params;
+  if (input.primitive) {
+    const predicate = primitivePredicate(input.primitive, primitiveMap);
+    finalSql = `${filterSql} AND (${predicate.sql})`;
+    finalParams = [...params, ...predicate.params];
+  }
+
+  const total = (
+    db
+      .prepare(`SELECT COUNT(*) AS total FROM vault_browse_index_v1 b WHERE ${finalSql}`)
+      .get(...finalParams) as { total: number }
+  ).total;
+
+  const rows = db
+    .prepare(
+      `SELECT ${BROWSE_COLUMNS} FROM vault_browse_index_v1 b
+       WHERE ${finalSql}
+       ORDER BY b.updated_at DESC, b.record_id ASC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...finalParams, limit, offset) as BrowseDbRow[];
+
+  const records: BrowseRecordRow[] = rows.map((r) => {
+    // `merged_from_json` is an array of objects (`{ id, request_id, at, added }`), so preserve the
+    // objects here; `recordLifecycleFields` extracts the `id` string field downstream.
+    const mergedFrom = parseJsonArray(r.merged_from_json);
+    const metadata: Record<string, unknown> = {
+      updated_at: r.updated_at,
+      recorded_at: r.recorded_at,
+      aliases: parseStringArray(r.aliases_json),
+      tags: parseStringArray(r.tags_json),
+      ...(r.claim_kind ? { claim_kind: r.claim_kind } : {}),
+      ...(r.assertion_origin ? { assertion_origin: r.assertion_origin } : {}),
+      ...(r.occurred_at ? { occurred_at: r.occurred_at } : {}),
+      ...(r.due_at ? { due_at: r.due_at } : {}),
+      ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}),
+      ...(r.merged_into ? { merged_into: r.merged_into } : {}),
+      ...(mergedFrom.length > 0 ? { merged_from: mergedFrom } : {}),
+    };
+    return {
+      id: r.record_id,
+      title: r.title,
+      kind: r.kind as BrowseRecordRow["kind"],
+      type: r.record_type,
+      path: r.path,
+      lifecycle: r.lifecycle,
+      revision: r.revision,
+      hash: r.hash,
+      metadata,
+      body: r.excerpt,
+      primitive: primitiveFor(r.kind, r.record_type, primitiveMap),
+    };
+  });
+
+  const metaRow = db
+    .prepare("SELECT issues_json FROM vault_browse_meta_v1 WHERE partition = ?")
+    .get(partition) as { issues_json: string } | undefined;
+  const issues = metaRow ? (parseJsonArray(metaRow.issues_json) as ScanIssue[]) : [];
+
+  return {
+    records,
+    total,
+    offset,
+    nextOffset: offset + records.length < total ? offset + records.length : null,
+    facets: { kinds, origins, primitives },
+    issues,
+  };
 }

@@ -105,6 +105,10 @@ export declare function buildRecordsDetailOutput(entries: ReadonlyArray<RecordsD
     limit: number;
     facets: ContractOutput<"records_detail">["facets"];
     issues: ScanIssue[];
+    /** When true, `entries` is already the current page (skip the `.slice()`). */
+    preSliced?: boolean;
+    /** Exact total matching the filters, when the caller paginated in SQL. */
+    total?: number;
 }): ContractOutput<"records_detail">;
 /** Sort, truncate, paginate, and budget one `recent` page. */
 export declare function buildRecentOutput(items: ReadonlyArray<ContractOutput<"recent">["items"][number]>, meta: {

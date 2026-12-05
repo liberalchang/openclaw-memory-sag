@@ -75,6 +75,8 @@ export type LibraryFileSummary = {
     issue?: string;
     dirty: boolean;
     firstChunkId: string | null;
+    /** Exact SQL `recent_at` sort key; use this — never a JS re-derivation — for recent ordering. */
+    recentAt: string;
     uploadedBy?: string;
     uploadedAt?: string;
     indexedAt?: string;
@@ -101,6 +103,8 @@ export type LibraryFilesPageResult = {
     files: LibraryFileSummary[];
     total: number;
 };
+/** Internal safety cap for `listFilesPage`; display callers still clamp to `FEATURE_BUDGET`. */
+export declare const MAX_PAGE_FETCH_LIMIT = 100000;
 export type HydratedLibraryChunk = {
     chunkId: string;
     sourceKind: "library";

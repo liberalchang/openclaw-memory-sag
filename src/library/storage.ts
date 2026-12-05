@@ -29,7 +29,6 @@ import {
 import type { LibraryConfig, MountedRootConfig } from "../config/schema.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { buildCommunityEdges } from "../explore/community.js";
-import { FEATURE_BUDGET } from "../feature-budget.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { AnchorTargetInfo } from "../evidence/anchor.js";
 import {
@@ -141,6 +140,8 @@ export type LibraryFileSummary = {
   issue?: string;
   dirty: boolean;
   firstChunkId: string | null;
+  /** Exact SQL `recent_at` sort key; use this — never a JS re-derivation — for recent ordering. */
+  recentAt: string;
   uploadedBy?: string;
   uploadedAt?: string;
   indexedAt?: string;
@@ -169,6 +170,9 @@ export type LibraryFilesPageResult = {
   files: LibraryFileSummary[];
   total: number;
 };
+
+/** Internal safety cap for `listFilesPage`; display callers still clamp to `FEATURE_BUDGET`. */
+export const MAX_PAGE_FETCH_LIMIT = 100_000;
 
 export type HydratedLibraryChunk = {
   chunkId: string;
@@ -233,6 +237,9 @@ function sanitizeUploadFilename(rawFilename: string): string {
 }
 
 function parseJsonStringArray(raw: string): string[] {
+  if (raw === "[]") {
+    return [];
+  }
   try {
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
@@ -277,6 +284,7 @@ function toLibraryFileSummary(r: LibraryFileDbRow): LibraryFileSummary {
     ...(r.issue !== null ? { issue: r.issue } : {}),
     dirty: Boolean(r.dirty),
     firstChunkId: r.first_chunk_id ?? null,
+    recentAt: r.recent_at ?? "",
     ...(r.uploaded_by ? { uploadedBy: r.uploaded_by } : {}),
     ...(r.uploaded_at ? { uploadedAt: r.uploaded_at } : {}),
     ...(r.indexed_at ? { indexedAt: r.indexed_at } : {}),
@@ -299,7 +307,8 @@ function parseExploreEdgeTerms(raw: string): Array<{ term: string; score: number
   }
 }
 
-function assertCanReadLibrary(canReadLibrary?: boolean): void {  if (canReadLibrary !== true) {
+function assertCanReadLibrary(canReadLibrary?: boolean): void {
+  if (canReadLibrary !== true) {
     throw new AccessDeniedError(
       "Library access denied: caller lacks canReadLibrary=true authorization.",
     );
@@ -1086,6 +1095,7 @@ export class LibraryStorage {
       ...(prepared.parsed.issue !== undefined ? { issue: prepared.parsed.issue } : {}),
       dirty: false,
       firstChunkId: prepared.chunks.length > 0 ? `${fileId}::0` : null,
+      recentAt: uploadedAt,
       ...(input.uploadedBy ? { uploadedBy: input.uploadedBy } : {}),
       uploadedAt,
       indexedAt: uploadedAt,
@@ -1365,10 +1375,10 @@ export class LibraryStorage {
   listFilesPage(filter?: LibraryFilesPageFilter): LibraryFilesPageResult {
     assertCanReadLibrary(filter?.canReadLibrary);
     const orderBy = filter?.orderBy ?? "path";
-    const limit = Math.max(
-      1,
-      Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(filter?.limit ?? 50)),
-    );
+    // Display callers clamp to FEATURE_BUDGET.maxVisualRows themselves. The storage layer must
+    // accept a larger internal fetch (recent keyset `take = limit + 1`, and dual-source offset
+    // jumps up to ~N), capped only by a safety bound so nothing is silently truncated.
+    const limit = Math.max(1, Math.min(MAX_PAGE_FETCH_LIMIT, Math.floor(filter?.limit ?? 50)));
     const offset = Math.max(0, Math.floor(filter?.offset ?? 0));
     const includeTotal = filter?.includeTotal !== false;
 
@@ -1387,24 +1397,27 @@ export class LibraryStorage {
       whereParams.push(filter.rootId);
     }
     if (filter?.storeKey) {
+      // `stores_json = '[]'` first so empty-ACL rows short-circuit before any JSON function runs.
       where.push(
-        `(CASE
-           WHEN NOT json_valid(f.stores_json) THEN 1
-           WHEN json_type(f.stores_json) != 'array' THEN 1
-           WHEN json_array_length(f.stores_json) = 0 THEN 1
-           ELSE EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
-         END) = 1`,
+        `(
+           f.stores_json = '[]'
+           OR NOT json_valid(f.stores_json)
+           OR json_type(f.stores_json) != 'array'
+           OR json_array_length(f.stores_json) = 0
+           OR EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
+         )`,
       );
       whereParams.push(filter.storeKey);
     }
     if (filter?.agentId) {
       where.push(
-        `(CASE
-           WHEN NOT json_valid(f.agents_json) THEN 1
-           WHEN json_type(f.agents_json) != 'array' THEN 1
-           WHEN json_array_length(f.agents_json) = 0 THEN 1
-           ELSE EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
-         END) = 1`,
+        `(
+           f.agents_json = '[]'
+           OR NOT json_valid(f.agents_json)
+           OR json_type(f.agents_json) != 'array'
+           OR json_array_length(f.agents_json) = 0
+           OR EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
+         )`,
       );
       whereParams.push(filter.agentId);
     }

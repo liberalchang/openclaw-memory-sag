@@ -7,7 +7,6 @@ import { AccessDeniedError } from "../access.js";
 import { DEFAULT_CHUNK_CHARS, DEFAULT_MAX_PARSED_TEXT_BYTES, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_OVERLAP_CHARS, DEFAULT_PREPARE_BUDGET_BYTES, } from "../config/defaults.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { buildCommunityEdges } from "../explore/community.js";
-import { FEATURE_BUDGET } from "../feature-budget.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
 import { deleteFtsRowsByRowIds, queryFilteredTempFtsBm25, } from "../storage/fts-utils.js";
 import { searchFtsBm25 } from "../retrieval/bm25.js";
@@ -21,6 +20,8 @@ import { ensureLibrarySchema } from "./schema.js";
 import { markLibraryExploreDirty, queryLibraryExploreEdge, queryLibraryExploreExpand, queryLibraryExploreOverview, reconcileLibraryExploreGraph, } from "./explore-store.js";
 const UPLOAD_CHUNK_BYTES = 48 * 1024;
 const O_NOFOLLOW_SAFE = fsConstants.O_NOFOLLOW ?? 0;
+/** Internal safety cap for `listFilesPage`; display callers still clamp to `FEATURE_BUDGET`. */
+export const MAX_PAGE_FETCH_LIMIT = 100_000;
 function sanitizeUploadFilename(rawFilename) {
     const base = path.posix.basename(rawFilename.replace(/\\/g, "/")).trim();
     if (!base ||
@@ -35,6 +36,9 @@ function sanitizeUploadFilename(rawFilename) {
     return base;
 }
 function parseJsonStringArray(raw) {
+    if (raw === "[]") {
+        return [];
+    }
     try {
         const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
@@ -73,6 +77,7 @@ function toLibraryFileSummary(r) {
         ...(r.issue !== null ? { issue: r.issue } : {}),
         dirty: Boolean(r.dirty),
         firstChunkId: r.first_chunk_id ?? null,
+        recentAt: r.recent_at ?? "",
         ...(r.uploaded_by ? { uploadedBy: r.uploaded_by } : {}),
         ...(r.uploaded_at ? { uploadedAt: r.uploaded_at } : {}),
         ...(r.indexed_at ? { indexedAt: r.indexed_at } : {}),
@@ -654,6 +659,7 @@ export class LibraryStorage {
             ...(prepared.parsed.issue !== undefined ? { issue: prepared.parsed.issue } : {}),
             dirty: false,
             firstChunkId: prepared.chunks.length > 0 ? `${fileId}::0` : null,
+            recentAt: uploadedAt,
             ...(input.uploadedBy ? { uploadedBy: input.uploadedBy } : {}),
             uploadedAt,
             indexedAt: uploadedAt,
@@ -885,7 +891,10 @@ export class LibraryStorage {
     listFilesPage(filter) {
         assertCanReadLibrary(filter?.canReadLibrary);
         const orderBy = filter?.orderBy ?? "path";
-        const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(filter?.limit ?? 50)));
+        // Display callers clamp to FEATURE_BUDGET.maxVisualRows themselves. The storage layer must
+        // accept a larger internal fetch (recent keyset `take = limit + 1`, and dual-source offset
+        // jumps up to ~N), capped only by a safety bound so nothing is silently truncated.
+        const limit = Math.max(1, Math.min(MAX_PAGE_FETCH_LIMIT, Math.floor(filter?.limit ?? 50)));
         const offset = Math.max(0, Math.floor(filter?.offset ?? 0));
         const includeTotal = filter?.includeTotal !== false;
         const where = [];
@@ -903,21 +912,24 @@ export class LibraryStorage {
             whereParams.push(filter.rootId);
         }
         if (filter?.storeKey) {
-            where.push(`(CASE
-           WHEN NOT json_valid(f.stores_json) THEN 1
-           WHEN json_type(f.stores_json) != 'array' THEN 1
-           WHEN json_array_length(f.stores_json) = 0 THEN 1
-           ELSE EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
-         END) = 1`);
+            // `stores_json = '[]'` first so empty-ACL rows short-circuit before any JSON function runs.
+            where.push(`(
+           f.stores_json = '[]'
+           OR NOT json_valid(f.stores_json)
+           OR json_type(f.stores_json) != 'array'
+           OR json_array_length(f.stores_json) = 0
+           OR EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
+         )`);
             whereParams.push(filter.storeKey);
         }
         if (filter?.agentId) {
-            where.push(`(CASE
-           WHEN NOT json_valid(f.agents_json) THEN 1
-           WHEN json_type(f.agents_json) != 'array' THEN 1
-           WHEN json_array_length(f.agents_json) = 0 THEN 1
-           ELSE EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
-         END) = 1`);
+            where.push(`(
+           f.agents_json = '[]'
+           OR NOT json_valid(f.agents_json)
+           OR json_type(f.agents_json) != 'array'
+           OR json_array_length(f.agents_json) = 0
+           OR EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
+         )`);
             whereParams.push(filter.agentId);
         }
         const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";

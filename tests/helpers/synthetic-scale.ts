@@ -5,7 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { buildExploreGraph, type ExploreNodeInput } from "../../src/explore/graph.js";
 import { ensureLibrarySchema } from "../../src/library/schema.js";
 import { ensureStateSchema } from "../../src/storage/state-schema.js";
+import { syncVaultBrowseIndex } from "../../src/storage/browse-store.js";
 import type { LoadedRecord } from "../../src/vault/model.js";
+import type { ScanIssue } from "../../src/vault/scanner.js";
 import type { EvidenceAnchorRow } from "../../src/evidence/anchor.js";
 
 export const SYNTHETIC_SEED = 20261205;
@@ -294,6 +296,8 @@ export type SyntheticLibraryRow = {
   relPath: string;
   filename: string;
   mediaType: string;
+  /** Exact `library_files.recent_at` sort key; defaults to a deterministic descending time. */
+  recentAt?: string;
 };
 
 export function buildSyntheticLibraryRows(count: number): SyntheticLibraryRow[] {
@@ -302,6 +306,7 @@ export function buildSyntheticLibraryRows(count: number): SyntheticLibraryRow[] 
     relPath: `mounted/synthetic-${pad(index)}.pdf`,
     filename: `synthetic-${pad(index)}.pdf`,
     mediaType: "application/pdf",
+    recentAt: iso(BASE_MS - index * 60_000),
   }));
 }
 
@@ -317,8 +322,9 @@ export function seedLibraryDb(
     const insertFile = db.prepare(
       `INSERT OR REPLACE INTO library_files
         (file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
-         size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status, dirty, updated_ms)
-       VALUES (?, 'mounted', 'synthetic-root', ?, ?, ?, ?, 'text', 1024, ?, ?, '[]', '[]', 'ready', 0, ?)`,
+         size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status, dirty, updated_ms,
+         recent_at)
+       VALUES (?, 'mounted', 'synthetic-root', ?, ?, ?, ?, 'text', 1024, ?, ?, '[]', '[]', 'ready', 0, ?, ?)`,
     );
     const insertSummary = db.prepare(
       `INSERT OR REPLACE INTO library_explore_summaries
@@ -336,11 +342,34 @@ export function seedLibraryDb(
         BASE_MS,
         HASH,
         BASE_MS,
+        row.recentAt ?? iso(BASE_MS),
       );
     }
     for (const summary of summaries) {
       insertSummary.run(summary.id, summary.title, JSON.stringify(summary.terms), HASH, BASE_MS);
     }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+/** Seed the `vault_browse_index_v1` projection directly from `LoadedRecord`s (one transaction). */
+export function seedVaultBrowseProjection(
+  stateDbPath: string,
+  partition: string,
+  records: ReadonlyArray<LoadedRecord>,
+  issues: readonly ScanIssue[] = [],
+): void {
+  const db = new DatabaseSync(stateDbPath);
+  try {
+    ensureStateSchema(db);
+    db.exec("BEGIN IMMEDIATE");
+    syncVaultBrowseIndex(db, partition, {
+      historicalEligibleRecords: records,
+      activeEligibleIds: new Set(records.map((record) => record.id)),
+      scanIssues: issues,
+    });
     db.exec("COMMIT");
   } finally {
     db.close();
