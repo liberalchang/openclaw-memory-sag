@@ -121,6 +121,7 @@ export declare class StorageClient implements StoreClientLike {
     listReadableTargets(access: VaultStorageAccess): ReturnType<StorageHost["listReadableTargets"]>;
     listEvidenceAnchors(access: VaultStorageAccess, opts?: {
         recordId?: string;
+        recordIds?: readonly string[];
     }): Promise<EvidenceAnchorRow[]>;
     upsertEvidenceAnchors(access: VaultStorageAccess, anchors: ReadonlyArray<EvidenceAnchorRow>): Promise<void>;
     /**

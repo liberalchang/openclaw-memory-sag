@@ -5,6 +5,8 @@ import { runImmediateTx } from "../host-compat/sqlite.js";
 import { buildStructuredChunks } from "../text/chunker.js";
 import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
 import type { LoadedRecord, VaultEvidence } from "../vault/model.js";
+import type { ScanIssue } from "../vault/scanner.js";
+import { syncVaultBrowseIndex } from "./browse-store.js";
 import { deleteFtsRowsByRowIds } from "./fts-utils.js";
 import { ensureVaultPartitionFts, stripDiacritics } from "./state-schema.js";
 
@@ -246,6 +248,8 @@ export async function syncVaultPartitionIndex(params: {
   withdrawnIds: ReadonlySet<string>;
   chunkChars?: number;
   overlapChars?: number;
+  historicalEligibleRecords?: readonly LoadedRecord[];
+  scanIssues?: readonly ScanIssue[];
 }): Promise<{ indexedRecords: number; removedRecords: number }> {
   const { db, partition, eligibleRecords, supersededRecords, withdrawnIds } = params;
   const fts = ensureVaultPartitionFts(db, partition);
@@ -320,6 +324,9 @@ export async function syncVaultPartitionIndex(params: {
 
   const ftsChanged = toRemove.length > 0 || preparedActive.length > 0;
   const histChanged = histToRemove.length > 0 || preparedHistory.length > 0;
+  const historicalEligible =
+    params.historicalEligibleRecords ?? [...eligibleRecords, ...supersededRecords];
+  const activeEligibleIds = new Set(activeRecords.map((r) => r.id));
 
   runImmediateTx(db, () => {
     syncPartitionEvidenceAnchors(db, partition, activeRecords);
@@ -490,6 +497,14 @@ export async function syncVaultPartitionIndex(params: {
         );
       }
     }
+
+    // Independent of `ftsChanged` and `histChanged`: an existing v2 store may already have
+    // every `vault_indexed_records` row while the browse projection is still empty.
+    syncVaultBrowseIndex(db, partition, {
+      historicalEligibleRecords: historicalEligible,
+      activeEligibleIds,
+      scanIssues: params.scanIssues ?? [],
+    });
   });
 
   return { indexedRecords: preparedActive.length, removedRecords: toRemove.length };

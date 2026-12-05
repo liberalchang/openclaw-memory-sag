@@ -89,10 +89,17 @@ export declare class StorageHost {
     private readonly onChanged?;
     private readonly dirtyPartitions;
     private readonly syncedPartitions;
+    private readonly partitionDirStamps;
     private readonly scanner;
     constructor(options: StorageHostOptions);
     private emitChanged;
     private recordActivityRow;
+    /**
+     * Cheap (<0.3ms) directory-tree freshness stamp for a partition. Only `lstat`s directories
+     * (never `.md` files) so externally written/removed records trigger a resync without the
+     * 150ms `LiveState` debounce.
+     */
+    private computePartitionDirStamp;
     private syncIfNeeded;
     /** Incrementally sync Contentless FTS5, vocab, DF, explore, and `evidence_anchors` for `access.scope`. */
     syncIndex(access: VaultStorageAccess): Promise<{
@@ -318,6 +325,7 @@ export declare class StorageHost {
     /** List `evidence_anchors` rows in the caller's authorized partition. */
     listEvidenceAnchors(access: VaultStorageAccess, opts?: {
         recordId?: string;
+        recordIds?: readonly string[];
     }): EvidenceAnchorRow[];
     /** Insert or update `evidence_anchors` rows in `state.sqlite` for `access.scope`. */
     upsertEvidenceAnchors(access: VaultStorageAccess, anchors: ReadonlyArray<EvidenceAnchorRow>): void;

@@ -403,7 +403,7 @@ export class StorageClient implements StoreClientLike {
 
   listEvidenceAnchors(
     access: VaultStorageAccess,
-    opts?: { recordId?: string },
+    opts?: { recordId?: string; recordIds?: readonly string[] },
   ): Promise<EvidenceAnchorRow[]> {
     return this.callWithAccess("listEvidenceAnchors", access, { opts });
   }

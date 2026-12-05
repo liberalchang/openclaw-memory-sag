@@ -216,7 +216,7 @@ async function dispatchRpc(
     case "listEvidenceAnchors":
       return activeHost.listEvidenceAnchors(
         access!,
-        args.opts as { recordId?: string } | undefined,
+        args.opts as { recordId?: string; recordIds?: string[] } | undefined,
       );
     case "upsertEvidenceAnchors":
       activeHost.upsertEvidenceAnchors(access!, args.anchors as EvidenceAnchorRow[]);

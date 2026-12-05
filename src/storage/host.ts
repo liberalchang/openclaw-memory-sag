@@ -1,3 +1,4 @@
+import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { partitionKey } from "../access.js";
@@ -76,6 +77,7 @@ import {
   type ExploreReconcileResult,
 } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
+import { hasBrowseExpiryDue, listEvidenceAnchorsByRecordIds } from "./browse-store.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import {
   buildFtsMatchExpr,
@@ -269,6 +271,7 @@ export class StorageHost {
   private readonly onChanged?: StorageHostOptions["onChanged"];
   private readonly dirtyPartitions = new Set<string>();
   private readonly syncedPartitions = new Set<string>();
+  private readonly partitionDirStamps = new Map<string, string>();
   private readonly scanner = new VaultScanner();
 
   constructor(options: StorageHostOptions) {
@@ -351,9 +354,59 @@ export class StorageHost {
       );
   }
 
+  /**
+   * Cheap (<0.3ms) directory-tree freshness stamp for a partition. Only `lstat`s directories
+   * (never `.md` files) so externally written/removed records trigger a resync without the
+   * 150ms `LiveState` debounce.
+   */
+  private computePartitionDirStamp(partDir: string): string {
+    const stamps: string[] = [];
+    const skipDirs = new Set(["artifacts", ".knowledge-history", ".git"]);
+    const walk = (dir: string, rel: string, depth: number): void => {
+      if (depth > 8) {
+        return;
+      }
+      let entries: import("node:fs").Dirent[];
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const entry of entries) {
+        if (!entry.isDirectory() || skipDirs.has(entry.name)) {
+          continue;
+        }
+        const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+        const childAbs = path.join(dir, entry.name);
+        try {
+          const stat = lstatSync(childAbs, { bigint: true });
+          stamps.push(`${childRel}:${stat.mtimeNs}:${stat.ctimeNs}`);
+        } catch {
+          continue;
+        }
+        walk(childAbs, childRel, depth + 1);
+      }
+    };
+    try {
+      const root = lstatSync(partDir, { bigint: true });
+      stamps.unshift(`.:${root.mtimeNs}:${root.ctimeNs}`);
+    } catch {
+      return "";
+    }
+    walk(partDir, "", 0);
+    return stamps.join("|");
+  }
+
   private async syncIfNeeded(access: VaultStorageAccess): Promise<void> {
     const partition = partitionKey(access.scope);
-    if (!this.syncedPartitions.has(partition) || this.dirtyPartitions.has(partition)) {
+    const partDir = path.join(this.vaultDir, partition);
+    const needsSync =
+      !this.syncedPartitions.has(partition) ||
+      this.dirtyPartitions.has(partition) ||
+      this.computePartitionDirStamp(partDir) !== this.partitionDirStamps.get(partition) ||
+      hasBrowseExpiryDue(this.db, partition, Date.now());
+    if (needsSync) {
       await this.syncIndex(access);
     }
   }
@@ -382,10 +435,13 @@ export class StorageHost {
       withdrawnIds: withdrawn,
       chunkChars: this.chunkChars,
       overlapChars: this.overlapChars,
+      historicalEligibleRecords: historicalEligible,
+      scanIssues: scan.issues,
     });
 
     this.dirtyPartitions.delete(partition);
     this.syncedPartitions.add(partition);
+    this.partitionDirStamps.set(partition, this.computePartitionDirStamp(partDir));
     return res;
   }
 
@@ -1434,10 +1490,13 @@ export class StorageHost {
   /** List `evidence_anchors` rows in the caller's authorized partition. */
   listEvidenceAnchors(
     access: VaultStorageAccess,
-    opts?: { recordId?: string },
+    opts?: { recordId?: string; recordIds?: readonly string[] },
   ): EvidenceAnchorRow[] {
     access.assertCurrent();
     const partition = partitionKey(access.scope);
+    if (opts?.recordIds !== undefined) {
+      return listEvidenceAnchorsByRecordIds(this.db, partition, opts.recordIds);
+    }
     const rows = (
       opts?.recordId
         ? this.db

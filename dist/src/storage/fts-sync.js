@@ -3,6 +3,7 @@ import { markVaultExploreDirty } from "../explore/store.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
 import { buildStructuredChunks } from "../text/chunker.js";
 import { buildExploreSummary, tokenizeForIndex } from "../text/tokenizer.js";
+import { syncVaultBrowseIndex } from "./browse-store.js";
 import { deleteFtsRowsByRowIds } from "./fts-utils.js";
 import { ensureVaultPartitionFts, stripDiacritics } from "./state-schema.js";
 function computeAnchorId(partition, recordId, sourceKind, sourceId, ev, startLine, endLine, dupIndex) {
@@ -197,6 +198,8 @@ export async function syncVaultPartitionIndex(params) {
     }
     const ftsChanged = toRemove.length > 0 || preparedActive.length > 0;
     const histChanged = histToRemove.length > 0 || preparedHistory.length > 0;
+    const historicalEligible = params.historicalEligibleRecords ?? [...eligibleRecords, ...supersededRecords];
+    const activeEligibleIds = new Set(activeRecords.map((r) => r.id));
     runImmediateTx(db, () => {
         syncPartitionEvidenceAnchors(db, partition, activeRecords);
         if (ftsChanged) {
@@ -276,6 +279,13 @@ export async function syncVaultPartitionIndex(params) {
                 insHistFts.run(Number(res.lastInsertRowid), entry.titleTok, entry.aliasesTok, entry.headingTok, entry.bodyTok);
             }
         }
+        // Independent of `ftsChanged` and `histChanged`: an existing v2 store may already have
+        // every `vault_indexed_records` row while the browse projection is still empty.
+        syncVaultBrowseIndex(db, partition, {
+            historicalEligibleRecords: historicalEligible,
+            activeEligibleIds,
+            scanIssues: params.scanIssues ?? [],
+        });
     });
     return { indexedRecords: preparedActive.length, removedRecords: toRemove.length };
 }

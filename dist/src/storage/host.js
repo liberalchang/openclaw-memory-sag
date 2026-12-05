@@ -1,3 +1,4 @@
+import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { partitionKey } from "../access.js";
 import { reconcileStoreAnchors, } from "../evidence/anchor.js";
@@ -12,6 +13,7 @@ import { VaultScanner } from "../vault/scanner.js";
 import { VaultStorage, } from "../vault/storage.js";
 import { queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreOverview, reconcileVaultExploreGraph, } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
+import { hasBrowseExpiryDue, listEvidenceAnchorsByRecordIds } from "./browse-store.js";
 import { buildFtsMatchExpr, executeHistoryFtsQuery, queryFilteredTempFtsBm25, resolveQueryTerms, } from "./fts-utils.js";
 import { searchFtsBm25 } from "../retrieval/bm25.js";
 import { LiveState } from "./live-state.js";
@@ -104,6 +106,7 @@ export class StorageHost {
     onChanged;
     dirtyPartitions = new Set();
     syncedPartitions = new Set();
+    partitionDirStamps = new Map();
     scanner = new VaultScanner();
     constructor(options) {
         this.storeKey = options.storeKey;
@@ -162,9 +165,60 @@ export class StorageHost {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .run(partition, activity?.agentId ?? access.agentId, activity?.sessionId ?? access.sessionId ?? null, activity?.sessionKey ?? access.sessionKey ?? null, activity?.source ?? "internal", action, summary.slice(0, 500), detail !== undefined ? JSON.stringify(detail) : null, new Date().toISOString());
     }
+    /**
+     * Cheap (<0.3ms) directory-tree freshness stamp for a partition. Only `lstat`s directories
+     * (never `.md` files) so externally written/removed records trigger a resync without the
+     * 150ms `LiveState` debounce.
+     */
+    computePartitionDirStamp(partDir) {
+        const stamps = [];
+        const skipDirs = new Set(["artifacts", ".knowledge-history", ".git"]);
+        const walk = (dir, rel, depth) => {
+            if (depth > 8) {
+                return;
+            }
+            let entries;
+            try {
+                entries = readdirSync(dir, { withFileTypes: true });
+            }
+            catch {
+                return;
+            }
+            entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+            for (const entry of entries) {
+                if (!entry.isDirectory() || skipDirs.has(entry.name)) {
+                    continue;
+                }
+                const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+                const childAbs = path.join(dir, entry.name);
+                try {
+                    const stat = lstatSync(childAbs, { bigint: true });
+                    stamps.push(`${childRel}:${stat.mtimeNs}:${stat.ctimeNs}`);
+                }
+                catch {
+                    continue;
+                }
+                walk(childAbs, childRel, depth + 1);
+            }
+        };
+        try {
+            const root = lstatSync(partDir, { bigint: true });
+            stamps.unshift(`.:${root.mtimeNs}:${root.ctimeNs}`);
+        }
+        catch {
+            return "";
+        }
+        walk(partDir, "", 0);
+        return stamps.join("|");
+    }
     async syncIfNeeded(access) {
         const partition = partitionKey(access.scope);
-        if (!this.syncedPartitions.has(partition) || this.dirtyPartitions.has(partition)) {
+        const partDir = path.join(this.vaultDir, partition);
+        const needsSync = !this.syncedPartitions.has(partition) ||
+            this.dirtyPartitions.has(partition) ||
+            this.computePartitionDirStamp(partDir) !== this.partitionDirStamps.get(partition) ||
+            hasBrowseExpiryDue(this.db, partition, Date.now());
+        if (needsSync) {
             await this.syncIndex(access);
         }
     }
@@ -190,9 +244,12 @@ export class StorageHost {
             withdrawnIds: withdrawn,
             chunkChars: this.chunkChars,
             overlapChars: this.overlapChars,
+            historicalEligibleRecords: historicalEligible,
+            scanIssues: scan.issues,
         });
         this.dirtyPartitions.delete(partition);
         this.syncedPartitions.add(partition);
+        this.partitionDirStamps.set(partition, this.computePartitionDirStamp(partDir));
         return res;
     }
     /**
@@ -999,6 +1056,9 @@ export class StorageHost {
     listEvidenceAnchors(access, opts) {
         access.assertCurrent();
         const partition = partitionKey(access.scope);
+        if (opts?.recordIds !== undefined) {
+            return listEvidenceAnchorsByRecordIds(this.db, partition, opts.recordIds);
+        }
         const rows = (opts?.recordId
             ? this.db
                 .prepare(`SELECT anchor_id, partition, record_id, source_kind, source_id, path, sha256,
