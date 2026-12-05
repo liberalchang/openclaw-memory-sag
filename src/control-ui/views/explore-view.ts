@@ -164,6 +164,13 @@ export async function renderExploreView(
   s.exploreController?.destroy();
   s.exploreController = undefined;
 
+  const viewedAgent = ui.viewedAgent();
+  if (s.exploreFocusAgent !== viewedAgent) {
+    s.exploreFocusAgent = viewedAgent;
+    clearFocus();
+    s.exploreDepth = 1;
+  }
+
   const res = await feature.invoke("explore", exploreRequest(s));
   if (!live(gen)) {
     return;

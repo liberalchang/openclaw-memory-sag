@@ -115,6 +115,8 @@ export type SagViewState = {
   exploreFocusId: string;
   exploreFocusTitle: string;
   exploreFocusMode: "" | "subgraph" | "neighbors";
+  /** Agent whose store the current focus breadcrumb belongs to. */
+  exploreFocusAgent: string;
   exploreDepth: 1 | 2;
   exploreTimer?: ReturnType<typeof setTimeout>;
   exploreController?: { destroy: () => void };
@@ -207,6 +209,7 @@ export function createViewState(
     exploreFocusId: "",
     exploreFocusTitle: "",
     exploreFocusMode: "",
+    exploreFocusAgent: "",
     exploreDepth: 1,
     selectedScribe: "",
     scribeSnapshots: [],
