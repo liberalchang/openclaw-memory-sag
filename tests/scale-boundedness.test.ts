@@ -322,7 +322,7 @@ describe("Explore LOD boundedness at 1000/5000/10000", () => {
           db.exec("COMMIT");
 
           const reconcileStarted = Date.now();
-          const reconciled = reconcileVaultExploreGraph(db, "private", { minScore: 0 });
+          const reconciled = reconcileVaultExploreGraph(db, "private", { minScore: 0.05 });
           const overview = queryVaultExploreOverview(db, "private");
           const reconcileMs = Date.now() - reconcileStarted;
 
