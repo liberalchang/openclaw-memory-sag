@@ -1,6 +1,10 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "../../browser-contract.js";
 import { FEATURE_BUDGET } from "../../feature-budget.js";
+import {
+  decodeExplorePayload,
+  type DecodedExploreGraph,
+} from "../../explore/codec.js";
 import { resolveAdaptiveMinScore } from "../../explore/graph.js";
 import { button, chip, el } from "../dom.js";
 import {
@@ -15,20 +19,11 @@ import { icon } from "../icons.js";
 import type { SagUiController } from "../view-frame.js";
 
 type ExploreResult = FeatureOutput<FullOutputContract, "explore">;
-type ExploreGraph = Extract<ExploreResult, { nodes: unknown[] }>;
-type ExploreNeighbors = Extract<ExploreResult, { node: unknown }>;
 type ExploreEvidence = FeatureOutput<FullOutputContract, "explore_evidence">;
 type EvidenceSnippet = ExploreEvidence["from"][number];
 type DegradedReason = "graph_indexing" | "stale_cache" | "budget_capped";
 
-type ExploreViewGraph = ExploreGraph & {
-  level?: "nodes" | "clusters" | "subgraph" | "ego";
-  totalRecords?: number;
-  returnPageId?: string;
-  degraded?: boolean;
-  degradedReason?: DegradedReason;
-  hint?: string;
-};
+type ExploreViewGraph = DecodedExploreGraph["graph"];
 
 const GRAPH_LIMIT = FEATURE_BUDGET.maxExploreNodes;
 const EXPAND_LIMIT = FEATURE_BUDGET.maxExploreExpandNodes;
@@ -41,13 +36,14 @@ function exploreRequest(s: SagUiController["s"]): Record<string, unknown> {
       id: s.exploreFocusId,
       view: "ego",
       limit: FEATURE_BUDGET.maxExploreEgoNodes,
+      format: "compact",
       ...(s.exploreEgoReturnPageId ? { fromPageId: s.exploreEgoReturnPageId } : {}),
     };
   }
   const base =
     s.exploreMinScore === null
-      ? { scope: s.scope }
-      : { scope: s.scope, minScore: s.exploreMinScore };
+      ? { scope: s.scope, format: "compact" as const }
+      : { scope: s.scope, minScore: s.exploreMinScore, format: "compact" as const };
   if (!s.exploreFocusId) {
     return { ...base, limit: GRAPH_LIMIT };
   }
@@ -60,54 +56,7 @@ function exploreRequest(s: SagUiController["s"]): Record<string, unknown> {
 function normalizeExploreGraph(
   res: ExploreResult,
 ): { graph: ExploreViewGraph; nodes: GraphNode[]; edges: GraphEdge[] } {
-  if ("nodes" in res) {
-    return {
-      graph: res as ExploreViewGraph,
-      nodes: res.nodes as GraphNode[],
-      edges: res.edges as GraphEdge[],
-    };
-  }
-  if (!res.node) {
-    return {
-      graph: { scope: res.scope, nodes: [], edges: [], total: 0, offset: 0, nextOffset: null },
-      nodes: [],
-      edges: [],
-    };
-  }
-  const focus = res.node;
-  const seen = new Set<string>([focus.id]);
-  const neighbors = res.neighbors.filter((neighbor) => {
-    if (seen.has(neighbor.id)) return false;
-    seen.add(neighbor.id);
-    return true;
-  });
-  const nodes: GraphNode[] = [
-    { ...focus, degree: neighbors.length },
-    ...neighbors.map((neighbor) => ({
-      id: neighbor.id,
-      sourceKind: neighbor.sourceKind,
-      title: neighbor.title,
-      degree: 0,
-    })),
-  ];
-  const edges: GraphEdge[] = neighbors.map((neighbor) => ({
-    from: focus.id,
-    to: neighbor.id,
-    score: neighbor.score,
-    terms: neighbor.terms,
-  }));
-  return {
-    graph: {
-      scope: res.scope,
-      nodes,
-      edges,
-      total: nodes.length,
-      offset: 0,
-      nextOffset: null,
-    } as ExploreViewGraph,
-    nodes,
-    edges,
-  };
+  return decodeExplorePayload(res);
 }
 
 function sourceLabel(kind: "vault" | "library"): string {
@@ -239,6 +188,27 @@ function buildSharedClaimsList(
     list.append(card);
   }
   return list;
+}
+
+/** O-9 on-demand terms chips; picking one re-requests that term's snippets. */
+function buildEvidenceTermChips(
+  terms: ReadonlyArray<{ term: string; score: number }>,
+  onPick: (term: string) => void,
+): HTMLElement | null {
+  if (terms.length === 0) {
+    return null;
+  }
+  const section = el("div", undefined, "sag-explore-evidence-terms");
+  section.append(el("h4", t("sag.explore.sharedTerms"), "sag-eyebrow"));
+  const row = el("div", undefined, "sag-inline-facts");
+  for (const term of terms.slice(0, 16)) {
+    const termBtn = button(term.term, () => onPick(term.term), "sag-chip");
+    termBtn.dataset.action = "explore-evidence-term";
+    termBtn.dataset.term = term.term;
+    row.append(termBtn);
+  }
+  section.append(row);
+  return section;
 }
 
 /** Render the Explore association graph, node detail panel, evidence drawer, and list view. */
@@ -730,6 +700,13 @@ export async function renderExploreView(
             pageTitle: fromNode?.title,
           }),
         ];
+        const sharedTermChips = buildEvidenceTermChips(
+          evidence.terms ?? [],
+          (picked) => void openEvidence(fromId, toId, picked),
+        );
+        if (sharedTermChips) {
+          sections.push(sharedTermChips);
+        }
         if (evidence.term && evidence.from.length + evidence.to.length > 0) {
           sections.push(
             el(
@@ -759,23 +736,34 @@ export async function renderExploreView(
         "aria-label",
         t("sag.explore.evidenceHeading", { term: evidence.term }),
       );
+      const sections: HTMLElement[] = [];
+      const termChips = buildEvidenceTermChips(
+        evidence.terms ?? [],
+        (picked) => void openEvidence(fromId, toId, picked),
+      );
+      if (termChips) {
+        sections.push(termChips);
+      }
       const hasSnippets = evidence.from.length + evidence.to.length > 0;
-      if (!hasSnippets) {
+      if (hasSnippets) {
+        const columns = el("div", undefined, "sag-explore-evidence-cols");
+        columns.append(
+          buildEvidenceColumn(
+            t("sag.explore.evidenceFrom", { title: fromNode?.title ?? fromId }),
+            evidence.from,
+          ),
+          buildEvidenceColumn(
+            t("sag.explore.evidenceTo", { title: toNode?.title ?? toId }),
+            evidence.to,
+          ),
+        );
+        sections.push(columns);
+      }
+      if (sections.length === 0) {
         body.replaceChildren(el("p", t("sag.explore.noEvidence"), "sag-muted"));
         return;
       }
-      const columns = el("div", undefined, "sag-explore-evidence-cols");
-      columns.append(
-        buildEvidenceColumn(
-          t("sag.explore.evidenceFrom", { title: fromNode?.title ?? fromId }),
-          evidence.from,
-        ),
-        buildEvidenceColumn(
-          t("sag.explore.evidenceTo", { title: toNode?.title ?? toId }),
-          evidence.to,
-        ),
-      );
-      body.replaceChildren(columns);
+      body.replaceChildren(...sections);
     } catch (err) {
       if (s.disposed || token !== evidenceToken) {
         return;

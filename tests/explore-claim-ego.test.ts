@@ -587,3 +587,44 @@ describe("O-5 claim ego graph", () => {
     120_000,
   );
 });
+
+describe("state schema index upgrade", () => {
+  it("rebuilds a legacy idx_vcr_to that lacks the relation column", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      // Establish a valid, stamped state DB, then downgrade just the index to
+      // the first O-5 delivery shape (no trailing `relation` column).
+      ensureStateSchema(db);
+      db.exec("DROP INDEX idx_vcr_to");
+      db.exec(
+        `CREATE INDEX idx_vcr_to
+          ON vault_claim_relations_v1(partition, to_record_id, from_claim_id)`,
+      );
+
+      // The legacy index DDL already contains "relation" via the table name,
+      // which is exactly what the old substring check mistook for an upgrade.
+      const legacyDdl = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_vcr_to'")
+        .get() as { sql: string };
+      expect(legacyDdl.sql.includes("relation")).toBe(true);
+      const legacyColumns = db
+        .prepare("PRAGMA index_info(idx_vcr_to)")
+        .all() as Array<{ name: string | null }>;
+      expect(legacyColumns.map((column) => column.name)).not.toContain("relation");
+
+      ensureStateSchema(db);
+
+      const upgradedColumns = db
+        .prepare("PRAGMA index_info(idx_vcr_to)")
+        .all() as Array<{ name: string | null }>;
+      expect(upgradedColumns.map((column) => column.name)).toEqual([
+        "partition",
+        "to_record_id",
+        "from_claim_id",
+        "relation",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+});
