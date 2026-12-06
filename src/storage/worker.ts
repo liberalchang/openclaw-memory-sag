@@ -31,6 +31,7 @@ import type {
 } from "../vault/storage.js";
 import type { OntologyViewInput } from "../ontology/view.js";
 import type { StorageHost, VaultFtsSearchInput } from "./host.js";
+import type { VaultBrowseQueryInput, VaultRecentQueryInput } from "./browse-store.js";
 import type { DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import type { SerializableVaultAccess } from "./rpc.js";
 
@@ -146,6 +147,10 @@ async function dispatchRpc(
       return activeHost.record(access!, args.input as { id: string; historical?: boolean });
     case "records":
       return activeHost.records(access!, args.input as RecordsQueryInput | undefined);
+    case "browseRecords":
+      return activeHost.browseRecords(access!, args.input as VaultBrowseQueryInput | undefined);
+    case "listRecentRecords":
+      return activeHost.listRecentRecords(access!, args.input as VaultRecentQueryInput);
     case "connections":
       return activeHost.connections(access!, args.input as ConnectionsQueryInput);
     case "attach":
@@ -216,7 +221,7 @@ async function dispatchRpc(
     case "listEvidenceAnchors":
       return activeHost.listEvidenceAnchors(
         access!,
-        args.opts as { recordId?: string } | undefined,
+        args.opts as { recordId?: string; recordIds?: string[] } | undefined,
       );
     case "upsertEvidenceAnchors":
       activeHost.upsertEvidenceAnchors(access!, args.anchors as EvidenceAnchorRow[]);

@@ -5,6 +5,7 @@ import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chro
 import { type LoadedRecord } from "../vault/model.js";
 import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type ConversationPlanInput, type ConversationPlanOutput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type FinishConversationInput, type FinishConversationOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type ScribeStatusOutput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
 import { type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreOverview, type ExploreReconcileResult } from "../explore/store.js";
+import { type VaultBrowseQueryInput, type VaultBrowseQueryResult, type VaultRecentQueryInput, type VaultRecentQueryResult } from "./browse-store.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
@@ -89,10 +90,18 @@ export declare class StorageHost {
     private readonly onChanged?;
     private readonly dirtyPartitions;
     private readonly syncedPartitions;
+    private readonly partitionDirStamps;
+    private readonly partitionOntologies;
     private readonly scanner;
     constructor(options: StorageHostOptions);
     private emitChanged;
     private recordActivityRow;
+    /**
+     * Cheap (<0.3ms) directory-tree freshness stamp for a partition. Only `lstat`s directories
+     * (never `.md` files) so externally written/removed records trigger a resync without the
+     * 150ms `LiveState` debounce.
+     */
+    private computePartitionDirStamp;
     private syncIfNeeded;
     /** Incrementally sync Contentless FTS5, vocab, DF, explore, and `evidence_anchors` for `access.scope`. */
     syncIndex(access: VaultStorageAccess): Promise<{
@@ -216,6 +225,14 @@ export declare class StorageHost {
         };
         issues: import("../vault/scanner.js").ScanIssue[];
     }>;
+    /**
+     * Query the derived browse projection for Browse reads (no full-partition scan). Syncs first so
+     * the projection reflects on-disk records.
+     */
+    browseRecords(access: VaultStorageAccess, input?: VaultBrowseQueryInput): Promise<VaultBrowseQueryResult>;
+    /** Query active Vault records for the cross-source Recent timeline with keyset continuation. */
+    listRecentRecords(access: VaultStorageAccess, input: VaultRecentQueryInput): Promise<VaultRecentQueryResult>;
+    private loadPartitionOntology;
     connections(access: VaultStorageAccess, input: ConnectionsQueryInput): Promise<{
         connections: Array<{
             direction: string;
@@ -318,6 +335,7 @@ export declare class StorageHost {
     /** List `evidence_anchors` rows in the caller's authorized partition. */
     listEvidenceAnchors(access: VaultStorageAccess, opts?: {
         recordId?: string;
+        recordIds?: readonly string[];
     }): EvidenceAnchorRow[];
     /** Insert or update `evidence_anchors` rows in `state.sqlite` for `access.scope`. */
     upsertEvidenceAnchors(access: VaultStorageAccess, anchors: ReadonlyArray<EvidenceAnchorRow>): void;

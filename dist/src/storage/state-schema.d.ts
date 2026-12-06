@@ -37,6 +37,12 @@ export declare function ensureConversationCheckpointsSchema(db: DatabaseSync): v
 /** Ensure `state.sqlite` is migrated to the latest schema version (`v2`) and chronicle tables exist. */
 export declare function ensureStateSchema(db: DatabaseSync): void;
 /**
+ * Idempotently create the rebuildable Vault Browse/Recent derived projection tables and
+ * indexes. These are derived projections, not a schema version: any missing table is created
+ * in place without bumping `sag_schema` or replaying prior migration steps.
+ */
+export declare function ensureBrowseIndexSchema(db: DatabaseSync): void;
+/**
  * Idempotently create the rebuildable Explore graph projection tables. These are
  * derived projections: no `STATE_SCHEMA` version bump and no migration needed.
  */

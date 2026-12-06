@@ -117,6 +117,12 @@ export class StorageClient {
     records(access, input) {
         return this.callWithAccess("records", access, { input });
     }
+    browseRecords(access, input) {
+        return this.callWithAccess("browseRecords", access, { input });
+    }
+    listRecentRecords(access, input) {
+        return this.callWithAccess("listRecentRecords", access, { input });
+    }
     connections(access, input) {
         return this.callWithAccess("connections", access, { input });
     }

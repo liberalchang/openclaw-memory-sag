@@ -736,6 +736,23 @@ describe("Control UI markdown sanitizer, i18n parity, and URL state", () => {
     const unsafe = readLocation({ "p.q": "bad\u0000query", "p.offset": "-5" });
     expect(unsafe.query).toBe("");
     expect(unsafe.offset).toBe(0);
+
+    // Base64url keyset cursors run 90–220+ chars; the 512 cap must preserve them through URLs.
+    const longCursor = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        at: "2026-12-05T12:00:00.000Z",
+        sourceKind: "vault",
+        id: "rec-000123",
+        offset: 200,
+        padding: "x".repeat(180),
+      }),
+      "utf8",
+    ).toString("base64url");
+    expect(longCursor.length).toBeGreaterThan(200);
+    const withCursor = readLocation({ "p.cursor": longCursor });
+    expect(withCursor.cursor).toBe(longCursor);
+    expect(locationParams(withCursor)["p.cursor"]).toBe(longCursor);
   });
 });
 

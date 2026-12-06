@@ -9,6 +9,12 @@ export declare const LIBRARY_SCHEMA: SchemaDefinition;
 /** Ensure `library.sqlite` is migrated to the latest schema version. */
 export declare function ensureLibrarySchema(db: DatabaseSync): void;
 /**
+ * Idempotently add the `listFilesPage` support columns to `library_files`, backfill historical
+ * rows, and create the Recent/Path ordering indexes. No `LIBRARY_SCHEMA` version bump: an
+ * existing v1 library upgrades on open.
+ */
+export declare function ensureLibraryListExtensions(db: DatabaseSync): void;
+/**
  * Idempotently create the rebuildable Library Explore graph projection tables.
  * No `LIBRARY_SCHEMA` version bump: old libraries get empty tables on open.
  */

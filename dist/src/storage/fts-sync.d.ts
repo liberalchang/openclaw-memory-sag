@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { LoadedRecord } from "../vault/model.js";
+import type { ScanIssue } from "../vault/scanner.js";
 /**
  * Sync `evidence_anchors` for active eligible records in `partition` without touching
  * Vault Markdown files or Git history, preserving existing relocation states on unchanged anchors.
@@ -18,6 +19,8 @@ export declare function syncVaultPartitionIndex(params: {
     withdrawnIds: ReadonlySet<string>;
     chunkChars?: number;
     overlapChars?: number;
+    historicalEligibleRecords?: readonly LoadedRecord[];
+    scanIssues?: readonly ScanIssue[];
 }): Promise<{
     indexedRecords: number;
     removedRecords: number;

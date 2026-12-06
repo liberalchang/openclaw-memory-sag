@@ -400,7 +400,87 @@ export function ensureStateSchema(db) {
     ensureChronicleSchema(db);
     ensureSourceReceiptsSchema(db);
     ensureConversationCheckpointsSchema(db);
+    ensureBrowseIndexSchema(db);
     ensureExploreGraphSchema(db);
+}
+/**
+ * Idempotently create the rebuildable Vault Browse/Recent derived projection tables and
+ * indexes. These are derived projections, not a schema version: any missing table is created
+ * in place without bumping `sag_schema` or replaying prior migration steps.
+ */
+export function ensureBrowseIndexSchema(db) {
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS vault_browse_index_v1 (
+      partition TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('page', 'claim', 'relationship')),
+      record_type TEXT NOT NULL,
+      lifecycle TEXT NOT NULL,
+      eligible_active INTEGER NOT NULL DEFAULT 1,
+      revision INTEGER NOT NULL,
+      hash TEXT NOT NULL,
+      path TEXT NOT NULL,
+      assertion_origin TEXT NOT NULL DEFAULT '',
+      claim_kind TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      occurred_at TEXT NOT NULL DEFAULT '',
+      due_at TEXT NOT NULL DEFAULT '',
+      valid_from_ms INTEGER,
+      valid_until_ms INTEGER,
+      expires_at_ms INTEGER,
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      excerpt TEXT NOT NULL DEFAULT '',
+      superseded_by TEXT NOT NULL DEFAULT '',
+      merged_into TEXT NOT NULL DEFAULT '',
+      merged_from_json TEXT NOT NULL DEFAULT '[]',
+      search_text TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (partition, record_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_recent
+      ON vault_browse_index_v1(partition, eligible_active, lifecycle, updated_at DESC, record_id ASC);
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_kind_recent
+      ON vault_browse_index_v1(partition, lifecycle, kind, updated_at DESC, record_id ASC);
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_claim_facets
+      ON vault_browse_index_v1(partition, eligible_active, lifecycle, kind, record_type, assertion_origin);
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_all_recent
+      ON vault_browse_index_v1(partition, updated_at DESC, record_id ASC);
+
+    -- Partial indexes backing the hasBrowseExpiryDue hot-path probe.
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_due_valid_until
+      ON vault_browse_index_v1(partition, valid_until_ms)
+      WHERE eligible_active = 1 AND valid_until_ms IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_due_expires_at
+      ON vault_browse_index_v1(partition, expires_at_ms)
+      WHERE eligible_active = 1 AND expires_at_ms IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_activation
+      ON vault_browse_index_v1(partition, valid_from_ms)
+      WHERE eligible_active = 0 AND lifecycle = 'active' AND valid_from_ms IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS vault_browse_tags_v1 (
+      partition TEXT NOT NULL,
+      tag TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      PRIMARY KEY (partition, tag, record_id)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_tags_record
+      ON vault_browse_tags_v1(partition, record_id);
+
+    CREATE TABLE IF NOT EXISTS vault_browse_meta_v1 (
+      partition TEXT PRIMARY KEY,
+      issues_json TEXT NOT NULL DEFAULT '[]',
+      synced_ms INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+  `);
 }
 /**
  * Idempotently create the rebuildable Explore graph projection tables. These are

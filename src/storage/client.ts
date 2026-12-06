@@ -1,4 +1,10 @@
 import type { AnchorTargetInfo, EvidenceAnchorRow } from "../evidence/anchor.js";
+import type {
+  VaultBrowseQueryInput,
+  VaultBrowseQueryResult,
+  VaultRecentQueryInput,
+  VaultRecentQueryResult,
+} from "./browse-store.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
 import type {
@@ -283,6 +289,20 @@ export class StorageClient implements StoreClientLike {
     return this.callWithAccess("records", access, { input });
   }
 
+  browseRecords(
+    access: VaultStorageAccess,
+    input?: VaultBrowseQueryInput,
+  ): Promise<VaultBrowseQueryResult> {
+    return this.callWithAccess("browseRecords", access, { input });
+  }
+
+  listRecentRecords(
+    access: VaultStorageAccess,
+    input: VaultRecentQueryInput,
+  ): Promise<VaultRecentQueryResult> {
+    return this.callWithAccess("listRecentRecords", access, { input });
+  }
+
   connections(
     access: VaultStorageAccess,
     input: ConnectionsQueryInput,
@@ -403,7 +423,7 @@ export class StorageClient implements StoreClientLike {
 
   listEvidenceAnchors(
     access: VaultStorageAccess,
-    opts?: { recordId?: string },
+    opts?: { recordId?: string; recordIds?: readonly string[] },
   ): Promise<EvidenceAnchorRow[]> {
     return this.callWithAccess("listEvidenceAnchors", access, { opts });
   }

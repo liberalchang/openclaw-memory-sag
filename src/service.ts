@@ -54,6 +54,11 @@ import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
 import { createMemorySagProviderRuntime } from "./memory/provider.js";
 import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
+import {
+  decodeRecentCursor,
+  encodeRecentCursor,
+  mergeSortedRecent,
+} from "./recent/cursor.js";
 import { createScorer, type Scorer } from "./retrieval/scorer.js";
 import { isSchedulable, parseCron } from "./scribes/cron.js";
 import { SCRIBE_SKILL_RPC } from "./scribes/skills.js";
@@ -68,7 +73,6 @@ import type { StoreRuntime } from "./stores/runtime.js";
 import { Stores, type StoresChangedEvent } from "./stores/stores.js";
 import { projectLeanToolResult } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
-import { loadEffectiveOntology, type Ontology } from "./vault/ontology.js";
 import type { ScanIssue } from "./vault/scanner.js";
 import { bundledOntologyView } from "./ontology/view.js";
 import { toRememberInput } from "./vault/structured-ops.js";
@@ -297,16 +301,6 @@ function resolveWikilinkTargets(
   return out;
 }
 
-function buildPrimitiveMap(ontology: Ontology | null): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const def of ontology?.definitions ?? []) {
-    if (def.kind === "page" && def.primitive) {
-      map.set(def.name, def.primitive);
-    }
-  }
-  return map;
-}
-
 /**
  * Project lifecycle replacement/merge chain metadata into optional list-summary fields.
  * Malformed metadata is ignored so existing summaries stay byte-identical when absent.
@@ -499,11 +493,14 @@ export function buildRecordsDetailOutput(
     limit: number;
     facets: ContractOutput<"records_detail">["facets"];
     issues: ScanIssue[];
+    /** When true, `entries` is already the current page (skip the `.slice()`). */
+    preSliced?: boolean;
+    /** Exact total matching the filters, when the caller paginated in SQL. */
+    total?: number;
   },
 ): ContractOutput<"records_detail"> {
   const byRecord = anchorsByRecord(anchors);
-  const page = entries
-    .slice(meta.offset, meta.offset + meta.limit)
+  const page = (meta.preSliced ? [...entries] : entries.slice(meta.offset, meta.offset + meta.limit))
     .map(({ record, primitive }) => {
       const recordId = typeof record.id === "string" ? record.id : "";
       const warnings = budgetAnchorWarnings(
@@ -518,14 +515,14 @@ export function buildRecordsDetailOutput(
         ...(warnings.length > 0 ? { anchorWarnings: warnings } : {}),
       };
     });
+  const total = meta.total ?? entries.length;
   const admitted = admitRowsWithinBudget(page, (rows) => ({
     initialized: true,
     vaultId: meta.vaultId,
     records: rows,
-    total: entries.length,
+    total,
     offset: meta.offset,
-    nextOffset:
-      meta.offset + rows.length < entries.length ? meta.offset + rows.length : null,
+    nextOffset: meta.offset + rows.length < total ? meta.offset + rows.length : null,
     facets: meta.facets,
     issues: meta.issues.slice(0, FEATURE_BUDGET.maxListIssues),
   }));
@@ -1546,14 +1543,22 @@ export function createMemorySagService(
 
     async records(input, context) {
       const access = await resolveContextAccess(context, { write: false });
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
       const limit = Math.max(
         1,
         Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecordsLimit)),
       );
       const res = await runOnStore(access, async (client, pinned) => {
-        const out = await client.records(pinned, { ...input, limit });
-        const anchors = await client.listEvidenceAnchors(pinned);
-        return buildRecordsListOutput(out.records, anchors, out);
+        const out = await client.browseRecords(pinned, { ...input, offset, limit });
+        const anchors = await client.listEvidenceAnchors(pinned, {
+          recordIds: out.records.map((record) => record.id),
+        });
+        return buildRecordsListOutput(out.records, anchors, {
+          total: out.total,
+          offset: out.offset,
+          facets: { kinds: out.facets.kinds, origins: out.facets.origins },
+          issues: out.issues,
+        });
       });
       return maybeProject(context, "records", res);
     },
@@ -1628,7 +1633,12 @@ export function createMemorySagService(
     async library_list(input, context) {
       const access = await resolveContextAccess(context, { write: false });
       requireLibraryRead(access);
-      const allFiles = await libraryClient.listFiles(
+      const offset = Math.max(0, Math.floor(input.offset ?? 0));
+      const limit = Math.max(
+        1,
+        Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)),
+      );
+      const { files: page, total } = await libraryClient.listFilesPage(
         {
           storeKey: access.storeKey,
           agentId: access.agentId,
@@ -1636,15 +1646,12 @@ export function createMemorySagService(
           parseStatus: input.parseStatus,
           rootId: input.rootId,
           canReadLibrary: true,
+          orderBy: "path",
+          offset,
+          limit,
         },
         access.assertCurrent,
       );
-      const offset = Math.max(0, Math.floor(input.offset ?? 0));
-      const limit = Math.max(
-        1,
-        Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)),
-      );
-      const page = allFiles.slice(offset, offset + limit);
       const mountedRoots = currentConfig.library.mountedRoots
         .filter((r) => {
           if (r.stores && r.stores.length > 0 && !r.stores.includes(access.storeKey)) return false;
@@ -1658,12 +1665,17 @@ export function createMemorySagService(
           reachable: existsSync(r.path),
         }));
 
-      const admitted = admitRowsWithinBudget(page, (rows) => ({
+      // `recentAt` is an internal recent-sort key; keep the library_list output contract unchanged.
+      const visiblePage = page.map((file) => {
+        const { recentAt: _recentAt, ...rest } = file;
+        return rest;
+      });
+      const admitted = admitRowsWithinBudget(visiblePage, (rows) => ({
         files: rows,
         mountedRoots,
-        total: allFiles.length,
+        total,
         offset,
-        nextOffset: offset + rows.length < allFiles.length ? offset + rows.length : null,
+        nextOffset: offset + rows.length < total ? offset + rows.length : null,
       }));
       return maybeProject(context, "library_list", admitted.payload);
     },
@@ -2645,69 +2657,213 @@ export function createMemorySagService(
     // =========================================================================
 
     async recent(input, context) {
+      type RecentItem = ContractOutput<"recent">["items"][number];
       const access = await resolveContextAccess(context, {
         write: false,
         operatorAgentId: input.agentId,
       });
-      const offset = Math.max(0, Math.floor(input.offset ?? (input.cursor ? Number(input.cursor) || 0 : 0)));
+      const parsed = decodeRecentCursor(input.cursor);
       const limit = Math.max(
         1,
         Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? FEATURE_BUDGET.defaultRecentLimit)),
       );
-      const items: ContractOutput<"recent">["items"] = [];
-      let vaultId: string | null = null;
+      const take = limit + 1;
       const initialized = await checkStoreExists(access.storeKey);
+      const vaultActive = initialized;
+      const libraryActive = input.includeLibrary !== false && access.canReadLibrary;
 
-      if (initialized) {
-        const vaultData = await runOnStore(access, async (client, pinned) => {
-          const [st, recRes, anchors] = await Promise.all([
-            client.status(pinned),
-            client.records(pinned, { lifecycle: "active", limit: 100 }),
-            client.listEvidenceAnchors(pinned),
-          ]);
-          return { st, recRes, anchors };
-        });
-        vaultId = vaultData.st.vaultId;
-        const warnIds = new Set(
-          vaultData.anchors
-            .filter((a) => a.state === "missing" || a.state === "unverified")
-            .map((a) => a.recordId)
-            .filter(Boolean),
-        );
-        for (const r of vaultData.recRes.records) {
-          items.push({
-            id: r.id,
-            sourceKind: "vault",
-            kind: r.kind,
-            type: r.type,
-            title: truncateTitle(r.title),
-            at: r.metadata.updated_at,
-            path: r.path,
-            revision: r.revision,
-            hasEvidenceWarning: warnIds.has(r.id),
-          });
+      type PageOpts = {
+        limit: number;
+        offset: number;
+        beforeAt?: string;
+        beforeId?: string;
+        beforeIdInclusive?: boolean;
+      };
+
+      const fetchVault = async (
+        opts: PageOpts,
+      ): Promise<{ items: RecentItem[]; total: number; vaultId: string | null }> => {
+        if (!vaultActive) {
+          return { items: [], total: 0, vaultId: null };
         }
-      }
+        return runOnStore(access, async (client, pinned, store) => {
+          const res = await client.listRecentRecords(pinned, {
+            limit: opts.limit,
+            offset: opts.offset,
+            includeTotal: true,
+            ...(opts.beforeAt !== undefined ? { beforeAt: opts.beforeAt } : {}),
+            ...(opts.beforeId !== undefined ? { beforeId: opts.beforeId } : {}),
+            ...(opts.beforeIdInclusive !== undefined
+              ? { beforeIdInclusive: opts.beforeIdInclusive }
+              : {}),
+          });
+          const items = res.items.map(
+            (r): RecentItem => ({
+              id: r.id,
+              sourceKind: "vault",
+              kind: r.kind,
+              type: r.type,
+              title: truncateTitle(r.title),
+              at: r.updatedAt,
+              path: r.path,
+              revision: r.revision,
+            }),
+          );
+          return { items, total: res.total, vaultId: store.vaultId };
+        });
+      };
 
-      if (input.includeLibrary !== false && access.canReadLibrary) {
-        const files = await libraryClient.listFiles(
-          { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
+      const fetchLibrary = async (
+        opts: PageOpts,
+      ): Promise<{ items: RecentItem[]; total: number }> => {
+        if (!libraryActive) {
+          return { items: [], total: 0 };
+        }
+        const res = await libraryClient.listFilesPage(
+          {
+            storeKey: access.storeKey,
+            agentId: access.agentId,
+            canReadLibrary: true,
+            orderBy: "recent",
+            offset: opts.offset,
+            limit: opts.limit,
+            includeTotal: true,
+            ...(opts.beforeAt !== undefined ? { beforeAt: opts.beforeAt } : {}),
+            ...(opts.beforeId !== undefined ? { beforeId: opts.beforeId } : {}),
+            ...(opts.beforeIdInclusive !== undefined
+              ? { beforeIdInclusive: opts.beforeIdInclusive }
+              : {}),
+          },
           access.assertCurrent,
         );
-        for (const f of files) {
-          items.push({
+        const items = res.files.map(
+          (f): RecentItem => ({
             id: f.fileId,
             sourceKind: "library",
             title: truncateTitle(f.filename),
-            at: f.indexedAt ?? f.uploadedAt ?? new Date(f.mtimeMs).toISOString(),
+            at: f.recentAt,
             path: f.relPath,
             sha256: f.sha256,
             parseStatus: f.parseStatus,
-          });
+          }),
+        );
+        return { items, total: res.total };
+      };
+
+      let effectiveOffset: number;
+      let vaultTotal = 0;
+      let libraryTotal = 0;
+      let vaultId: string | null = null;
+      let merged: RecentItem[];
+
+      if (parsed.kind === "keyset") {
+        // Path A: keyset continuation. Continue strictly after the cursor row in its own source,
+        // and inclusively in the other source only when the cursor came from Library (which sorts
+        // before Vault at an identical `(at, id)`).
+        const cursor = parsed.cursor;
+        effectiveOffset = Math.max(0, Math.floor(input.offset ?? cursor.offset ?? 0));
+        const [v, l] = await Promise.all([
+          fetchVault({
+            limit: take,
+            offset: 0,
+            beforeAt: cursor.at,
+            beforeId: cursor.id,
+            beforeIdInclusive: cursor.sourceKind === "library",
+          }),
+          fetchLibrary({
+            limit: take,
+            offset: 0,
+            beforeAt: cursor.at,
+            beforeId: cursor.id,
+            beforeIdInclusive: false,
+          }),
+        ]);
+        vaultTotal = v.total;
+        libraryTotal = l.total;
+        vaultId = v.vaultId;
+        merged = mergeSortedRecent(v.items, l.items, take);
+      } else {
+        // Path B: no keyset — home page, legacy numeric cursor, or "previous page" offset jump.
+        effectiveOffset = Math.max(
+          0,
+          Math.floor(input.offset ?? (parsed.kind === "legacy-offset" ? parsed.offset : 0)),
+        );
+        if (vaultActive && libraryActive) {
+          const fetchLimit = effectiveOffset + take;
+          const [v, l] = await Promise.all([
+            fetchVault({ limit: fetchLimit, offset: 0 }),
+            fetchLibrary({ limit: fetchLimit, offset: 0 }),
+          ]);
+          vaultTotal = v.total;
+          libraryTotal = l.total;
+          vaultId = v.vaultId;
+          const combined = mergeSortedRecent(v.items, l.items, fetchLimit);
+          merged = combined.slice(effectiveOffset, effectiveOffset + take);
+        } else if (vaultActive) {
+          const v = await fetchVault({ limit: take, offset: effectiveOffset });
+          vaultTotal = v.total;
+          vaultId = v.vaultId;
+          merged = v.items;
+        } else if (libraryActive) {
+          const l = await fetchLibrary({ limit: take, offset: effectiveOffset });
+          libraryTotal = l.total;
+          merged = l.items;
+        } else {
+          merged = [];
         }
       }
 
-      return buildRecentOutput(items, { initialized, vaultId, offset, limit });
+      const pageCandidates = merged.slice(0, limit);
+      const hasMoreAfterPage = merged.length > limit;
+
+      // Fetch warning badges only for the Vault records on this page (≤ limit ≤ 200 IDs).
+      const pageVaultIds = pageCandidates
+        .filter((item) => item.sourceKind === "vault")
+        .map((item) => item.id);
+      let warnIds = new Set<string>();
+      if (vaultActive && pageVaultIds.length > 0) {
+        const anchors = await runOnStore(access, (client, pinned) =>
+          client.listEvidenceAnchors(pinned, { recordIds: pageVaultIds }),
+        );
+        warnIds = new Set(
+          anchors
+            .filter((a) => a.state === "missing" || a.state === "unverified")
+            .map((a) => a.recordId)
+            .filter((id): id is string => Boolean(id)),
+        );
+      }
+      for (const item of pageCandidates) {
+        if (item.sourceKind === "vault") {
+          item.hasEvidenceWarning = warnIds.has(item.id);
+        }
+      }
+
+      const total = vaultTotal + libraryTotal;
+      const admitted = admitRowsWithinBudget(pageCandidates, (rows) => {
+        const hasMore = hasMoreAfterPage || rows.length < pageCandidates.length;
+        const nextOffset = hasMore ? effectiveOffset + rows.length : null;
+        const last = rows.at(-1);
+        const nextCursor =
+          hasMore && last
+            ? encodeRecentCursor({
+                v: 1,
+                at: last.at,
+                sourceKind: last.sourceKind,
+                id: last.id,
+                offset: nextOffset!,
+              })
+            : null;
+        return {
+          initialized,
+          vaultId,
+          items: rows,
+          total,
+          offset: effectiveOffset,
+          nextOffset,
+          nextCursor,
+        };
+      });
+      return admitted.payload;
     },
 
     async records_detail(input, context) {
@@ -2736,48 +2892,34 @@ export function createMemorySagService(
       }
 
       return runOnStore(access, async (client, pinned, store) => {
-        const [recRes, anchors, ontInfo] = await Promise.all([
-          client.records(pinned, {
-            kind: input.kind,
-            type: input.type,
-            tag: input.tag,
-            query: input.query,
-            assertionOrigin: input.assertionOrigin,
-            lifecycle: input.lifecycle,
-            historical: input.historical,
-            offset: 0,
-            limit: 1000,
-          }),
-          client.listEvidenceAnchors(pinned),
-          loadEffectiveOntology(path.join(store.vaultDir, partitionKey(pinned.scope))).catch(() => null),
-        ]);
-
-        const primitiveMap = buildPrimitiveMap(ontInfo?.ontology ?? null);
-        const primitivesFacet: Record<string, number> = {};
-        const entries = recRes.records
-          .map((record) => {
-            const primitive =
-              record.kind === "page"
-                ? (primitiveMap.get(record.type) ?? "concept")
-                : record.kind === "claim"
-                  ? "annotation"
-                  : "concept";
-            primitivesFacet[primitive] = (primitivesFacet[primitive] ?? 0) + 1;
-            return { record, primitive };
-          })
-          .filter((entry) => !input.primitive || entry.primitive === input.primitive);
-
-        return buildRecordsDetailOutput(entries, anchors, {
-          vaultId: store.vaultId,
+        const out = await client.browseRecords(pinned, {
+          kind: input.kind,
+          type: input.type,
+          primitive: input.primitive,
+          tag: input.tag,
+          query: input.query,
+          assertionOrigin: input.assertionOrigin,
+          lifecycle: input.lifecycle,
+          historical: input.historical,
           offset,
           limit,
-          facets: {
-            kinds: recRes.facets.kinds,
-            origins: recRes.facets.origins,
-            primitives: primitivesFacet,
-          },
-          issues: recRes.issues,
         });
+        const anchors = await client.listEvidenceAnchors(pinned, {
+          recordIds: out.records.map((record) => record.id),
+        });
+        return buildRecordsDetailOutput(
+          out.records.map((record) => ({ record, primitive: record.primitive })),
+          anchors,
+          {
+            vaultId: store.vaultId,
+            offset,
+            limit,
+            preSliced: true,
+            total: out.total,
+            facets: out.facets,
+            issues: out.issues,
+          },
+        );
       });
     },
 

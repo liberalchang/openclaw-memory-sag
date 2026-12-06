@@ -129,7 +129,7 @@ export function readLocation(
     since: cleanText(pickParam(params, "since"), 64),
     until: cleanText(pickParam(params, "until"), 64),
     timeField,
-    cursor: cleanText(pickParam(params, "cursor"), 64),
+    cursor: cleanText(pickParam(params, "cursor"), 512),
   };
 }
 

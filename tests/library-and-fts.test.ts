@@ -5,9 +5,14 @@ import { zipSync, strToU8 } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { resolveFeaturePrincipal } from "../src/access.js";
 import { relocateAnchor } from "../src/evidence/anchor.js";
-import { openVerifiedDatabase, tableExists } from "../src/host-compat/sqlite.js";
+import {
+  ensureDatabaseSchema,
+  openVerifiedDatabase,
+  tableExists,
+  tableHasColumn,
+} from "../src/host-compat/sqlite.js";
 import { LibraryClient } from "../src/library/client.js";
-import { ensureLibrarySchema } from "../src/library/schema.js";
+import { LIBRARY_SCHEMA, ensureLibrarySchema } from "../src/library/schema.js";
 import { LibraryStorage } from "../src/library/storage.js";
 import { StorageClient } from "../src/storage/client.js";
 import { StorageHost } from "../src/storage/host.js";
@@ -404,6 +409,16 @@ describe("Shared Library pool, mount scanning, and Contentless FTS5", () => {
       await expect(libraryClient.listFiles({ storeKey: "default" })).rejects.toThrow(
         /denied|canReadLibrary/i,
       );
+      await expect(libraryClient.listFilesPage({ storeKey: "default" })).rejects.toThrow(
+        /denied|canReadLibrary/i,
+      );
+      const paged = await libraryClient.listFilesPage({
+        storeKey: "default",
+        canReadLibrary: true,
+        orderBy: "recent",
+      });
+      expect(paged.total).toBeGreaterThan(0);
+      expect(paged.files.some((f) => f.filename === "agv-guide.md")).toBe(true);
 
       // Scanned PDF (needs_ocr) + corrupt Office ZIP must not crash LibraryWorker
       const minimalPdf = Buffer.from(
@@ -816,4 +831,374 @@ describe("Shared Library pool, mount scanning, and Contentless FTS5", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it("idempotently migrates a v1 library.sqlite, backfilling first_chunk_id and recent_at", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-lib-migrate-"));
+    const db = openVerifiedDatabase(path.join(dir, "library.sqlite"));
+    try {
+      ensureDatabaseSchema(db, LIBRARY_SCHEMA);
+      expect(tableHasColumn(db, "library_files", "first_chunk_id")).toBe(false);
+      expect(tableHasColumn(db, "library_files", "recent_at")).toBe(false);
+
+      const insert = db.prepare(
+        `INSERT INTO library_files (
+          file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
+          size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status,
+          page_count, issue, dirty, uploaded_by, uploaded_at, indexed_at, updated_ms
+        ) VALUES (?, 'upload', '', ?, ?, ?, 'text/plain', 'text', 10, ?, ?, '[]', '[]', ?, NULL, NULL, 0, NULL, NULL, ?, 0)`,
+      );
+      const mtimeMs = 1_764_000_000_123;
+      insert.run("f-indexed", "indexed.md", "/p/indexed.md", "indexed.md", mtimeMs, "a".repeat(64), "ready", "2026-12-04T00:00:00.000Z");
+      insert.run("f-mtime", "mtime.md", "/p/mtime.md", "mtime.md", mtimeMs, "b".repeat(64), "ready", null);
+      insert.run("f-nochunk", "nochunk.md", "/p/nochunk.md", "nochunk.md", mtimeMs, "c".repeat(64), "needs_ocr", null);
+
+      const insertChunk = db.prepare(
+        `INSERT INTO library_chunks (
+          chunk_id, partition, source_kind, source_id, title, aliases, heading,
+          start_line, end_line, spans_json, source_hash, updated_ms, ordinal, start_byte, end_byte
+        ) VALUES (?, 'library', 'library', ?, ?, '', '', 1, 1, '{}', ?, 0, ?, 0, 1)`,
+      );
+      // Insert ordinal 1 before ordinal 0 to prove the backfill orders by ordinal.
+      insertChunk.run("f-indexed::1", "f-indexed", "indexed.md", "a".repeat(64), 1);
+      insertChunk.run("f-indexed::0", "f-indexed", "indexed.md", "a".repeat(64), 0);
+
+      ensureLibrarySchema(db);
+      expect(tableHasColumn(db, "library_files", "first_chunk_id")).toBe(true);
+      expect(tableHasColumn(db, "library_files", "recent_at")).toBe(true);
+
+      const row = (id: string) =>
+        db
+          .prepare("SELECT first_chunk_id, recent_at FROM library_files WHERE file_id = ?")
+          .get(id) as { first_chunk_id: string | null; recent_at: string | null };
+
+      expect(row("f-indexed").first_chunk_id).toBe("f-indexed::0");
+      expect(row("f-indexed").recent_at).toBe("2026-12-04T00:00:00.000Z");
+      expect(row("f-mtime").first_chunk_id).toBeNull();
+      expect(row("f-mtime").recent_at).toBe(new Date(mtimeMs).toISOString());
+      expect(row("f-nochunk").first_chunk_id).toBeNull();
+
+      // Version stays at 1 and a second open is a no-op.
+      expect(
+        (db.prepare("SELECT version FROM sag_schema WHERE store = 'library'").get() as {
+          version: number;
+        }).version,
+      ).toBe(1);
+      ensureLibrarySchema(db);
+      expect(row("f-indexed").first_chunk_id).toBe("f-indexed::0");
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pages library files with SQL ACL, path/recent ordering, keyset cursors, and fail-closed access", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-lib-page-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const db = openVerifiedDatabase(path.join(stateDir, "library.sqlite"));
+    ensureLibrarySchema(db);
+    const lib = new LibraryStorage({
+      libraryRoot: path.join(stateDir, "library"),
+      db,
+      stateDir,
+    });
+
+    try {
+      const insert = db.prepare(
+        `INSERT INTO library_files (
+          file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
+          size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status,
+          page_count, issue, dirty, uploaded_by, uploaded_at, indexed_at,
+          first_chunk_id, recent_at, updated_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, 'text/plain', 'text', 10, 0, ?, ?, ?, ?, NULL, NULL, 0, NULL, NULL, ?, ?, ?, 0)`,
+      );
+      const seed = (input: {
+        id: string;
+        origin: "upload" | "mounted";
+        rootId: string;
+        stores: string;
+        agents: string;
+        parseStatus: string;
+        recentAt: string;
+        firstChunkId: string | null;
+      }) => {
+        insert.run(
+          input.id,
+          input.origin,
+          input.rootId,
+          `${input.id}.md`,
+          `/p/${input.id}.md`,
+          `${input.id}.md`,
+          "a".repeat(64),
+          input.stores,
+          input.agents,
+          input.parseStatus,
+          "2026-12-05T00:00:00.000Z",
+          input.firstChunkId,
+          input.recentAt,
+        );
+      };
+      seed({ id: "file-a", origin: "upload", rootId: "", stores: "[]", agents: "[]", parseStatus: "ready", recentAt: "2026-12-05T00:00:03.000Z", firstChunkId: "file-a::0" });
+      seed({ id: "file-b", origin: "upload", rootId: "", stores: '["code"]', agents: "[]", parseStatus: "ready", recentAt: "2026-12-05T00:00:02.000Z", firstChunkId: "file-b::0" });
+      seed({ id: "file-c", origin: "mounted", rootId: "r1", stores: "[]", agents: '["main"]', parseStatus: "ready", recentAt: "2026-12-05T00:00:01.000Z", firstChunkId: "file-c::0" });
+      seed({ id: "file-d", origin: "mounted", rootId: "r1", stores: '["other"]', agents: "[]", parseStatus: "ready", recentAt: "2026-12-05T00:00:00.000Z", firstChunkId: "file-d::0" });
+      seed({ id: "file-e", origin: "upload", rootId: "", stores: "[]", agents: "[]", parseStatus: "needs_ocr", recentAt: "2026-12-05T00:00:00.000Z", firstChunkId: null });
+      seed({ id: "file-f", origin: "upload", rootId: "", stores: "not-json", agents: "[]", parseStatus: "ready", recentAt: "2026-12-05T00:00:00.000Z", firstChunkId: "file-f::0" });
+
+      const ids = (result: { files: Array<{ fileId: string }> }) =>
+        result.files.map((file) => file.fileId);
+
+      // Fail-closed on both omitted and false ACL.
+      expect(() => lib.listFilesPage()).toThrow(/denied|canReadLibrary/i);
+      expect(() => lib.listFilesPage({ canReadLibrary: false })).toThrow(/denied|canReadLibrary/i);
+
+      // Path ordering + ACL: invalid JSON is treated as an empty (visible) list; "other" store excluded.
+      const all = lib.listFilesPage({ canReadLibrary: true });
+      expect(all.total).toBe(6);
+      const visibleToCodeMain = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        orderBy: "path",
+      });
+      expect(visibleToCodeMain.total).toBe(5);
+      expect(ids(visibleToCodeMain)).toEqual(["file-c", "file-a", "file-b", "file-e", "file-f"]);
+
+      expect(ids(lib.listFilesPage({ storeKey: "other", canReadLibrary: true }))).toEqual([
+        "file-c",
+        "file-d",
+        "file-a",
+        "file-e",
+        "file-f",
+      ]);
+      expect(ids(lib.listFilesPage({ agentId: "main", canReadLibrary: true }))).toEqual([
+        "file-c",
+        "file-d",
+        "file-a",
+        "file-b",
+        "file-e",
+        "file-f",
+      ]);
+      expect(ids(lib.listFilesPage({ agentId: "nobody", canReadLibrary: true }))).toEqual([
+        "file-d",
+        "file-a",
+        "file-b",
+        "file-e",
+        "file-f",
+      ]);
+      expect(
+        ids(lib.listFilesPage({ storeKey: "code", canReadLibrary: true })),
+      ).toEqual(["file-c", "file-a", "file-b", "file-e", "file-f"]);
+
+      // Field filters.
+      expect(ids(lib.listFilesPage({ origin: "mounted", canReadLibrary: true }))).toEqual([
+        "file-c",
+        "file-d",
+      ]);
+      expect(ids(lib.listFilesPage({ rootId: "r1", canReadLibrary: true }))).toEqual([
+        "file-c",
+        "file-d",
+      ]);
+      const needsOcr = lib.listFilesPage({ parseStatus: "needs_ocr", canReadLibrary: true });
+      expect(ids(needsOcr)).toEqual(["file-e"]);
+      expect(needsOcr.files[0]!.firstChunkId).toBeNull();
+
+      // LIMIT/OFFSET over path order.
+      expect(
+        ids(lib.listFilesPage({ storeKey: "code", agentId: "main", canReadLibrary: true, limit: 2 })),
+      ).toEqual(["file-c", "file-a"]);
+      expect(
+        ids(
+          lib.listFilesPage({
+            storeKey: "code",
+            agentId: "main",
+            canReadLibrary: true,
+            limit: 2,
+            offset: 2,
+          }),
+        ),
+      ).toEqual(["file-b", "file-e"]);
+      const lastPage = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        limit: 2,
+        offset: 4,
+      });
+      expect(ids(lastPage)).toEqual(["file-f"]);
+      expect(lastPage.total).toBe(5);
+
+      // Recent ordering.
+      const recent = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        orderBy: "recent",
+      });
+      expect(ids(recent)).toEqual(["file-a", "file-b", "file-c", "file-e", "file-f"]);
+
+      // Keyset continuation with the double seek lands on exactly the same sequence.
+      const page1 = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        orderBy: "recent",
+        limit: 2,
+      });
+      expect(ids(page1)).toEqual(["file-a", "file-b"]);
+      const page2 = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        orderBy: "recent",
+        limit: 2,
+        beforeAt: "2026-12-05T00:00:02.000Z",
+        beforeId: "file-b",
+      });
+      expect(ids(page2)).toEqual(["file-c", "file-e"]);
+      const page3 = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        orderBy: "recent",
+        limit: 2,
+        beforeAt: "2026-12-05T00:00:00.000Z",
+        beforeId: "file-e",
+      });
+      expect(ids(page3)).toEqual(["file-f"]);
+      const page4 = lib.listFilesPage({
+        storeKey: "code",
+        agentId: "main",
+        canReadLibrary: true,
+        orderBy: "recent",
+        limit: 2,
+        beforeAt: "2026-12-05T00:00:00.000Z",
+        beforeId: "file-f",
+      });
+      expect(ids(page4)).toEqual([]);
+      expect(page4.total).toBe(5);
+
+      // Same-timestamp tie-break: inclusive re-includes file-e, exclusive skips it.
+      expect(
+        ids(
+          lib.listFilesPage({
+            storeKey: "code",
+            agentId: "main",
+            canReadLibrary: true,
+            orderBy: "recent",
+            limit: 5,
+            beforeAt: "2026-12-05T00:00:00.000Z",
+            beforeId: "file-e",
+            beforeIdInclusive: true,
+          }),
+        ),
+      ).toEqual(["file-e", "file-f"]);
+      expect(
+        ids(
+          lib.listFilesPage({
+            storeKey: "code",
+            agentId: "main",
+            canReadLibrary: true,
+            orderBy: "recent",
+            limit: 5,
+            beforeAt: "2026-12-05T00:00:00.000Z",
+            beforeId: "file-e",
+          }),
+        ),
+      ).toEqual(["file-f"]);
+
+      // beforeAt without beforeId.
+      expect(
+        ids(
+          lib.listFilesPage({
+            storeKey: "code",
+            agentId: "main",
+            canReadLibrary: true,
+            orderBy: "recent",
+            limit: 5,
+            beforeAt: "2026-12-05T00:00:01.000Z",
+          }),
+        ),
+      ).toEqual(["file-e", "file-f"]);
+
+      // The keyset seek uses the dedicated recent index.
+      const plan = db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT f.* FROM library_files f WHERE f.recent_at < ? ORDER BY f.recent_at DESC, f.file_id ASC LIMIT 10",
+        )
+        .all("2026-12-05T00:00:00.000Z") as Array<{ detail: string }>;
+      expect(plan.some((step) => step.detail.includes("idx_library_files_recent"))).toBe(true);
+
+      // persistPreparedDocument maintains both columns; zero-chunk documents stay null.
+      const uploaded = await lib.uploadBuffer({
+        filename: "real.md",
+        buffer: Buffer.from("安全急停阈值 50 毫秒", "utf8"),
+        canReadLibrary: true,
+      });
+      const uploadedRow = db
+        .prepare("SELECT first_chunk_id, recent_at, indexed_at FROM library_files WHERE file_id = ?")
+        .get(uploaded.fileId) as {
+        first_chunk_id: string | null;
+        recent_at: string | null;
+        indexed_at: string | null;
+      };
+      expect(uploadedRow.first_chunk_id).toBe(`${uploaded.fileId}::0`);
+      expect(uploadedRow.recent_at).toBe(uploadedRow.indexed_at);
+      expect(uploadedRow.recent_at).not.toBeNull();
+
+      const broken = await lib.uploadBuffer({
+        filename: "broken.xlsx",
+        buffer: Buffer.from("not-a-zip"),
+        canReadLibrary: true,
+      });
+      expect(broken.parseStatus).toBe("error");
+      expect(broken.firstChunkId).toBeNull();
+
+      await lib.deleteUpload(uploaded.fileId, { canReadLibrary: true });
+      expect(
+        lib.listFilesPage({ canReadLibrary: true }).files.some((f) => f.fileId === uploaded.fileId),
+      ).toBe(false);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("returns a full 201-file internal page instead of truncating at the display row cap", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-lib-201-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const db = openVerifiedDatabase(path.join(stateDir, "library.sqlite"));
+    ensureLibrarySchema(db);
+    const lib = new LibraryStorage({
+      libraryRoot: path.join(stateDir, "library"),
+      db,
+      stateDir,
+    });
+    try {
+      const insert = db.prepare(
+        `INSERT INTO library_files (
+          file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
+          size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status,
+          page_count, issue, dirty, uploaded_by, uploaded_at, indexed_at,
+          first_chunk_id, recent_at, updated_ms
+        ) VALUES (?, 'upload', '', ?, ?, ?, 'text/plain', 'text', 10, 0, ?, '[]', '[]', 'ready',
+          NULL, NULL, 0, NULL, NULL, NULL, NULL, ?, 0)`,
+      );
+      const recentAt = "2026-12-05T00:00:00.000Z";
+      db.exec("BEGIN IMMEDIATE");
+      for (let i = 0; i < 201; i += 1) {
+        const id = `file-${String(i).padStart(3, "0")}`;
+        insert.run(id, `${id}.md`, `/p/${id}.md`, `${id}.md`, "a".repeat(64), recentAt);
+      }
+      db.exec("COMMIT");
+
+      const page = lib.listFilesPage({ canReadLibrary: true, limit: 201 });
+      expect(page.files).toHaveLength(201);
+      expect(page.total).toBe(201);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

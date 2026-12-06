@@ -174,6 +174,7 @@ export type FederatedSearchDeps = {
     lookupCorpusTitles?: (access: VaultAccess, includeLibrary: boolean) => Promise<string[]> | string[];
     listEvidenceAnchors?: (access: VaultAccess, opts?: {
         recordId?: string;
+        recordIds?: readonly string[];
     }) => Promise<EvidenceAnchorRow[]>;
     getTotalChunks?: (access: VaultAccess, includeLibrary: boolean) => Promise<number>;
 };

@@ -75,10 +75,36 @@ export type LibraryFileSummary = {
     issue?: string;
     dirty: boolean;
     firstChunkId: string | null;
+    /** Exact SQL `recent_at` sort key; use this — never a JS re-derivation — for recent ordering. */
+    recentAt: string;
     uploadedBy?: string;
     uploadedAt?: string;
     indexedAt?: string;
 };
+export type LibraryFilesPageFilter = {
+    storeKey?: string;
+    agentId?: string;
+    origin?: "upload" | "mounted";
+    parseStatus?: string;
+    rootId?: string;
+    canReadLibrary?: boolean;
+    orderBy?: "path" | "recent";
+    offset?: number;
+    limit?: number;
+    /** Only with `orderBy: "recent"`: composite keyset upper bound on `recent_at`. */
+    beforeAt?: string;
+    beforeId?: string;
+    /** When true, use `file_id >= beforeId` at `recent_at = beforeAt`; otherwise `>`. */
+    beforeIdInclusive?: boolean;
+    /** Compute the exact ACL-filtered total (default true). */
+    includeTotal?: boolean;
+};
+export type LibraryFilesPageResult = {
+    files: LibraryFileSummary[];
+    total: number;
+};
+/** Internal safety cap for `listFilesPage`; display callers still clamp to `FEATURE_BUDGET`. */
+export declare const MAX_PAGE_FETCH_LIMIT = 100000;
 export type HydratedLibraryChunk = {
     chunkId: string;
     sourceKind: "library";
@@ -165,6 +191,12 @@ export declare class LibraryStorage {
         rootId?: string;
         canReadLibrary?: boolean;
     }): LibraryFileSummary[];
+    /**
+     * SQL-level paginated listing with ACL filtering, deterministic ordering, and optional
+     * `recent` keyset continuation. `total` is the exact ACL-filtered count.
+     */
+    listFilesPage(filter?: LibraryFilesPageFilter): LibraryFilesPageResult;
+    private fetchRecentPage;
     private getRootRealPath;
     private verifyAndReadDiskFile;
     private markFileDirty;

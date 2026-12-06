@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Check } from "typebox/value";
 import { contract } from "../src/contract.js";
-import { recordLifecycleFields, recordOutputFields } from "../src/service.js";
+import { recordLifecycleFields, recordOutputFields, buildRecordsDetailOutput } from "../src/service.js";
 import { projectLeanToolResult } from "../src/tool-results.js";
 
 const baseRecord = {
@@ -248,5 +248,42 @@ describe("records summary lifecycle chain fields", () => {
       issues: [],
     };
     expect(Check(contract.operations.records_detail.output, detail)).toBe(true);
+  });
+
+  it("keeps a pre-sliced detail page at a non-zero offset without re-slicing it", () => {
+    const entries = Array.from({ length: 50 }, (_, index) => ({
+      record: {
+        id: `rec-${index}`,
+        title: `Record ${index}`,
+        kind: "page" as const,
+        type: "concept",
+        path: `concepts/${index}.md`,
+        lifecycle: "active",
+        revision: 1,
+        hash: "d".repeat(64),
+        metadata: {
+          recorded_at: "2026-12-01T08:00:00.000Z",
+          updated_at: "2026-12-03T08:00:00.000Z",
+        },
+        body: `body ${index}`,
+      },
+      primitive: "concept",
+    }));
+    const output = buildRecordsDetailOutput(entries, [], {
+      vaultId: "v1",
+      offset: 1150,
+      limit: 50,
+      total: 1200,
+      preSliced: true,
+      facets: { kinds: { page: 1200 }, origins: {}, primitives: { concept: 1200 } },
+      issues: [],
+    });
+    // `preSliced` means `entries` is already the page; slicing again at offset 1150 would empty it.
+    expect(output.records).toHaveLength(50);
+    expect(output.records[0]!.id).toBe("rec-0");
+    expect(output.offset).toBe(1150);
+    expect(output.total).toBe(1200);
+    expect(output.nextOffset).toBeNull();
+    expect(Check(contract.operations.records_detail.output, output)).toBe(true);
   });
 });
