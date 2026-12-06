@@ -22,6 +22,8 @@ export const FEATURE_BUDGET = {
     maxExploreExpandDepth: 2,
     maxExploreEdges: 300,
     exploreLodThreshold: 64,
+    maxExploreEgoNodes: 30,
+    maxExploreEgoEdges: 60,
     // Explore edge shared-term budgets (keep 200 nodes + 300 edges under 4096)
     maxExploreCoarseEdgeTerms: 2,
     maxExploreExpandEdgeTerms: 4,

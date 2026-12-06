@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { runImmediateTx } from "../host-compat/sqlite.js";
+import { FEATURE_BUDGET } from "../feature-budget.js";
+import { vaultFtsTableNames } from "../storage/state-schema.js";
 import { buildCommunityEdges, detectExploreCommunities, } from "./community.js";
 import { buildExploreGraph, collectDocumentFrequency, resolveAdaptiveMinScore, resolveExploreMaxDfRatio, } from "./graph.js";
 export const VAULT_EXPLORE_TABLES = {
@@ -1329,6 +1331,364 @@ export function queryVaultPageSharedClaims(db, partition, pageA, pageB, limit = 
         return claim;
     });
     return { total, claims };
+}
+function readActiveEgoRecord(db, partition, recordId) {
+    return db
+        .prepare(`SELECT record_id, title, kind, record_type, updated_at, claim_kind
+       FROM vault_browse_index_v1
+       WHERE partition = ? AND record_id = ? AND eligible_active = 1 AND lifecycle = 'active'`)
+        .get(partition, recordId);
+}
+function readEgoSummaryTerms(db, partition, sourceId) {
+    const row = db
+        .prepare("SELECT summary_json FROM explore_summaries WHERE partition = ? AND source_id = ?")
+        .get(partition, sourceId);
+    return row ? parseWeightedTerms(row.summary_json) : [];
+}
+/**
+ * Tier 4 for an isolated claim: search the partition FTS with the claim's Top-4
+ * summary terms, then score candidates with the same TF-IDF builder used by the
+ * global graph. Never throws on a missing/malformed FTS index.
+ */
+function semanticEgoCandidates(db, partition, center, slots) {
+    const centerTerms = [...readEgoSummaryTerms(db, partition, center.record_id)]
+        .sort((a, b) => b.weight - a.weight || compareText(a.term, b.term))
+        .slice(0, 4);
+    if (centerTerms.length === 0 || slots <= 0) {
+        return [];
+    }
+    const fts = vaultFtsTableNames(partition).chunkFts;
+    const matchExpr = centerTerms
+        .map((term) => `"${term.term.replace(/"/g, '""')}"`)
+        .join(" OR ");
+    let sourceIds;
+    try {
+        const rows = db
+            .prepare(`SELECT DISTINCT c.source_id AS source_id
+         FROM "${fts}" JOIN chunks c ON c.rowid = "${fts}".rowid
+         WHERE "${fts}" MATCH ? AND c.partition = ? AND c.source_id <> ?
+         LIMIT ?`)
+            .all(matchExpr, partition, center.record_id, Math.max(slots * 4, 16));
+        sourceIds = rows.map((row) => row.source_id);
+    }
+    catch {
+        return [];
+    }
+    const inputs = [
+        {
+            id: center.record_id,
+            sourceKind: "vault",
+            title: center.title,
+            terms: centerTerms,
+        },
+    ];
+    const rowById = new Map();
+    for (const sourceId of sourceIds) {
+        if (rowById.has(sourceId))
+            continue;
+        const row = readActiveEgoRecord(db, partition, sourceId);
+        if (!row)
+            continue;
+        const terms = readEgoSummaryTerms(db, partition, sourceId);
+        if (terms.length === 0)
+            continue;
+        rowById.set(sourceId, row);
+        inputs.push({
+            id: sourceId,
+            sourceKind: "vault",
+            title: row.title,
+            terms,
+        });
+    }
+    if (inputs.length < 2) {
+        return [];
+    }
+    const graph = buildExploreGraph(inputs, {
+        minScore: 0,
+        maxNeighbors: Math.max(1, slots),
+        maxTerms: 4,
+    });
+    const best = new Map();
+    for (const edge of graph.edges) {
+        const otherId = edge.from === center.record_id ? edge.to : edge.to === center.record_id ? edge.from : null;
+        if (!otherId)
+            continue;
+        const row = rowById.get(otherId);
+        if (!row)
+            continue;
+        const existing = best.get(otherId);
+        if (!existing || edge.score > existing.score) {
+            best.set(otherId, {
+                row,
+                score: edge.score,
+                terms: edge.terms.slice(0, 4),
+                edgeKind: "semantic",
+            });
+        }
+    }
+    return [...best.values()]
+        .sort((a, b) => b.score - a.score || compareText(a.row.record_id, b.row.record_id))
+        .slice(0, slots);
+}
+/**
+ * O-5: one-hop ego graph around an active claim, assembled from index SQL only.
+ * Tiers: direct pages (claim_entity), explicit relations (claim_relation), shared
+ * pages (shared_pages), and semantic fallback for an isolated claim. The node
+ * list is hard-capped at `limit` (≤30) and induced edges at 60.
+ */
+export function queryVaultClaimEgo(db, partition, options) {
+    const empty = { nodes: [], edges: [], total: 0 };
+    const claimId = options.claimId;
+    if (!claimId)
+        return empty;
+    const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxExploreEgoNodes, Math.floor(options.limit ?? FEATURE_BUDGET.maxExploreEgoNodes)));
+    const center = readActiveEgoRecord(db, partition, claimId);
+    if (!center || center.kind !== "claim") {
+        return empty;
+    }
+    const slots = limit - 1;
+    const picked = [center];
+    const seen = new Set([center.record_id]);
+    const edges = [];
+    const candidates = [];
+    // Tier 1: direct pages, ordered by link-role priority then page id.
+    const tier1 = db
+        .prepare(`SELECT b.record_id AS record_id, b.title AS title, b.kind AS kind,
+              b.record_type AS record_type, b.updated_at AS updated_at,
+              b.claim_kind AS claim_kind, l.link_role AS link_role
+       FROM vault_page_claim_links_v1 l
+       JOIN vault_browse_index_v1 b
+         ON b.partition = l.partition AND b.record_id = l.page_id
+       WHERE l.partition = ? AND l.claim_id = ?
+         AND b.eligible_active = 1 AND b.lifecycle = 'active' AND b.kind = 'page'
+       ORDER BY CASE l.link_role
+                  WHEN 'source_page' THEN 0
+                  WHEN 'entity' THEN 1
+                  ELSE 2
+                END,
+                l.page_id ASC`)
+        .all(partition, claimId);
+    const tier1Pages = [];
+    for (const row of tier1) {
+        if (tier1Pages.includes(row.record_id))
+            continue;
+        tier1Pages.push(row.record_id);
+        if (seen.has(row.record_id) || picked.length > slots)
+            continue;
+        seen.add(row.record_id);
+        picked.push(row);
+        candidates.push({
+            row,
+            score: 1.0,
+            weight: 1,
+            terms: [],
+            edgeKind: "claim_entity",
+        });
+    }
+    // Tier 2: explicit claim relations, both directions.
+    const relationRows = db
+        .prepare(`SELECT from_claim_id, to_record_id, relation
+       FROM vault_claim_relations_v1
+       WHERE partition = ? AND (from_claim_id = ? OR to_record_id = ?)
+       ORDER BY relation ASC, from_claim_id ASC, to_record_id ASC`)
+        .all(partition, claimId, claimId);
+    for (const relation of relationRows) {
+        if (picked.length > slots)
+            break;
+        const otherId = relation.from_claim_id === claimId ? relation.to_record_id : relation.from_claim_id;
+        if (seen.has(otherId))
+            continue;
+        const row = readActiveEgoRecord(db, partition, otherId);
+        if (!row || row.kind !== "claim")
+            continue;
+        seen.add(otherId);
+        picked.push(row);
+        candidates.push({
+            row,
+            score: 0.9,
+            weight: 1,
+            relation: relation.relation,
+            terms: [],
+            edgeKind: "claim_relation",
+        });
+    }
+    // Tier 3: sibling claims sharing at least one page.
+    const tier3Slots = slots - candidates.length;
+    if (tier3Slots > 0) {
+        const tier3 = db
+            .prepare(`SELECT b.record_id AS record_id, b.title AS title, b.kind AS kind,
+                b.record_type AS record_type, b.updated_at AS updated_at,
+                b.claim_kind AS claim_kind,
+                COUNT(DISTINCT l1.page_id) AS shared
+         FROM vault_page_claim_links_v1 l1
+         JOIN vault_page_claim_links_v1 l2
+           ON l2.partition = l1.partition AND l2.page_id = l1.page_id
+         JOIN vault_browse_index_v1 b
+           ON b.partition = l2.partition AND b.record_id = l2.claim_id
+         WHERE l1.partition = ? AND l1.claim_id = ? AND l2.claim_id <> ?
+           AND b.eligible_active = 1 AND b.lifecycle = 'active' AND b.kind = 'claim'
+         GROUP BY l2.claim_id
+         ORDER BY shared DESC, b.updated_at DESC, l2.claim_id ASC
+         LIMIT ?`)
+            .all(partition, claimId, claimId, tier3Slots);
+        for (const row of tier3) {
+            if (picked.length > slots || seen.has(row.record_id))
+                continue;
+            const shared = Math.max(1, Number(row.shared));
+            seen.add(row.record_id);
+            picked.push(row);
+            candidates.push({
+                row,
+                score: round4(shared / (shared + 1)),
+                weight: shared,
+                terms: [],
+                edgeKind: "shared_pages",
+            });
+        }
+    }
+    // Tier 4: only when the claim has no structural neighbour at all.
+    if (candidates.length === 0 && slots > 0) {
+        for (const semantic of semanticEgoCandidates(db, partition, center, slots)) {
+            if (seen.has(semantic.row.record_id))
+                continue;
+            seen.add(semantic.row.record_id);
+            picked.push(semantic.row);
+            candidates.push(semantic);
+        }
+    }
+    for (const candidate of candidates) {
+        const from = candidate.edgeKind === "claim_relation" &&
+            candidate.relation !== undefined &&
+            db
+                .prepare(`SELECT 1 FROM vault_claim_relations_v1
+           WHERE partition = ? AND from_claim_id = ? AND to_record_id = ? AND relation = ?`)
+                .get(partition, candidate.row.record_id, claimId, candidate.relation) !== undefined
+            ? candidate.row.record_id
+            : claimId;
+        const to = from === claimId ? candidate.row.record_id : claimId;
+        edges.push({
+            from,
+            to,
+            score: candidate.score,
+            terms: candidate.terms,
+            edgeKind: candidate.edgeKind,
+            ...(candidate.weight !== undefined ? { weight: candidate.weight } : {}),
+            ...(candidate.relation !== undefined ? { relation: candidate.relation } : {}),
+        });
+    }
+    // Induced edges among the selected neighbours (never through the center).
+    const induced = [];
+    const starKeys = new Set(edges.map((edge) => `${edge.from}\u0000${edge.to}`));
+    const selectedIds = picked.map((row) => row.record_id);
+    const pageIds = picked.filter((row) => row.kind === "page").map((row) => row.record_id);
+    const claimIds = picked
+        .filter((row) => row.kind === "claim" && row.record_id !== claimId)
+        .map((row) => row.record_id);
+    if (pageIds.length > 0 && claimIds.length > 0) {
+        const placeholders = pageIds.map(() => "?").join(",");
+        const claimPlaceholders = claimIds.map(() => "?").join(",");
+        const linkRows = db
+            .prepare(`SELECT page_id, claim_id FROM vault_page_claim_links_v1
+         WHERE partition = ? AND page_id IN (${placeholders}) AND claim_id IN (${claimPlaceholders})`)
+            .all(partition, ...pageIds, ...claimIds);
+        for (const link of linkRows) {
+            const key = `${link.claim_id}\u0000${link.page_id}`;
+            if (starKeys.has(key))
+                continue;
+            starKeys.add(key);
+            induced.push({
+                from: link.claim_id,
+                to: link.page_id,
+                score: 1.0,
+                terms: [],
+                edgeKind: "claim_entity",
+                weight: 1,
+            });
+        }
+    }
+    if (pageIds.length > 1) {
+        const placeholders = pageIds.map(() => "?").join(",");
+        const pageEdgeRows = db
+            .prepare(`SELECT from_id, to_id, score, weight, edge_kind, terms_json
+         FROM explore_edges_v1
+         WHERE partition = ? AND from_id IN (${placeholders}) AND to_id IN (${placeholders})
+         ORDER BY score DESC, from_id ASC, to_id ASC`)
+            .all(partition, ...pageIds, ...pageIds);
+        for (const row of pageEdgeRows) {
+            const key = `${row.from_id}\u0000${row.to_id}`;
+            if (starKeys.has(key))
+                continue;
+            starKeys.add(key);
+            const edgeKind = row.edge_kind === "shared_claims" ? "shared_claims" : "semantic";
+            induced.push({
+                from: row.from_id,
+                to: row.to_id,
+                score: row.score,
+                terms: parseTerms(row.terms_json).slice(0, 2),
+                edgeKind,
+                weight: Math.max(1, Number(row.weight)),
+            });
+        }
+    }
+    induced.sort((a, b) => b.score - a.score ||
+        (b.weight ?? 1) - (a.weight ?? 1) ||
+        compareText(a.from, b.from) ||
+        compareText(a.to, b.to));
+    for (const edge of induced) {
+        if (edges.length >= FEATURE_BUDGET.maxExploreEgoEdges)
+            break;
+        edges.push(edge);
+    }
+    // Degree = incident edge count, computed after the final edge set.
+    const degree = new Map(selectedIds.map((id) => [id, 0]));
+    for (const edge of edges) {
+        if (degree.has(edge.from))
+            degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
+        if (degree.has(edge.to))
+            degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
+    }
+    const pageClaimCounts = new Map();
+    if (pageIds.length > 0) {
+        const placeholders = pageIds.map(() => "?").join(",");
+        const countRows = db
+            .prepare(`SELECT page_id, COUNT(DISTINCT claim_id) AS count
+         FROM vault_page_claim_links_v1
+         WHERE partition = ? AND page_id IN (${placeholders})
+         GROUP BY page_id`)
+            .all(partition, ...pageIds);
+        for (const row of countRows) {
+            pageClaimCounts.set(row.page_id, Number(row.count));
+        }
+    }
+    const nodes = picked.map((row) => {
+        const recordKind = row.kind === "page" ? "page" : "claim";
+        return {
+            id: row.record_id,
+            title: row.title,
+            degree: degree.get(row.record_id) ?? 0,
+            recordKind,
+            ...(row.record_type ? { recordType: row.record_type } : {}),
+            ...(recordKind === "page" && pageClaimCounts.has(row.record_id)
+                ? { claimCount: pageClaimCounts.get(row.record_id) }
+                : {}),
+        };
+    });
+    let returnPageId;
+    if (options.fromPageId) {
+        const provided = readActiveEgoRecord(db, partition, options.fromPageId);
+        if (provided && provided.kind === "page") {
+            returnPageId = provided.record_id;
+        }
+    }
+    if (!returnPageId && tier1Pages.length > 0) {
+        returnPageId = tier1Pages[0];
+    }
+    return {
+        nodes,
+        edges,
+        total: nodes.length,
+        ...(returnPageId ? { returnPageId } : {}),
+    };
 }
 export function markVaultExploreDirty(db, partition, now) {
     markExploreDirty(db, vaultExploreStoreConfig(partition), now);

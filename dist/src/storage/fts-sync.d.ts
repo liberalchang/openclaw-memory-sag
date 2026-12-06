@@ -13,6 +13,12 @@ export declare function syncPartitionEvidenceAnchors(db: DatabaseSync, partition
  */
 export declare function syncVaultPageClaimGraphLinks(db: DatabaseSync, partition: string, activeRecords: readonly LoadedRecord[]): boolean;
 /**
+ * Derive explicit active-claim relations for the O-5 ego graph from claim
+ * `continuity` / `dependencies` / `supersedes`. Targets must be active records.
+ * Returns whether the stored rows changed; callers mark Explore dirty.
+ */
+export declare function syncVaultClaimRelations(db: DatabaseSync, partition: string, activeRecords: readonly LoadedRecord[]): boolean;
+/**
  * Incrementally sync a Vault partition's Contentless FTS5 (`chunk_fts_vault_<hash>`),
  * `history_fts_<hash>`, `partition_term_df`, `retrieval_vocabulary`, `explore_summaries`,
  * and `evidence_anchors` against scanned records.
