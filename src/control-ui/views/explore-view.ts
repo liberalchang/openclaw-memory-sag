@@ -21,6 +21,7 @@ import type { SagUiController } from "../view-frame.js";
 
 type ExploreResult = FeatureOutput<FullOutputContract, "explore">;
 type ExploreEvidence = FeatureOutput<FullOutputContract, "explore_evidence">;
+type ConnectionsResult = FeatureOutput<FullOutputContract, "connections">;
 type EvidenceSnippet = ExploreEvidence["from"][number];
 type DegradedReason = "graph_indexing" | "stale_cache" | "budget_capped";
 
@@ -856,6 +857,19 @@ export async function renderExploreView(
     }
     detail.append(meta);
 
+    if (selected.recordKind === "page" && selected.sourceKind === "vault") {
+      const claimAction = el("div", undefined, "sag-actions");
+      const claimsBtn = button(
+        t("sag.explore.pageClaimsAction", { count: String(selected.claimCount ?? 0) }),
+        () => void openPageClaims(selected.id, selected.title),
+        "sag-button sag-quiet",
+      );
+      claimsBtn.dataset.action = "explore-page-claims";
+      claimsBtn.dataset.pageId = selected.id;
+      claimAction.append(claimsBtn);
+      detail.append(claimAction);
+    }
+
     if (selected.nodeKind === "cluster") {
       const clusterAction = el("div", undefined, "sag-actions");
       const expandBtn = button(
@@ -997,6 +1011,88 @@ export async function renderExploreView(
       neighborList.append(neighborBtn);
     }
     detail.append(neighborList);
+  }
+
+  /**
+   * O-4 follow-up: page nodes have no page-level edges when their claims are not
+   * shared with another page, so "degree 0" left no way to reach the page's own
+   * assertions. This drawer lists the page's claims (bounded, paged) and routes
+   * each one into the existing claim ego graph.
+   */
+  async function openPageClaims(pageId: string, pageTitle: string): Promise<void> {
+    const token = ++evidenceToken;
+    if (drawer.hidden && document.activeElement instanceof HTMLElement) {
+      evidenceTrigger = document.activeElement;
+    }
+    drawer.hidden = false;
+    const headingText = t("sag.explore.pageClaimsHeading");
+    drawer.setAttribute("aria-label", `${headingText} · ${pageTitle}`);
+    drawer.replaceChildren();
+
+    const header = el("div", undefined, "sag-explore-drawer-header");
+    const heading = el("h3", `${headingText} · ${pageTitle}`, "sag-explore-evidence-title");
+    const closeBtn = button("×", closeEvidence, "sag-icon-button sag-explore-drawer-close");
+    closeBtn.dataset.action = "explore-evidence-close";
+    closeBtn.setAttribute("aria-label", t("sag.explore.closeEvidence"));
+    header.append(heading, closeBtn);
+
+    const body = el("div", undefined, "sag-explore-evidence-body");
+    body.append(el("p", t("sag.explore.pageClaimsLoading"), "sag-muted"));
+    drawer.append(header, body);
+    closeBtn.focus();
+
+    const pageSize = 20;
+    const loaded: ConnectionsResult["connections"] = [];
+    let total = 0;
+
+    const render = (nextOffset: number | null): void => {
+      body.replaceChildren(
+        buildSharedClaimsList(
+          ui,
+          loaded.map((claim) => ({
+            id: claim.id,
+            title: claim.title,
+            claimKind: claim.type,
+          })),
+          total,
+          { pageId, pageTitle },
+        ),
+      );
+      if (nextOffset !== null) {
+        const remaining = Math.max(0, total - loaded.length);
+        const more = button(
+          t("sag.explore.loadMoreClaims", { remaining: String(remaining) }),
+          () => void load(nextOffset),
+          "sag-button sag-quiet",
+        );
+        more.dataset.action = "explore-page-claims-more";
+        body.append(more);
+      }
+    };
+
+    const load = async (offset: number): Promise<void> => {
+      const res = await feature.invoke("connections", {
+        id: pageId,
+        direction: "claims",
+        limit: pageSize,
+        ...(offset > 0 ? { offset } : {}),
+      });
+      if (s.disposed || token !== evidenceToken) {
+        return;
+      }
+      loaded.push(...res.connections);
+      total = res.total;
+      render(res.nextOffset);
+    };
+
+    try {
+      await load(0);
+    } catch (err) {
+      if (s.disposed || token !== evidenceToken) {
+        return;
+      }
+      body.replaceChildren(el("p", ui.errorText(err), "sag-error"));
+    }
   }
 
   function bindKeyboardActivation(btn: HTMLButtonElement, action: () => void): void {

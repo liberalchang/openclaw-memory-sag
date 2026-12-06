@@ -290,6 +290,10 @@ export declare function selectMessages(locale: string): {
             readonly noSharedClaims: string;
             readonly openClaimRecord: string;
             readonly openClaimEgo: string;
+            readonly pageClaimsAction: string;
+            readonly pageClaimsHeading: string;
+            readonly pageClaimsLoading: string;
+            readonly loadMoreClaims: string;
             readonly claimNodeLabel: string;
             readonly selectNode: string;
             readonly backToPage: string;

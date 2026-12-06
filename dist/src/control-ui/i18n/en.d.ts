@@ -288,6 +288,10 @@ export declare const enMessages: {
             readonly noSharedClaims: "No shared claims found.";
             readonly openClaimRecord: "Open record";
             readonly openClaimEgo: "View neighbourhood";
+            readonly pageClaimsAction: "View this page's claims ({count})";
+            readonly pageClaimsHeading: "Claims on this page";
+            readonly pageClaimsLoading: "Loading claims…";
+            readonly loadMoreClaims: "Load more claims ({remaining} remaining)";
             readonly claimNodeLabel: "Claim";
             readonly selectNode: "Select";
             readonly backToPage: "← Back to page";

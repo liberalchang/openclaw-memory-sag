@@ -417,6 +417,72 @@ describe("Explore Control UI page", () => {
     expect(detail.textContent).toContain("急停");
   });
 
+  it("lists a page's own claims and routes them into the claim ego graph", async () => {
+    const mock = createExploreHost({
+      explore: () => ({
+        scope: "all",
+        nodes: [
+          {
+            id: "page-1",
+            sourceKind: "vault",
+            title: "Memory SAG",
+            degree: 0,
+            recordKind: "page",
+            recordType: "project",
+            claimCount: 2,
+          },
+        ],
+        edges: [],
+        total: 1,
+        offset: 0,
+        nextOffset: null,
+      }),
+      connections: () => ({
+        connections: [
+          { direction: "claims", id: "claim-1", kind: "claim", type: "decision", title: "Claim One" },
+          { direction: "claims", id: "claim-2", kind: "claim", type: "fact", title: "Claim Two" },
+        ],
+        total: 2,
+        offset: 0,
+        nextOffset: null,
+      }),
+    });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='page-1']")!.click();
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-page-claims']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-page-claims']")!.click();
+
+    await vi.waitFor(() => {
+      const drawer = root.querySelector(".sag-explore-drawer");
+      expect(drawer?.textContent).toContain("Claim One");
+      expect(drawer?.textContent).toContain("Claim Two");
+    });
+
+    const call = mock.requests.find(
+      (entry) =>
+        entry.method === "plugins.sessionAction" &&
+        entry.params.actionId === "connections",
+    );
+    expect(call?.params.payload).toMatchObject({
+      id: "page-1",
+      direction: "claims",
+      limit: 20,
+    });
+    expect(
+      root
+        .querySelector("[data-action='explore-open-claim-ego']")
+        ?.getAttribute("data-claim-id"),
+    ).toBe("claim-1");
+  });
+
   it("opens the edge evidence drawer from the list via keyboard with both-side snippets", async () => {
     const mock = createExploreHost();
     const { root } = mountExplore(mock);

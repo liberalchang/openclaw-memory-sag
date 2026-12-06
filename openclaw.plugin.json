@@ -6,7 +6,7 @@
   ],
   "name": "Memory SAG",
   "description": "Evidence-backed structured memory and shared external document library with WASM jieba and SAG2 retrieval.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "catalog": {
     "sidebar": true
   },
@@ -821,9 +821,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/b19e7c0121928a0c748a4307ad0030997192022409d35d9b37b5599c9def99fe/index.js",
+    "entry": "dist/control-ui/61fad427f8d5937130352b3cef8cbea90ba50b24359f8b1ff466d75e15a8a9c2/index.js",
     "styles": [
-      "dist/control-ui/b19e7c0121928a0c748a4307ad0030997192022409d35d9b37b5599c9def99fe/index.css"
+      "dist/control-ui/61fad427f8d5937130352b3cef8cbea90ba50b24359f8b1ff466d75e15a8a9c2/index.css"
     ]
   }
 }
