@@ -696,6 +696,15 @@ describe("populated tools satisfy their output contracts", () => {
     checkOutput("explore", graph, violations);
     const neighbors = await call(service, "explore", { id: page1.id }, priv);
     checkOutput("explore", neighbors, violations);
+    const clusters = await call(service, "explore", { scope: "vault", view: "clusters" }, priv);
+    checkOutput("explore", clusters, violations);
+    const expanded = await call(
+      service,
+      "explore",
+      { scope: "vault", id: page1.id, depth: 2, limit: 80 },
+      priv,
+    );
+    checkOutput("explore", expanded, violations);
 
     const withExtra = structuredClone(neighbors);
     withExtra.extra = true;

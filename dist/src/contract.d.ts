@@ -2245,6 +2245,8 @@ export declare const contract: {
                 limit: Type.TOptional<Type.TInteger>;
                 minScore: Type.TOptional<Type.TNumber>;
                 offset: Type.TOptional<Type.TInteger>;
+                view: Type.TOptional<Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"clusters">, Type.TLiteral<"nodes">]>>;
+                depth: Type.TOptional<Type.TInteger>;
             }>;
             output: Type.TUnion<[Type.TObject<{
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
@@ -2253,6 +2255,10 @@ export declare const contract: {
                     sourceKind: Type.TUnion<[Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
                     title: Type.TString;
                     degree: Type.TInteger;
+                    nodeKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"node">, Type.TLiteral<"cluster">]>>;
+                    memberCount: Type.TOptional<Type.TInteger>;
+                    communityId: Type.TOptional<Type.TString>;
+                    topTerms: Type.TOptional<Type.TArray<Type.TString>>;
                 }>>;
                 edges: Type.TArray<Type.TObject<{
                     from: Type.TString;
@@ -2262,10 +2268,19 @@ export declare const contract: {
                         term: Type.TString;
                         score: Type.TNumber;
                     }>>;
+                    weight: Type.TOptional<Type.TInteger>;
                 }>>;
                 total: Type.TInteger;
                 offset: Type.TInteger;
                 nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                level: Type.TOptional<Type.TUnion<[Type.TLiteral<"nodes">, Type.TLiteral<"clusters">, Type.TLiteral<"subgraph">]>>;
+                focusId: Type.TOptional<Type.TString>;
+                depth: Type.TOptional<Type.TInteger>;
+                graphVersion: Type.TOptional<Type.TInteger>;
+                totalRecords: Type.TOptional<Type.TInteger>;
+                degraded: Type.TOptional<Type.TBoolean>;
+                degradedReason: Type.TOptional<Type.TUnion<[Type.TLiteral<"budget_capped">, Type.TLiteral<"graph_indexing">, Type.TLiteral<"stale_cache">]>>;
+                hint: Type.TOptional<Type.TString>;
             }>, Type.TObject<{
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
                 node: Type.TUnion<[Type.TObject<{

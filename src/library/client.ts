@@ -7,8 +7,14 @@ import { WorkerRpcTransport } from "../storage/rpc.js";
 import type { StoreChangedEvent } from "../stores/runtime.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type {
+  ExploreEdgeSummary,
+  ExploreExpandedGraph,
+  ExploreReconcileResult,
+} from "./explore-store.js";
+import type {
   HydratedLibraryChunk,
   LibraryAttachWorkspaceInput,
+  LibraryExploreOverview,
   LibraryFileSummary,
   LibraryUploadChunkInput,
   LibraryUploadResult,
@@ -218,11 +224,68 @@ export class LibraryClient implements LibraryClientLike {
   }
 
   async getExploreSummaries(
-    opts?: { storeKey?: string; agentId?: string; canReadLibrary?: boolean },
+    opts?: {
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+      ids?: string[];
+      limit?: number;
+    },
     assertCurrent?: () => void,
   ): Promise<Array<{ fileId: string; title: string; terms: Array<{ term: string; weight: number }> }>> {
     assertClientLibraryAccess(opts?.canReadLibrary);
     return this.transport.call("getExploreSummaries", opts ?? {}, assertCurrent);
+  }
+
+  async reconcileExploreGraph(
+    opts?: { canReadLibrary?: boolean },
+    assertCurrent?: () => void,
+  ): Promise<ExploreReconcileResult> {
+    assertClientLibraryAccess(opts?.canReadLibrary);
+    return this.transport.call("reconcileExploreGraph", opts ?? {}, assertCurrent);
+  }
+
+  async exploreOverview(
+    opts?: {
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+      maxEdges?: number;
+    },
+    assertCurrent?: () => void,
+  ): Promise<LibraryExploreOverview> {
+    assertClientLibraryAccess(opts?.canReadLibrary);
+    return this.transport.call("exploreOverview", opts ?? {}, assertCurrent);
+  }
+
+  async exploreExpand(
+    opts: {
+      id: string;
+      depth?: number;
+      limit?: number;
+      maxEdges?: number;
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+    },
+    assertCurrent?: () => void,
+  ): Promise<ExploreExpandedGraph> {
+    assertClientLibraryAccess(opts.canReadLibrary);
+    return this.transport.call("exploreExpand", opts, assertCurrent);
+  }
+
+  async exploreEdgeSummary(
+    opts: {
+      fromId: string;
+      toId: string;
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+    },
+    assertCurrent?: () => void,
+  ): Promise<ExploreEdgeSummary | null> {
+    assertClientLibraryAccess(opts.canReadLibrary);
+    return this.transport.call("exploreEdgeSummary", opts, assertCurrent);
   }
 
   async listReadableTargets(

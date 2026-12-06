@@ -1,5 +1,6 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "../../browser-contract.js";
+import { FEATURE_BUDGET } from "../../feature-budget.js";
 import { openAskDialog } from "../ask-dialog.js";
 import { button, chip, el, fileSize, formatDate, showConfirmDialog } from "../dom.js";
 import { t } from "../i18n/index.js";
@@ -8,6 +9,7 @@ import type { SagUiController } from "../view-frame.js";
 
 const UPLOAD_CHUNK_RAW_BYTES = 36 * 1024; // 36 KiB raw => 48 KiB Base64 max
 const PREVIEW_LINE_WINDOW = 120;
+const LIBRARY_LIST_LIMIT = Math.min(100, FEATURE_BUDGET.maxVisualRows);
 
 type LibraryFile = FeatureOutput<FullOutputContract, "library_list">["files"][number];
 type MountedRootCfg = FeatureOutput<FullOutputContract, "settings_snapshot">["config"]["library"]["mountedRoots"][number];
@@ -254,7 +256,7 @@ export async function renderLibraryView(
 
   const [listOutcome, settingsRes] = await Promise.all([
     feature
-      .invoke("library_list", { limit: 100, offset: 0 })
+      .invoke("library_list", { limit: LIBRARY_LIST_LIMIT, offset: 0 })
       .then((data) => ({ ok: true as const, data }))
       .catch((error: unknown) => ({ ok: false as const, error })),
     feature.invoke("settings_snapshot", {}),

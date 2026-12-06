@@ -9,6 +9,9 @@ export type GraphNode = {
   sourceKind: "vault" | "library";
   title: string;
   degree: number;
+  nodeKind?: "node" | "cluster";
+  memberCount?: number;
+  topTerms?: string[];
 };
 
 export type GraphSharedTerm = { term: string; score: number };
@@ -18,6 +21,7 @@ export type GraphEdge = {
   to: string;
   score: number;
   terms: GraphSharedTerm[];
+  weight?: number;
 };
 
 export type GraphPoint = { x: number; y: number };
@@ -29,6 +33,8 @@ export type ForceGraphOptions = {
   ariaLabel: string;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (edge: GraphEdge) => void;
+  /** Double-click / keyboard activation drill-down hook for cluster and node nodes. */
+  onActivateNode?: (id: string) => void;
   /** Localised source-kind label for the hover tooltip. Falls back to the raw kind. */
   kindLabel?: (kind: GraphNode["sourceKind"]) => string;
 };
@@ -45,6 +51,7 @@ export type ForceGraphController = {
 export type GraphPickNode = {
   id: string;
   degree: number;
+  memberCount?: number;
   x: number;
   y: number;
 };
@@ -332,8 +339,12 @@ export function resolveGraphLabelColor(canvas: HTMLCanvasElement): string {
   }
 }
 
-export function graphNodeRadius(degree: number): number {
-  return 3 + Math.min(4, Math.sqrt(Math.max(0, degree)) * 1.3);
+export function graphNodeRadius(degree: number, memberCount = 0): number {
+  const base = 3 + Math.min(4, Math.sqrt(Math.max(0, degree)) * 1.3);
+  if (!Number.isFinite(memberCount) || memberCount <= 0) {
+    return base;
+  }
+  return base + Math.min(6, Math.log2(memberCount + 1) * 1.1);
 }
 
 function truncateLabel(text: string, maxChars: number): string {
@@ -377,7 +388,7 @@ export function pickGraphNode(
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const node of nodes) {
     const distance = Math.hypot(node.x - worldX, node.y - worldY);
-    const threshold = Math.max(graphNodeRadius(node.degree) * 1.8, 8 / safeScale);
+    const threshold = Math.max(graphNodeRadius(node.degree, node.memberCount) * 1.8, 8 / safeScale);
     if (distance <= threshold && distance < bestDistance) {
       bestId = node.id;
       bestDistance = distance;
@@ -525,7 +536,13 @@ export function mountForceGraph(
     for (const node of options.nodes) {
       const point = positions.get(node.id);
       if (point) {
-        pickNodes.push({ id: node.id, degree: node.degree, x: point.x, y: point.y });
+        pickNodes.push({
+          id: node.id,
+          degree: node.degree,
+          ...(node.memberCount ? { memberCount: node.memberCount } : {}),
+          x: point.x,
+          y: point.y,
+        });
       }
     }
   }
@@ -727,7 +744,10 @@ export function mountForceGraph(
       context.moveTo(a.x, a.y);
       context.lineTo(b.x, b.y);
       context.strokeStyle = incident ? "rgba(100, 116, 139, 0.75)" : "rgba(148, 163, 184, 0.16)";
-      context.lineWidth = (1 + Math.max(0, Math.min(1, edge.score)) * 3) * (incident ? 1 : 0.7);
+      const weightBoost =
+        edge.weight && edge.weight > 1 ? Math.min(3, Math.log2(edge.weight) * 0.5) : 0;
+      context.lineWidth =
+        (1 + Math.max(0, Math.min(1, edge.score)) * 3 + weightBoost) * (incident ? 1 : 0.7);
       context.stroke();
     }
 
@@ -737,7 +757,7 @@ export function mountForceGraph(
         continue;
       }
       const screen = toScreen(point);
-      const radius = graphNodeRadius(node.degree) * transform.scale;
+      const radius = graphNodeRadius(node.degree, node.memberCount) * transform.scale;
       const isSelected = selected === node.id;
       const isHovered = hovered === node.id;
       let alpha = 1;
@@ -764,6 +784,13 @@ export function mountForceGraph(
       context.lineWidth = isSelected || isHovered ? 3 : 1;
       context.strokeStyle = isSelected || isHovered ? labelColor : "rgba(255, 255, 255, 0.85)";
       context.stroke();
+      if (node.nodeKind === "cluster" && (node.memberCount ?? 0) > 1) {
+        context.fillStyle = "#ffffff";
+        context.font = `${Math.max(8, Math.min(12, 9 * transform.scale))}px ${LABEL_FONT_FAMILY}`;
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(String(node.memberCount), screen.x, screen.y);
+      }
       context.globalAlpha = 1;
     }
 
@@ -791,7 +818,7 @@ export function mountForceGraph(
         title: node.title,
         x: screen.x,
         y: screen.y,
-        radius: graphNodeRadius(node.degree) * transform.scale,
+        radius: graphNodeRadius(node.degree, node.memberCount) * transform.scale,
         degree: node.degree,
         priority: graphLabelPriority(isSelected, isHovered),
         fontSize,
@@ -847,7 +874,7 @@ export function mountForceGraph(
       }
       const screen = toScreen(point);
       const distance = Math.hypot(screen.x - localX, screen.y - localY);
-      const radius = graphNodeRadius(node.degree) * transform.scale + 4;
+      const radius = graphNodeRadius(node.degree, node.memberCount) * transform.scale + 4;
       if (distance <= radius && (!bestNode || distance < bestNode.distance)) {
         bestNode = { id: node.id, distance };
       }
@@ -932,6 +959,14 @@ export function mountForceGraph(
     updateCursor();
   }
 
+  function onDoubleClick(ev: MouseEvent): void {
+    const hit = pick(ev.clientX, ev.clientY);
+    if (hit.nodeId !== undefined) {
+      options.onSelectNode(hit.nodeId);
+      options.onActivateNode?.(hit.nodeId);
+    }
+  }
+
   function onPointerLeave(): void {
     hoveredId = null;
     hideTooltip();
@@ -957,6 +992,7 @@ export function mountForceGraph(
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
+  canvas.addEventListener("dblclick", onDoubleClick);
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("wheel", onWheel, { passive: false });
 
@@ -1019,6 +1055,7 @@ export function mountForceGraph(
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("dblclick", onDoubleClick);
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("wheel", onWheel);
       if (observer) {

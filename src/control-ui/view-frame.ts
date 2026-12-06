@@ -111,6 +111,13 @@ export type SagViewState = {
   exploreMinScore: number;
   exploreListMode: boolean;
   exploreSelectedId: string;
+  /** Focused cluster/node for the LOD drill-down; empty means the global layer. */
+  exploreFocusId: string;
+  exploreFocusTitle: string;
+  exploreFocusMode: "" | "subgraph" | "neighbors";
+  /** Agent whose store the current focus breadcrumb belongs to. */
+  exploreFocusAgent: string;
+  exploreDepth: 1 | 2;
   exploreTimer?: ReturnType<typeof setTimeout>;
   exploreController?: { destroy: () => void };
   /** The Scribes card whose run history is shown, empty when none is selected. */
@@ -199,6 +206,11 @@ export function createViewState(
     exploreMinScore: 0.05,
     exploreListMode: false,
     exploreSelectedId: "",
+    exploreFocusId: "",
+    exploreFocusTitle: "",
+    exploreFocusMode: "",
+    exploreFocusAgent: "",
+    exploreDepth: 1,
     selectedScribe: "",
     scribeSnapshots: [],
     scribeRuns: [],

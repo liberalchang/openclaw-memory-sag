@@ -98,7 +98,25 @@ export declare class StorageClient implements StoreClientLike {
         folded?: string;
         limit?: number;
     }): ReturnType<StorageHost["getVocabulary"]>;
-    getExploreSummaries(access: VaultStorageAccess): ReturnType<StorageHost["getExploreSummaries"]>;
+    getExploreSummaries(access: VaultStorageAccess, opts?: {
+        ids?: string[];
+        limit?: number;
+    }): ReturnType<StorageHost["getExploreSummaries"]>;
+    reconcileExploreGraph(access: VaultStorageAccess, opts?: {
+        minScore?: number;
+        forceFull?: boolean;
+    }): ReturnType<StorageHost["reconcileExploreGraph"]>;
+    exploreOverview(access: VaultStorageAccess, opts?: {
+        limit?: number;
+        maxEdges?: number;
+    }): ReturnType<StorageHost["exploreOverview"]>;
+    exploreExpand(access: VaultStorageAccess, opts: {
+        id: string;
+        depth?: number;
+        limit?: number;
+        maxEdges?: number;
+    }): ReturnType<StorageHost["exploreExpand"]>;
+    exploreEdgeSummary(access: VaultStorageAccess, fromId: string, toId: string): ReturnType<StorageHost["exploreEdgeSummary"]>;
     exploreSnippets(access: VaultStorageAccess, sourceId: string, term: string, limit?: number): ReturnType<StorageHost["exploreSnippets"]>;
     listReadableTargets(access: VaultStorageAccess): ReturnType<StorageHost["listReadableTargets"]>;
     listEvidenceAnchors(access: VaultStorageAccess, opts?: {

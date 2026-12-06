@@ -4,6 +4,7 @@ import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
 import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type ConversationPlanInput, type ConversationPlanOutput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type FinishConversationInput, type FinishConversationOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type ScribeStatusOutput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
+import { type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreOverview, type ExploreReconcileResult } from "../explore/store.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
 export type StorageHostOptions = {
@@ -270,8 +271,11 @@ export declare class StorageHost {
         foldedTerm: string;
         df: number;
     }>>;
-    /** Return Top-64 weighted Explore summaries for records in the authorized partition. */
-    getExploreSummaries(access: VaultStorageAccess): Promise<Array<{
+    /** Return Explore summaries for records in the authorized partition (all, by id, or Top-N). */
+    getExploreSummaries(access: VaultStorageAccess, opts?: {
+        ids?: string[];
+        limit?: number;
+    }): Promise<Array<{
         sourceId: string;
         title: string;
         terms: Array<{
@@ -279,6 +283,25 @@ export declare class StorageHost {
             weight: number;
         }>;
     }>>;
+    /** Rebuild the Vault Explore graph projection for `access.scope` (maintenance or small-library lazy build). */
+    reconcileExploreGraph(access: VaultStorageAccess, opts?: {
+        minScore?: number;
+        forceFull?: boolean;
+    }): Promise<ExploreReconcileResult>;
+    /** Read the precomputed Vault community layer; never builds the graph. */
+    exploreOverview(access: VaultStorageAccess, opts?: {
+        limit?: number;
+        maxEdges?: number;
+    }): Promise<ExploreOverview>;
+    /** Expand a Vault cluster or a node's bounded neighbourhood from the projection. */
+    exploreExpand(access: VaultStorageAccess, opts: {
+        id: string;
+        depth?: number;
+        limit?: number;
+        maxEdges?: number;
+    }): Promise<ExploreExpandedGraph>;
+    /** Point-read one precomputed Vault edge. */
+    exploreEdgeSummary(access: VaultStorageAccess, fromId: string, toId: string): Promise<ExploreEdgeSummary | null>;
     /**
      * Read-only co-occurrence evidence: return up to `limit` chunks of one
      * partition-scoped source whose body/heading/title match `term`.

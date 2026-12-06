@@ -91,6 +91,22 @@ export class LibraryClient {
         assertClientLibraryAccess(opts?.canReadLibrary);
         return this.transport.call("getExploreSummaries", opts ?? {}, assertCurrent);
     }
+    async reconcileExploreGraph(opts, assertCurrent) {
+        assertClientLibraryAccess(opts?.canReadLibrary);
+        return this.transport.call("reconcileExploreGraph", opts ?? {}, assertCurrent);
+    }
+    async exploreOverview(opts, assertCurrent) {
+        assertClientLibraryAccess(opts?.canReadLibrary);
+        return this.transport.call("exploreOverview", opts ?? {}, assertCurrent);
+    }
+    async exploreExpand(opts, assertCurrent) {
+        assertClientLibraryAccess(opts.canReadLibrary);
+        return this.transport.call("exploreExpand", opts, assertCurrent);
+    }
+    async exploreEdgeSummary(opts, assertCurrent) {
+        assertClientLibraryAccess(opts.canReadLibrary);
+        return this.transport.call("exploreEdgeSummary", opts, assertCurrent);
+    }
     async listReadableTargets(opts, assertCurrent) {
         assertClientLibraryAccess(opts?.canReadLibrary);
         return this.transport.call("listReadableTargets", opts ?? {}, assertCurrent);

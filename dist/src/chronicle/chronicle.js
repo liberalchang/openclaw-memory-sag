@@ -1,7 +1,7 @@
 import { Check } from "typebox/value";
 import { ChronicleDayInputSchema, ChronicleLastSeenInputSchema, TimelineInputSchema, } from "../contract.js";
 import { runImmediateTx } from "../host-compat/sqlite.js";
-import { truncateUtf16Safe } from "../host-compat/text.js";
+import { FEATURE_BUDGET, SAFE_OUTPUT_BUDGET, inspectPluginJsonValue, truncateExcerpt, truncateTitle, } from "../feature-budget.js";
 import { mergeRedirects, computeEligibleVaultRecords } from "../vault/lifecycle.js";
 import { digest } from "../vault/model.js";
 import { chronologicalIds, reconcileChronicle } from "./index.js";
@@ -15,8 +15,10 @@ function item(record, field, visible) {
         date,
         dateField: field,
         precision: date.length === 10 ? "day" : "instant",
-        summary: truncateUtf16Safe(record.body.trim(), 1000),
-        entities: (record.metadata.entities ?? []).filter((id) => visible.has(id)),
+        summary: truncateExcerpt(record.body.trim()),
+        entities: (record.metadata.entities ?? [])
+            .filter((id) => visible.has(id))
+            .slice(0, FEATURE_BUDGET.maxTimelineEntitiesPerRow),
         ...(record.metadata.source_page && visible.has(record.metadata.source_page)
             ? { sourcePage: record.metadata.source_page }
             : {}),
@@ -29,7 +31,7 @@ function reference(record, visible) {
     const replacement = record.metadata.superseded_by;
     return {
         id,
-        title,
+        title: truncateTitle(title),
         path,
         kind,
         type,
@@ -92,7 +94,7 @@ export function chronicleQuery(db, data, binding, withdrawn, requested, onDay) {
     }
     const matched = recordRows(input, field, ids, byId, visible, predicate);
     const offset = input.offset ?? 0;
-    const limit = input.limit ?? 20;
+    const limit = Math.max(1, Math.min(FEATURE_BUDGET.maxTimelineLimit, input.limit ?? FEATURE_BUDGET.defaultTimelineLimit));
     const result = {
         items: [],
         total: matched.length,
@@ -123,7 +125,11 @@ export function chronicleQuery(db, data, binding, withdrawn, requested, onDay) {
             ...(sources ? { sources } : {}),
             nextOffset: offset + count < matched.length ? offset + count : null,
         };
-        if (Buffer.byteLength(JSON.stringify(candidate), "utf8") > 24 * 1024) {
+        const inspection = inspectPluginJsonValue(candidate, {
+            maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+            maxSerializedBytes: SAFE_OUTPUT_BUDGET.chronicleMaxBytes,
+        });
+        if (!inspection.ok) {
             if (!result.items.length) {
                 throw new Error("Temporal record exceeds response budget; inspect the record directly.");
             }

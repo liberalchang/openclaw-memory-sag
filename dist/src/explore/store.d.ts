@@ -1,0 +1,119 @@
+import type { DatabaseSync } from "node:sqlite";
+import { type ExploreCommunityEdge } from "./community.js";
+import { type ExploreEdge, type ExploreSharedTerm, type ExploreTermInput } from "./graph.js";
+export type ExploreGraphTables = {
+    meta: string;
+    edges: string;
+    communities: string;
+    members: string;
+    communityEdges: string;
+};
+export declare const VAULT_EXPLORE_TABLES: ExploreGraphTables;
+export declare const LIBRARY_EXPLORE_TABLES: ExploreGraphTables;
+export type ExploreSummaryRow = {
+    sourceId: string;
+    title: string;
+    terms: ExploreTermInput[];
+    sourceHash: string;
+    updatedMs: number;
+};
+export type ExploreGraphStoreConfig = {
+    tables: ExploreGraphTables;
+    /** `null` means single-tenant Library-style tables without a partition column. */
+    partition: string | null;
+    idPrefix: "cluster:v:" | "cluster:l:";
+    sourceKind: "vault" | "library";
+    loadSummaries: (db: DatabaseSync) => ExploreSummaryRow[];
+    countSummaries: (db: DatabaseSync) => number;
+};
+export type ExploreReconcileOptions = {
+    minScore?: number;
+    forceFull?: boolean;
+    now?: number;
+};
+export type ExploreReconcileResult = {
+    graphVersion: number;
+    nodeCount: number;
+    edgeCount: number;
+    communityCount: number;
+    mode: "skipped" | "incremental" | "full";
+    summaryFingerprint: string;
+    summaryCount: number;
+};
+export type ExploreOverview = {
+    graphVersion: number;
+    summaryCount: number;
+    nodeCount: number;
+    edgeCount: number;
+    communityCount: number;
+    communities: Array<{
+        id: string;
+        label: string;
+        memberCount: number;
+        internalEdges: number;
+        degree: number;
+        topTerms: Array<{
+            term: string;
+            weight: number;
+        }>;
+        representativeId: string;
+    }>;
+    edges: ExploreCommunityEdge[];
+    dirty: boolean;
+    needsReconcile: boolean;
+    coldStart: boolean;
+    stale: boolean;
+    degraded?: true;
+    degradedReason?: "graph_indexing" | "stale_cache";
+    hint?: string;
+};
+export type ExploreExpandedGraph = {
+    level: "subgraph";
+    focusId: string;
+    depth?: number;
+    total: number;
+    nodes: Array<{
+        id: string;
+        title: string;
+        degree: number;
+    }>;
+    edges: ExploreEdge[];
+};
+export type ExploreEdgeSummary = {
+    fromId: string;
+    toId: string;
+    score: number;
+    terms: ExploreSharedTerm[];
+};
+/** Reconcile one partition/library graph. All writes happen in one immediate transaction. */
+export declare function reconcileExploreGraph(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options?: ExploreReconcileOptions): ExploreReconcileResult;
+/** O(1) dirty mark for the write hot path; never builds the graph. */
+export declare function markExploreDirty(db: DatabaseSync, cfg: ExploreGraphStoreConfig, now?: number): void;
+export type ExploreOverviewOptions = {
+    limit?: number;
+    maxEdges?: number;
+};
+/** Read the global community layer. Never triggers a build. */
+export declare function queryExploreOverview(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options?: ExploreOverviewOptions): ExploreOverview;
+export type ExploreExpandOptions = {
+    id: string;
+    depth?: number;
+    limit?: number;
+    maxEdges?: number;
+    /** Restrict expansion to allowed nodes before LIMIT/BFS (ACL at the storage boundary). */
+    filterNode?: (id: string) => boolean;
+};
+/** Expand a cluster or a node's k-hop neighbourhood (depth <= 2, limit <= 80). */
+export declare function queryExploreExpand(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options: ExploreExpandOptions): ExploreExpandedGraph;
+/** Point-read one stored edge by its two endpoints. */
+export declare function queryExploreEdge(db: DatabaseSync, cfg: ExploreGraphStoreConfig, fromId: string, toId: string): ExploreEdgeSummary | null;
+/** Vault store config bound to one partition. */
+export declare function vaultExploreStoreConfig(partition: string): ExploreGraphStoreConfig;
+/** Library store config (no partition column, `cluster:l:` prefixes). */
+export declare function libraryExploreStoreConfig(): ExploreGraphStoreConfig;
+export declare function reconcileVaultExploreGraph(db: DatabaseSync, partition: string, options?: ExploreReconcileOptions): ExploreReconcileResult;
+export declare function queryVaultExploreOverview(db: DatabaseSync, partition: string, options?: ExploreOverviewOptions): ExploreOverview;
+export declare function queryVaultExploreExpand(db: DatabaseSync, partition: string, options: ExploreExpandOptions): ExploreExpandedGraph;
+export declare function queryVaultExploreEdge(db: DatabaseSync, partition: string, fromId: string, toId: string): ExploreEdgeSummary | null;
+export declare function markVaultExploreDirty(db: DatabaseSync, partition: string, now?: number): void;
+//# sourceMappingURL=store.d.ts.map

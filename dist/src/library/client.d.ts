@@ -3,7 +3,8 @@ import type { AnchorTargetInfo } from "../evidence/anchor.js";
 import type { FtsMatchMode } from "../storage/fts-utils.js";
 import type { StoreChangedEvent } from "../stores/runtime.js";
 import type { LibraryClientLike } from "../stores/stores.js";
-import type { HydratedLibraryChunk, LibraryAttachWorkspaceInput, LibraryFileSummary, LibraryUploadChunkInput, LibraryUploadResult } from "./storage.js";
+import type { ExploreEdgeSummary, ExploreExpandedGraph, ExploreReconcileResult } from "./explore-store.js";
+import type { HydratedLibraryChunk, LibraryAttachWorkspaceInput, LibraryExploreOverview, LibraryFileSummary, LibraryUploadChunkInput, LibraryUploadResult } from "./storage.js";
 export type LibraryClientOptions = {
     stateDir: string;
     config?: Partial<LibraryConfig>;
@@ -108,6 +109,8 @@ export declare class LibraryClient implements LibraryClientLike {
         storeKey?: string;
         agentId?: string;
         canReadLibrary?: boolean;
+        ids?: string[];
+        limit?: number;
     }, assertCurrent?: () => void): Promise<Array<{
         fileId: string;
         title: string;
@@ -116,6 +119,31 @@ export declare class LibraryClient implements LibraryClientLike {
             weight: number;
         }>;
     }>>;
+    reconcileExploreGraph(opts?: {
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<ExploreReconcileResult>;
+    exploreOverview(opts?: {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+        maxEdges?: number;
+    }, assertCurrent?: () => void): Promise<LibraryExploreOverview>;
+    exploreExpand(opts: {
+        id: string;
+        depth?: number;
+        limit?: number;
+        maxEdges?: number;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<ExploreExpandedGraph>;
+    exploreEdgeSummary(opts: {
+        fromId: string;
+        toId: string;
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<ExploreEdgeSummary | null>;
     listReadableTargets(opts?: {
         storeKey?: string;
         agentId?: string;

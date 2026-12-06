@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Check } from "typebox/value";
 import { AccessDeniedError, resolveFeaturePrincipal } from "../src/access.js";
 import { browserContract } from "../src/browser-contract.js";
 import { contract } from "../src/contract.js";
+import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
   EVIDENCE_TEXT_MAX_CHARS,
   evidenceSnippet,
@@ -17,11 +19,26 @@ import {
   getExploreNeighbors,
   type ExploreNodeInput,
 } from "../src/explore/graph.js";
+import {
+  queryVaultExploreExpand,
+  queryVaultExploreOverview,
+  reconcileVaultExploreGraph,
+  type ExploreExpandedGraph,
+  type ExploreOverview,
+} from "../src/explore/store.js";
+import { isPluginJsonValue } from "../src/feature-budget.js";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { ensureLibrarySchema } from "../src/library/schema.js";
 import { LibraryStorage } from "../src/library/storage.js";
-import { createMemorySagService } from "../src/service.js";
+import {
+  buildExploreClusterPayload,
+  buildExploreSubgraphPayload,
+  createMemorySagService,
+  shouldSynchronouslyReconcileExplore,
+} from "../src/service.js";
 import { StorageHost } from "../src/storage/host.js";
+import { ensureStateSchema } from "../src/storage/state-schema.js";
+import { seedLibraryDb } from "./helpers/synthetic-scale.js";
 
 function node(
   id: string,
@@ -832,4 +849,609 @@ describe("sag_explore ACL and storeless behaviour", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+describe("sag_explore LOD, degraded indexing and Library ACL", () => {
+  function seedVaultSummaries(db: DatabaseSync, count: number): void {
+    ensureStateSchema(db);
+    const insert = db.prepare(
+      `INSERT OR REPLACE INTO explore_summaries
+        (partition, source_id, title, summary_json, source_hash, updated_ms)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    db.exec("BEGIN IMMEDIATE");
+    for (let index = 0; index < count; index += 1) {
+      insert.run(
+        "private",
+        `rec-${index}`,
+        `Record ${index}`,
+        JSON.stringify([
+          { term: `cluster${Math.floor(index / 10)}core`, weight: 1 },
+          { term: `tail${index}`, weight: 0.2 },
+        ]),
+        `hash-${index}`,
+        1,
+      );
+    }
+    db.exec("COMMIT");
+  }
+
+  it("lazily flags a small old store, then builds the community layer", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      seedVaultSummaries(db, 3);
+      const before = queryVaultExploreOverview(db, "private");
+      expect(before.graphVersion).toBe(0);
+      expect(before.needsReconcile).toBe(true);
+      expect(before.coldStart).toBe(false);
+      expect(before.communities).toEqual([]);
+
+      const reconciled = reconcileVaultExploreGraph(db, "private", { minScore: 0.05 });
+      const after = queryVaultExploreOverview(db, "private");
+      expect(reconciled.communityCount).toBeGreaterThan(0);
+      expect(after.graphVersion).toBe(1);
+      expect(after.needsReconcile).toBe(false);
+      expect(after.communities.length).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("returns a bounded graph_indexing overview for a cold store over 2000 summaries", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      seedVaultSummaries(db, 2001);
+      const overview = queryVaultExploreOverview(db, "private");
+      expect(overview.coldStart).toBe(true);
+      expect(overview.degraded).toBe(true);
+      expect(overview.degradedReason).toBe("graph_indexing");
+      expect(overview.communities).toEqual([]);
+      expect(overview.edges).toEqual([]);
+      expect(overview.hint).toBeTruthy();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("degrades an oversized 200-node/300-edge payload until it fits the host budget", () => {
+    const nodes = Array.from({ length: 200 }, (_, index) => ({
+      id: `node-${index}`,
+      sourceKind: "vault" as const,
+      title: `Node ${index}`,
+      degree: 5,
+      nodeKind: "cluster" as const,
+      memberCount: 10,
+      communityId: `cluster:v:${index}`,
+      topTerms: Array.from({ length: 8 }, (_, term) => `term-${term}`),
+    }));
+    const edges = Array.from({ length: 300 }, (_, index) => ({
+      from: `node-${index % 200}`,
+      to: `node-${(index * 7 + 3) % 200}`,
+      score: 0.5,
+      weight: 4,
+      terms: Array.from({ length: 16 }, (_, term) => ({
+        term: `shared-${index}-${term}`,
+        score: 0.9,
+      })),
+    }));
+    const budgeted = fitExploreToBudget({
+      scope: "vault",
+      nodes,
+      edges,
+      total: 200,
+      offset: 0,
+      nextOffset: null,
+      level: "clusters",
+    });
+    expect(isPluginJsonValue(budgeted)).toBe(true);
+    expect(budgeted.nodes.length).toBeLessThanOrEqual(200);
+    expect(budgeted.edges.length).toBeLessThanOrEqual(300);
+    expect(Check(contract.operations.explore.output, budgeted)).toBe(true);
+  });
+
+  it("rejects cluster ids in explore_evidence with a clear expansion error", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-cluster-evidence-"));
+    const service = createMemorySagService({
+      id: "memory-sag",
+      pluginConfig: { operatorRead: true, writesEnabled: true, scoring: { provider: "bm25-only" } },
+      runtime: { stateDir: path.join(dir, "state") },
+    } as never);
+    try {
+      await expect(
+        service.handlers.explore_evidence(
+          { fromId: "cluster:v:abc", toId: "rec-1" },
+          {
+            source: "tool",
+            toolCallId: "tc-cluster-evidence",
+            tool: {
+              agentId: "main",
+              sessionKey: "priv:main",
+              sandboxed: false,
+              memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+            },
+          },
+        ),
+      ).rejects.toThrow(/expand the cluster first/);
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("filters invisible Library files out of the community layer and expansions", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-lib-acl-"));
+    const dbPath = path.join(dir, "library.sqlite");
+    const ids = ["lib-a", "lib-b", "lib-c", "lib-d"];
+    seedLibraryDb(
+      dbPath,
+      ids.map((fileId) => ({
+        fileId,
+        relPath: `mounted/${fileId}.pdf`,
+        filename: `${fileId}.pdf`,
+        mediaType: "application/pdf",
+      })),
+      ids.map((fileId, index) =>
+        node(fileId, { sharedcore: 1, [`unique${index}`]: 0.4 }, "library"),
+      ),
+    );
+    const db = openVerifiedDatabase(dbPath);
+    ensureLibrarySchema(db);
+    db.prepare("UPDATE library_files SET stores_json = ? WHERE file_id = ?").run(
+      '["other-store"]',
+      "lib-d",
+    );
+    const lib = new LibraryStorage({
+      libraryRoot: path.join(dir, "library"),
+      db,
+      stateDir: dir,
+    });
+    try {
+      const reconciled = lib.reconcileExploreGraph({ canReadLibrary: true });
+      expect(reconciled.communityCount).toBeGreaterThan(0);
+
+      const overview = lib.exploreOverview({
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(overview.visibleNodeCount).toBe(3);
+      expect(overview.communities.length).toBeGreaterThan(0);
+      expect(overview.communities.every((community) => community.memberCount === 3)).toBe(true);
+
+      const community = overview.communities[0]!;
+      const expanded = lib.exploreExpand({
+        id: community.id,
+        limit: 80,
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(expanded.nodes.map((entry) => entry.id).sort()).toEqual(["lib-a", "lib-b", "lib-c"]);
+      expect(expanded.nodes.some((entry) => entry.id === "lib-d")).toBe(false);
+
+      expect(
+        lib.exploreEdgeSummary({
+          fromId: "lib-a",
+          toId: "lib-d",
+          storeKey: "default",
+          agentId: "main",
+          canReadLibrary: true,
+        }),
+      ).toBeNull();
+
+      expect(() => lib.exploreOverview({ canReadLibrary: false })).toThrow(AccessDeniedError);
+      expect(() =>
+        lib.exploreExpand({ id: community.id, canReadLibrary: false }),
+      ).toThrow(AccessDeniedError);
+    } finally {
+      await lib.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
+describe("O-3 stage-2A review regressions", () => {
+  function seedVaultSummaries(db: DatabaseSync, count: number): void {
+    ensureStateSchema(db);
+    const insert = db.prepare(
+      `INSERT OR REPLACE INTO explore_summaries
+        (partition, source_id, title, summary_json, source_hash, updated_ms)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    db.exec("BEGIN IMMEDIATE");
+    for (let index = 0; index < count; index += 1) {
+      insert.run(
+        "private",
+        `rec-${index}`,
+        `Record ${index}`,
+        JSON.stringify([
+          { term: `cluster${Math.floor(index / 6)}core`, weight: 1 },
+          { term: `tail${index}`, weight: 0.2 },
+        ]),
+        `hash-${index}`,
+        1,
+      );
+    }
+    db.exec("COMMIT");
+  }
+
+  it("B-3 keeps a 501-2000 dirty projection stale and warms only cold/small ones", () => {
+    expect(
+      shouldSynchronouslyReconcileExplore({
+        graphVersion: 0,
+        dirty: true,
+        summaryCount: 2000,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSynchronouslyReconcileExplore({
+        graphVersion: 0,
+        dirty: true,
+        summaryCount: 2001,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSynchronouslyReconcileExplore({
+        graphVersion: 1,
+        dirty: true,
+        summaryCount: 500,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSynchronouslyReconcileExplore({
+        graphVersion: 1,
+        dirty: true,
+        summaryCount: 501,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSynchronouslyReconcileExplore({
+        graphVersion: 1,
+        dirty: false,
+        summaryCount: 10,
+      }),
+    ).toBe(false);
+  });
+
+  it("B-3 uses the same 0.05 minScore for default and explicit reconciles", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      seedVaultSummaries(db, 12);
+      const first = reconcileVaultExploreGraph(db, "private");
+      expect(first.mode).toBe("full");
+      const second = reconcileVaultExploreGraph(db, "private", { minScore: 0.05 });
+      expect(second.mode).toBe("skipped");
+      expect(second.graphVersion).toBe(first.graphVersion);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("A-1 filters cluster and subgraph edges by minScore", () => {
+    const overview: ExploreOverview = {
+      graphVersion: 1,
+      summaryCount: 4,
+      nodeCount: 4,
+      edgeCount: 1,
+      communityCount: 2,
+      communities: [
+        {
+          id: "cluster:v:a",
+          label: "A",
+          memberCount: 2,
+          internalEdges: 1,
+          degree: 1,
+          topTerms: [{ term: "alpha", weight: 1 }],
+          representativeId: "a1",
+        },
+        {
+          id: "cluster:v:b",
+          label: "B",
+          memberCount: 2,
+          internalEdges: 1,
+          degree: 1,
+          topTerms: [{ term: "beta", weight: 1 }],
+          representativeId: "b1",
+        },
+      ],
+      edges: [
+        {
+          from: "cluster:v:a",
+          to: "cluster:v:b",
+          weight: 1,
+          score: 0.3,
+          terms: [{ term: "alpha", score: 0.3 }],
+        },
+      ],
+      dirty: false,
+      needsReconcile: false,
+      coldStart: false,
+      stale: false,
+    };
+    const loose = buildExploreClusterPayload(
+      "vault",
+      [{ sourceKind: "vault", overview }],
+      { offset: 0, limit: 200, minScore: 0 },
+    );
+    const strict = buildExploreClusterPayload(
+      "vault",
+      [{ sourceKind: "vault", overview }],
+      { offset: 0, limit: 200, minScore: 0.99 },
+    );
+    expect(loose.edges).toHaveLength(1);
+    expect(strict.edges).toEqual([]);
+
+    const expanded: ExploreExpandedGraph = {
+      level: "subgraph",
+      focusId: "a1",
+      depth: 1,
+      total: 2,
+      nodes: [
+        { id: "a1", title: "A1", degree: 1 },
+        { id: "a2", title: "A2", degree: 1 },
+      ],
+      edges: [
+        {
+          from: "a1",
+          to: "a2",
+          score: 0.3,
+          terms: [{ term: "alpha", score: 0.3 }],
+        },
+      ],
+    };
+    const strictSubgraph = buildExploreSubgraphPayload("vault", "vault", expanded, 0.99);
+    expect(strictSubgraph.nodes).toHaveLength(2);
+    expect(strictSubgraph.edges).toEqual([]);
+  });
+
+  it("B-2 recomputes internalEdges/degree from visible members only", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-lib-b2a-"));
+    const dbPath = path.join(dir, "library.sqlite");
+    const entries: Array<{ id: string; terms: Record<string, number>; invisible?: boolean }> = [
+      { id: "v1", terms: { alphacluster: 1 } },
+      { id: "v2", terms: { alphacluster: 1 } },
+      { id: "v3", terms: { betacluster: 1 } },
+      { id: "v4", terms: { betacluster: 1 } },
+      { id: "x1", terms: { alphacluster: 1, TOPSECRET_CODENAME: 1 }, invisible: true },
+      { id: "x2", terms: { alphacluster: 1, TOPSECRET_CODENAME: 1 }, invisible: true },
+    ];
+    seedLibraryDb(
+      dbPath,
+      entries.map((entry) => ({
+        fileId: entry.id,
+        relPath: `mounted/${entry.id}.pdf`,
+        filename: `${entry.id}.pdf`,
+        mediaType: "application/pdf",
+      })),
+      entries.map((entry) => node(entry.id, entry.terms, "library")),
+    );
+    const db = openVerifiedDatabase(dbPath);
+    ensureLibrarySchema(db);
+    for (const entry of entries.filter((candidate) => candidate.invisible)) {
+      db.prepare("UPDATE library_files SET stores_json = ? WHERE file_id = ?").run(
+        '["other-store"]',
+        entry.id,
+      );
+    }
+    const lib = new LibraryStorage({ libraryRoot: path.join(dir, "library"), db, stateDir: dir });
+    try {
+      lib.reconcileExploreGraph({ canReadLibrary: true });
+      const overview = lib.exploreOverview({
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(overview.communities).toHaveLength(2);
+      expect(overview.communities.every((community) => community.memberCount === 2)).toBe(true);
+      expect(overview.communities.every((community) => community.internalEdges === 1)).toBe(true);
+      expect(JSON.stringify(overview)).not.toContain("TOPSECRET_CODENAME");
+    } finally {
+      await lib.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("B-2 never aggregates an invisible cross-store bridge into coarse edges", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-lib-b2b-"));
+    const dbPath = path.join(dir, "library.sqlite");
+    const entries: Array<{ id: string; terms: Record<string, number>; invisible?: boolean }> = [
+      { id: "v1", terms: { alphacluster: 1 } },
+      { id: "v2", terms: { alphacluster: 1 } },
+      { id: "v3", terms: { betacluster: 1 } },
+      { id: "v4", terms: { betacluster: 1 } },
+      { id: "x", terms: { alphacluster: 1, TOPSECRET_CODENAME: 1 }, invisible: true },
+      { id: "y", terms: { betacluster: 1, TOPSECRET_CODENAME: 1 }, invisible: true },
+    ];
+    seedLibraryDb(
+      dbPath,
+      entries.map((entry) => ({
+        fileId: entry.id,
+        relPath: `mounted/${entry.id}.pdf`,
+        filename: `${entry.id}.pdf`,
+        mediaType: "application/pdf",
+      })),
+      entries.map((entry) => node(entry.id, entry.terms, "library")),
+    );
+    const db = openVerifiedDatabase(dbPath);
+    ensureLibrarySchema(db);
+    for (const entry of entries.filter((candidate) => candidate.invisible)) {
+      db.prepare("UPDATE library_files SET stores_json = ? WHERE file_id = ?").run(
+        '["other-store"]',
+        entry.id,
+      );
+    }
+    const lib = new LibraryStorage({ libraryRoot: path.join(dir, "library"), db, stateDir: dir });
+    try {
+      lib.reconcileExploreGraph({ canReadLibrary: true });
+      const overview = lib.exploreOverview({
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(JSON.stringify(overview)).not.toContain("TOPSECRET_CODENAME");
+      expect(
+        overview.communities.some((community) =>
+          community.topTerms.some((term) => term.term === "TOPSECRET_CODENAME"),
+        ),
+      ).toBe(false);
+      expect(overview.edges).toEqual([]);
+    } finally {
+      await lib.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("A-3 applies Library ACL before LIMIT so hidden high-degree members cannot crowd out visible ones", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-lib-a3a-"));
+    const dbPath = path.join(dir, "library.sqlite");
+    const entries: Array<{ id: string; terms: Record<string, number>; invisible?: boolean }> = [
+      { id: "v1", terms: { clustercore: 1, v1only: 0.2 } },
+      { id: "v2", terms: { clustercore: 1, v2only: 0.2 } },
+      { id: "v3", terms: { clustercore: 1, v3only: 0.2 } },
+      { id: "v4", terms: { clustercore: 1, v4only: 0.2 } },
+      ...Array.from({ length: 8 }, (_, index) => ({
+        id: `x${index}`,
+        terms: { clustercore: 1, secretcore: 1, [`x${index}only`]: 0.5 },
+        invisible: true,
+      })),
+    ];
+    seedLibraryDb(
+      dbPath,
+      entries.map((entry) => ({
+        fileId: entry.id,
+        relPath: `mounted/${entry.id}.pdf`,
+        filename: `${entry.id}.pdf`,
+        mediaType: "application/pdf",
+      })),
+      entries.map((entry) => node(entry.id, entry.terms, "library")),
+    );
+    const db = openVerifiedDatabase(dbPath);
+    ensureLibrarySchema(db);
+    for (const entry of entries.filter((candidate) => candidate.invisible)) {
+      db.prepare("UPDATE library_files SET stores_json = ? WHERE file_id = ?").run(
+        '["other-store"]',
+        entry.id,
+      );
+    }
+    const lib = new LibraryStorage({ libraryRoot: path.join(dir, "library"), db, stateDir: dir });
+    try {
+      lib.reconcileExploreGraph({ canReadLibrary: true });
+      const overview = lib.exploreOverview({
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      const community = overview.communities[0]!;
+      const expanded = lib.exploreExpand({
+        id: community.id,
+        limit: 4,
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      expect(expanded.nodes.map((entry) => entry.id).sort()).toEqual([
+        "v1",
+        "v2",
+        "v3",
+        "v4",
+      ]);
+    } finally {
+      await lib.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("A-3 never reaches a visible 2-hop node through an invisible bridge", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-lib-a3b-"));
+    const dbPath = path.join(dir, "library.sqlite");
+    const entries: Array<{ id: string; terms: Record<string, number>; invisible?: boolean }> = [
+      { id: "v1", terms: { bridgeterm: 1, v1only: 0.2 } },
+      { id: "v2", terms: { hiddenterm: 1, v2only: 0.2 } },
+      { id: "x", terms: { bridgeterm: 1, hiddenterm: 1 }, invisible: true },
+    ];
+    seedLibraryDb(
+      dbPath,
+      entries.map((entry) => ({
+        fileId: entry.id,
+        relPath: `mounted/${entry.id}.pdf`,
+        filename: `${entry.id}.pdf`,
+        mediaType: "application/pdf",
+      })),
+      entries.map((entry) => node(entry.id, entry.terms, "library")),
+    );
+    const db = openVerifiedDatabase(dbPath);
+    ensureLibrarySchema(db);
+    db.prepare("UPDATE library_files SET stores_json = ? WHERE file_id = ?").run(
+      '["other-store"]',
+      "x",
+    );
+    const lib = new LibraryStorage({ libraryRoot: path.join(dir, "library"), db, stateDir: dir });
+    try {
+      lib.reconcileExploreGraph({ canReadLibrary: true });
+      const expanded = lib.exploreExpand({
+        id: "v1",
+        depth: 2,
+        limit: 80,
+        storeKey: "default",
+        agentId: "main",
+        canReadLibrary: true,
+      });
+      const ids = expanded.nodes.map((entry) => entry.id);
+      expect(ids).toContain("v1");
+      expect(ids).not.toContain("v2");
+      expect(ids).not.toContain("x");
+    } finally {
+      await lib.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("B-4 expands a cluster without depth to 80 nodes and honours input.limit", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-explore-b4-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const service = makeService(stateDir);
+    const ctx = privateToolContext();
+    try {
+      for (let index = 0; index < 30; index += 1) {
+        await service.handlers.save_page(
+          {
+            requestId: `req-b4-${index}`,
+            type: "concept",
+            title: `Cluster member ${index}`,
+            body: `sharedclusterb4 member${index}`,
+          },
+          ctx,
+        );
+      }
+      const clusters = (await service.handlers.explore(
+        { scope: "vault", view: "clusters" },
+        ctx,
+      )) as { nodes: Array<{ id: string; memberCount?: number }> };
+      const sorted = [...clusters.nodes].sort(
+        (a, b) => (b.memberCount ?? 0) - (a.memberCount ?? 0),
+      );
+      const focus = sorted.find((entry) => (entry.memberCount ?? 0) >= 7);
+      expect(focus).toBeTruthy();
+
+      const noDepth = (await service.handlers.explore(
+        { scope: "vault", id: focus!.id },
+        ctx,
+      )) as { nodes: unknown[]; edges: unknown[] };
+      expect(noDepth.nodes.length).toBeGreaterThan(6);
+      expect(noDepth.nodes.length).toBeLessThanOrEqual(80);
+      expect(Check(contract.operations.explore.output, noDepth)).toBe(true);
+
+      const limited = (await service.handlers.explore(
+        { scope: "vault", id: focus!.id, depth: 2, limit: 20 },
+        ctx,
+      )) as { nodes: unknown[] };
+      expect(limited.nodes.length).toBeGreaterThan(0);
+      expect(limited.nodes.length).toBeLessThanOrEqual(20);
+      expect(Check(contract.operations.explore.output, limited)).toBe(true);
+    } finally {
+      await service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

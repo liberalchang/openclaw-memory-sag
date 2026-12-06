@@ -39,14 +39,16 @@ function trimSearchHit(hit) {
         sheet: hit.sheet,
         text: truncateUtf16Safe(hit.text, LEAN_HIT_TEXT_MAX_CHARS),
         score: hit.score,
-        supersededBy: hit.supersededBy,
-        via: hit.via,
-        hopFound: hit.hopFound,
-        viaTerms: hit.viaTerms,
-        contextBefore: hit.contextBefore,
-        contextAfter: hit.contextAfter,
-        hasEvidenceWarning: hit.hasEvidenceWarning,
-        anchorWarnings: hit.anchorWarnings,
+        ...(hit.supersededBy !== undefined ? { supersededBy: hit.supersededBy } : {}),
+        ...(hit.via !== undefined ? { via: hit.via } : {}),
+        ...(hit.hopFound !== undefined ? { hopFound: hit.hopFound } : {}),
+        ...(hit.viaTerms !== undefined ? { viaTerms: hit.viaTerms } : {}),
+        ...(hit.contextBefore !== undefined ? { contextBefore: hit.contextBefore } : {}),
+        ...(hit.contextAfter !== undefined ? { contextAfter: hit.contextAfter } : {}),
+        ...(hit.hasEvidenceWarning !== undefined
+            ? { hasEvidenceWarning: hit.hasEvidenceWarning }
+            : {}),
+        ...(hit.anchorWarnings !== undefined ? { anchorWarnings: hit.anchorWarnings } : {}),
     };
 }
 function trimLibraryFile(file) {
@@ -65,13 +67,13 @@ function trimLibraryFile(file) {
         stores: file.stores,
         agents: file.agents,
         parseStatus: file.parseStatus,
-        pageCount: file.pageCount,
-        issue: file.issue,
+        ...(file.pageCount !== undefined ? { pageCount: file.pageCount } : {}),
+        ...(file.issue !== undefined ? { issue: file.issue } : {}),
         dirty: file.dirty,
         firstChunkId: file.firstChunkId,
-        uploadedBy: file.uploadedBy,
-        uploadedAt: file.uploadedAt,
-        indexedAt: file.indexedAt,
+        ...(file.uploadedBy !== undefined ? { uploadedBy: file.uploadedBy } : {}),
+        ...(file.uploadedAt !== undefined ? { uploadedAt: file.uploadedAt } : {}),
+        ...(file.indexedAt !== undefined ? { indexedAt: file.indexedAt } : {}),
     };
 }
 function trimTemporalReference(ref) {
@@ -84,8 +86,8 @@ function trimTemporalReference(ref) {
         revision: ref.revision,
         hash: ref.hash,
         lifecycle: ref.lifecycle,
-        supersededBy: ref.supersededBy,
-        expiresAt: ref.expiresAt,
+        ...(ref.supersededBy !== undefined ? { supersededBy: ref.supersededBy } : {}),
+        ...(ref.expiresAt !== undefined ? { expiresAt: ref.expiresAt } : {}),
     };
 }
 function trimChronicleItem(item) {
@@ -96,7 +98,7 @@ function trimChronicleItem(item) {
         precision: item.precision,
         summary: item.summary,
         entities: item.entities,
-        sourcePage: item.sourcePage,
+        ...(item.sourcePage !== undefined ? { sourcePage: item.sourcePage } : {}),
         evidenceCount: item.evidenceCount,
     };
 }
@@ -150,18 +152,20 @@ const projectors = {
             hash: r.hash,
             updatedAt: r.updatedAt,
             recordedAt: r.recordedAt,
-            assertionOrigin: r.assertionOrigin,
             aliases: r.aliases,
             tags: r.tags,
-            claimKind: r.claimKind,
-            occurredAt: r.occurredAt,
-            dueAt: r.dueAt,
-            excerpt: r.excerpt,
-            hasEvidenceWarning: r.hasEvidenceWarning,
-            anchorWarnings: r.anchorWarnings,
-            supersededBy: r.supersededBy,
-            mergedInto: r.mergedInto,
-            mergedFrom: r.mergedFrom,
+            ...(r.claimKind !== undefined ? { claimKind: r.claimKind } : {}),
+            ...(r.assertionOrigin !== undefined ? { assertionOrigin: r.assertionOrigin } : {}),
+            ...(r.occurredAt !== undefined ? { occurredAt: r.occurredAt } : {}),
+            ...(r.dueAt !== undefined ? { dueAt: r.dueAt } : {}),
+            ...(r.excerpt !== undefined ? { excerpt: r.excerpt } : {}),
+            ...(r.hasEvidenceWarning !== undefined
+                ? { hasEvidenceWarning: r.hasEvidenceWarning }
+                : {}),
+            ...(r.anchorWarnings !== undefined ? { anchorWarnings: r.anchorWarnings } : {}),
+            ...(r.supersededBy !== undefined ? { supersededBy: r.supersededBy } : {}),
+            ...(r.mergedInto !== undefined ? { mergedInto: r.mergedInto } : {}),
+            ...(r.mergedFrom !== undefined ? { mergedFrom: r.mergedFrom } : {}),
         })),
         total: res.total,
         offset: res.offset,

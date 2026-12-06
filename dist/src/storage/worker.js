@@ -105,7 +105,15 @@ async function dispatchRpc(activeHost, requestId, method, params) {
         case "getVocabulary":
             return activeHost.getVocabulary(access, args.opts);
         case "getExploreSummaries":
-            return activeHost.getExploreSummaries(access);
+            return activeHost.getExploreSummaries(access, args.opts);
+        case "reconcileExploreGraph":
+            return activeHost.reconcileExploreGraph(access, args.opts);
+        case "exploreOverview":
+            return activeHost.exploreOverview(access, args.opts);
+        case "exploreExpand":
+            return activeHost.exploreExpand(access, args.opts);
+        case "exploreEdgeSummary":
+            return activeHost.exploreEdgeSummary(access, args.fromId, args.toId);
         case "exploreSnippets":
             return activeHost.exploreSnippets(access, args.sourceId, args.term, args.limit);
         case "listReadableTargets":

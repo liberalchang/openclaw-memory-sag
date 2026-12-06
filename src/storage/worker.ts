@@ -179,7 +179,31 @@ async function dispatchRpc(
         args.opts as { prefix?: string; folded?: string; limit?: number } | undefined,
       );
     case "getExploreSummaries":
-      return activeHost.getExploreSummaries(access!);
+      return activeHost.getExploreSummaries(
+        access!,
+        args.opts as { ids?: string[]; limit?: number } | undefined,
+      );
+    case "reconcileExploreGraph":
+      return activeHost.reconcileExploreGraph(
+        access!,
+        args.opts as { minScore?: number; forceFull?: boolean } | undefined,
+      );
+    case "exploreOverview":
+      return activeHost.exploreOverview(
+        access!,
+        args.opts as { limit?: number; maxEdges?: number } | undefined,
+      );
+    case "exploreExpand":
+      return activeHost.exploreExpand(
+        access!,
+        args.opts as { id: string; depth?: number; limit?: number; maxEdges?: number },
+      );
+    case "exploreEdgeSummary":
+      return activeHost.exploreEdgeSummary(
+        access!,
+        args.fromId as string,
+        args.toId as string,
+      );
     case "exploreSnippets":
       return activeHost.exploreSnippets(
         access!,

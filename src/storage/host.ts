@@ -65,6 +65,16 @@ import {
   type VerifyOutput,
   type WithdrawInput,
 } from "../vault/storage.js";
+import {
+  queryVaultExploreEdge,
+  queryVaultExploreExpand,
+  queryVaultExploreOverview,
+  reconcileVaultExploreGraph,
+  type ExploreEdgeSummary,
+  type ExploreExpandedGraph,
+  type ExploreOverview,
+  type ExploreReconcileResult,
+} from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import {
@@ -1218,21 +1228,97 @@ export class StorageHost {
       .all(partition, limit) as Array<{ term: string; foldedTerm: string; df: number }>;
   }
 
-  /** Return Top-64 weighted Explore summaries for records in the authorized partition. */
+  /** Return Explore summaries for records in the authorized partition (all, by id, or Top-N). */
   async getExploreSummaries(
     access: VaultStorageAccess,
+    opts?: { ids?: string[]; limit?: number },
   ): Promise<Array<{ sourceId: string; title: string; terms: Array<{ term: string; weight: number }> }>> {
     access.assertCurrent();
     await this.syncIfNeeded(access);
     const partition = partitionKey(access.scope);
-    const rows = this.db
-      .prepare("SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?")
-      .all(partition) as Array<{ source_id: string; title: string; summary_json: string }>;
+    const ids = opts?.ids?.filter((id) => typeof id === "string" && id.length > 0);
+    const rows = ids && ids.length > 0
+      ? (this.db
+          .prepare(
+            `SELECT source_id, title, summary_json FROM explore_summaries
+             WHERE partition = ? AND source_id IN (${ids.map(() => "?").join(",")})`,
+          )
+          .all(partition, ...ids) as Array<{
+          source_id: string;
+          title: string;
+          summary_json: string;
+        }>)
+      : opts?.limit !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT source_id, title, summary_json FROM explore_summaries
+               WHERE partition = ? ORDER BY updated_ms DESC, source_id ASC LIMIT ?`,
+            )
+            .all(partition, Math.max(0, Math.min(2000, Math.floor(opts.limit)))) as Array<{
+            source_id: string;
+            title: string;
+            summary_json: string;
+          }>)
+        : (this.db
+            .prepare(
+              "SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?",
+            )
+            .all(partition) as Array<{
+            source_id: string;
+            title: string;
+            summary_json: string;
+          }>);
     return rows.map((r) => ({
       sourceId: r.source_id,
       title: r.title,
       terms: JSON.parse(r.summary_json) as Array<{ term: string; weight: number }>,
     }));
+  }
+
+  /** Rebuild the Vault Explore graph projection for `access.scope` (maintenance or small-library lazy build). */
+  async reconcileExploreGraph(
+    access: VaultStorageAccess,
+    opts?: { minScore?: number; forceFull?: boolean },
+  ): Promise<ExploreReconcileResult> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    const partition = partitionKey(access.scope);
+    return reconcileVaultExploreGraph(this.db, partition, opts);
+  }
+
+  /** Read the precomputed Vault community layer; never builds the graph. */
+  async exploreOverview(
+    access: VaultStorageAccess,
+    opts?: { limit?: number; maxEdges?: number },
+  ): Promise<ExploreOverview> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return queryVaultExploreOverview(this.db, partitionKey(access.scope), opts);
+  }
+
+  /** Expand a Vault cluster or a node's bounded neighbourhood from the projection. */
+  async exploreExpand(
+    access: VaultStorageAccess,
+    opts: { id: string; depth?: number; limit?: number; maxEdges?: number },
+  ): Promise<ExploreExpandedGraph> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return queryVaultExploreExpand(this.db, partitionKey(access.scope), opts);
+  }
+
+  /** Point-read one precomputed Vault edge. */
+  async exploreEdgeSummary(
+    access: VaultStorageAccess,
+    fromId: string,
+    toId: string,
+  ): Promise<ExploreEdgeSummary | null> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return queryVaultExploreEdge(this.db, partitionKey(access.scope), fromId, toId);
   }
 
   /**

@@ -9,6 +9,7 @@ export const MAINTENANCE_JOBS = [
     "relink",
     "anchor-reconcile",
     "chronicle-reconcile",
+    "explore-reconcile",
 ];
 /** Relink page size per Store per pass. */
 const RELINK_PAGE = 500;
@@ -222,6 +223,16 @@ export class Maintenance {
         catch (err) {
             this.deps.log?.warn?.(`Memory SAG maintenance library rescan failed: ${err instanceof Error ? err.message : String(err)}`);
         }
+        // Refresh the shared Library community projection once per pass; its failure
+        // is logged but never blocks Vault maintenance.
+        if (this.deps.library.reconcileExploreGraph) {
+            try {
+                await this.deps.library.reconcileExploreGraph();
+            }
+            catch (err) {
+                this.deps.log?.warn?.(`Memory SAG maintenance library explore reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
         let snapshot = null;
         try {
             snapshot = await this.deps.snapshot();
@@ -285,6 +296,7 @@ export class Maintenance {
                     }
                     await client.reconcileAnchors(pinned, this.anchorResolver());
                     await client.reconcileChronicle(pinned);
+                    await client.reconcileExploreGraph(pinned);
                 });
                 result.outcome = "ok";
             }

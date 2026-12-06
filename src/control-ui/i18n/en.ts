@@ -274,6 +274,25 @@ export const enMessages = {
       loadFailed: "Failed to load the association graph.",
       evidenceFailed: "Failed to load co-occurrence evidence.",
       termScore: "{term} ({score})",
+      statsClusters: "Clusters {nodes} ({totalRecords} records) · {edges} links",
+      breadcrumbRoot: "Overview",
+      backToGlobal: "Back to overview",
+      depthLabel: "Depth",
+      depth1: "1 hop",
+      depth2: "2 hops",
+      expandCluster: "Expand cluster",
+      expandNeighborhood: "Expand neighborhood",
+      focusTopNeighbors: "Focus top 5",
+      memberCount: "{count} records",
+      clusterEdgeHint: "Expand a cluster first to inspect concrete record evidence.",
+      degradedTitle: "Graph index notice",
+      degradedReasons: {
+        graph_indexing:
+          "Community indexing is still running in the background; showing a bounded preview.",
+        stale_cache: "Showing the previous community view while new records wait for refresh.",
+        budget_capped: "The output exceeded the host budget and was reduced to a bounded preview.",
+      },
+      degradedRefresh: "Refresh now",
     },
     record: {
       readOnlyNotice:

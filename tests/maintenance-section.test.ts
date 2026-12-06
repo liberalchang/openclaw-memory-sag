@@ -42,7 +42,14 @@ const defaultStatus: Status = {
   running: false,
   nextRunAt: "2026-12-05T03:30:00.000Z",
   lastRun: null,
-  jobs: ["library-rescan", "sync-index", "relink", "anchor-reconcile", "chronicle-reconcile"],
+  jobs: [
+    "library-rescan",
+    "sync-index",
+    "relink",
+    "anchor-reconcile",
+    "chronicle-reconcile",
+    "explore-reconcile",
+  ],
 };
 
 function defaultAnswers(status: Status = defaultStatus): Record<string, Answer> {
