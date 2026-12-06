@@ -51,6 +51,8 @@ export type ForceGraphOptions = {
   kindLabel?: (kind: GraphNode["sourceKind"]) => string;
   /** O-4 rich tooltip line (record type + claim count); falls back to `kindLabel`. */
   describeNode?: (node: GraphNode) => string | null;
+  /** O-5 ego centre: drawn with a double ring. */
+  focusId?: string | null;
 };
 
 export type ForceGraphController = {
@@ -121,6 +123,24 @@ const PAGE_TYPE_COLORS: Record<string, string> = {
 };
 
 const CLAIM_COLOR = "#d97706";
+
+/** O-5 relation edge colours; `contradicts` uses a warning red. */
+function relationStrokeColor(relation: string | undefined): string {
+  switch (relation) {
+    case "contradicts":
+      return "#dc2626";
+    case "updates":
+      return "#7c3aed";
+    case "reaffirms":
+      return "#2563eb";
+    case "depends_on":
+      return "#0891b2";
+    case "supersedes":
+      return "#b45309";
+    default:
+      return "#a16207";
+  }
+}
 
 /** Canvas fill colour for one node, keeping clusters/Library at their legacy colours. */
 export function graphNodeColor(node: GraphNode): string {
@@ -788,23 +808,44 @@ export function mountForceGraph(
         : !selected || edge.from === selected || edge.to === selected;
       const shared = edge.edgeKind === "shared_claims";
       // Cluster-level coarse edges carry no edgeKind; only semantic fallback
-      // edges are drawn dashed.
+      // and O-5 shared-page edges are drawn dashed.
       const semantic = edge.edgeKind === "semantic";
+      const sharedPages = edge.edgeKind === "shared_pages";
+      const claimEntity = edge.edgeKind === "claim_entity";
+      const claimRelation = edge.edgeKind === "claim_relation";
       context.beginPath();
       context.moveTo(a.x, a.y);
       context.lineTo(b.x, b.y);
-      context.setLineDash?.(semantic ? [4, 3] : []);
+      context.setLineDash?.(semantic || sharedPages ? [4, 3] : []);
       context.globalAlpha = incident ? 1 : shared ? 0.5 : 0.32;
-      context.strokeStyle = shared
-        ? incident
+      if (shared) {
+        context.strokeStyle = incident
           ? "rgba(37, 99, 235, 0.9)"
-          : "rgba(37, 99, 235, 0.35)"
-        : incident
+          : "rgba(37, 99, 235, 0.35)";
+      } else if (claimEntity) {
+        context.strokeStyle = incident
+          ? "rgba(217, 119, 6, 0.9)"
+          : "rgba(217, 119, 6, 0.35)";
+      } else if (claimRelation) {
+        const color = relationStrokeColor(edge.relation);
+        context.strokeStyle = color;
+        if (!incident) {
+          context.globalAlpha = 0.28;
+        }
+      } else if (sharedPages) {
+        context.strokeStyle = incident
+          ? "rgba(217, 119, 6, 0.65)"
+          : "rgba(217, 119, 6, 0.25)";
+      } else {
+        context.strokeStyle = incident
           ? "rgba(100, 116, 139, 0.75)"
           : "rgba(148, 163, 184, 0.16)";
+      }
       context.lineWidth = shared
         ? (1 + Math.min(5, Math.log2((edge.weight ?? 1) + 1) * 1.2)) * (incident ? 1 : 0.7)
-        : (1 + Math.max(0, Math.min(1, edge.score)) * 3) * (incident ? 1 : 0.7);
+        : claimEntity || claimRelation || sharedPages
+          ? 1.8 * (incident ? 1 : 0.7)
+          : (1 + Math.max(0, Math.min(1, edge.score)) * 3) * (incident ? 1 : 0.7);
       context.stroke();
       context.globalAlpha = 1;
       context.setLineDash?.([]);
@@ -875,12 +916,28 @@ export function mountForceGraph(
 
       context.globalAlpha = alpha;
       context.beginPath();
-      context.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+      if (node.recordKind === "claim") {
+        const half = radius + 1;
+        context.moveTo(screen.x, screen.y - half);
+        context.lineTo(screen.x + half, screen.y);
+        context.lineTo(screen.x, screen.y + half);
+        context.lineTo(screen.x - half, screen.y);
+        context.closePath();
+      } else {
+        context.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+      }
       context.fillStyle = graphNodeColor(node);
       context.fill();
       context.lineWidth = isSelected || isHovered ? 3 : 1;
       context.strokeStyle = isSelected || isHovered ? labelColor : "rgba(255, 255, 255, 0.85)";
       context.stroke();
+      if (options.focusId === node.id) {
+        context.beginPath();
+        context.arc(screen.x, screen.y, radius + 5, 0, Math.PI * 2);
+        context.strokeStyle = CLAIM_COLOR;
+        context.lineWidth = 2;
+        context.stroke();
+      }
       if (node.nodeKind === "cluster" && (node.memberCount ?? 0) > 1) {
         context.fillStyle = "#ffffff";
         context.font = `${Math.max(8, Math.min(12, 9 * transform.scale))}px ${LABEL_FONT_FAMILY}`;

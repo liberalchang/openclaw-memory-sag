@@ -176,6 +176,7 @@ export async function renderDetailView(
   titleWrap.append(metaRow);
 
   const actionRow = el("div", undefined, "sag-detail-actions");
+  const relatedPage = res.connections.find((conn) => conn.kind === "page");
   const askBtn = button(
     t("sag.record.askAgent"),
     () =>
@@ -240,6 +241,22 @@ export async function renderDetailView(
   );
 
   actionRow.append(askBtn, correctBtn, reconcileBtn, reconcileStatus);
+  if (r.kind === "claim") {
+    const claimEgoBtn = button(
+      t("sag.record.viewClaimNeighborhood"),
+      () =>
+        ui.openClaimEgo(r.id, {
+          title: r.title,
+          ...(relatedPage
+            ? { fromPageId: relatedPage.id, fromPageTitle: relatedPage.title }
+            : {}),
+          returnTarget: "detail",
+        }),
+      "sag-button sag-quiet",
+    );
+    claimEgoBtn.dataset.action = "open-claim-ego";
+    actionRow.append(claimEgoBtn);
+  }
   head.append(titleWrap, actionRow);
   wrap.append(head);
 
@@ -310,7 +327,25 @@ export async function renderDetailView(
         "sag-card-button",
       );
       linkBtn.prepend(chip(conn.type));
-      li.append(linkBtn);
+      const cardActions = el("div", undefined, "sag-actions");
+      cardActions.append(linkBtn);
+      if (r.kind === "page" && conn.kind === "claim") {
+        const egoBtn = button(
+          t("sag.record.viewClaimNeighborhood"),
+          () =>
+            ui.openClaimEgo(conn.id, {
+              title: conn.title,
+              fromPageId: r.id,
+              fromPageTitle: r.title,
+              returnTarget: "detail",
+            }),
+          "sag-button sag-quiet",
+        );
+        egoBtn.dataset.action = "open-claim-ego";
+        egoBtn.dataset.claimId = conn.id;
+        cardActions.append(egoBtn);
+      }
+      li.append(cardActions);
       connList.append(li);
     }
     connSection.append(connList);

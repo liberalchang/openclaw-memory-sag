@@ -222,6 +222,11 @@ async function dispatchRpc(
             }
           | undefined,
       );
+    case "exploreClaimEgo":
+      return activeHost.exploreClaimEgo(
+        access!,
+        args.opts as { claimId: string; limit?: number; fromPageId?: string },
+      );
     case "exploreSharedClaims":
       return activeHost.exploreSharedClaims(
         access!,

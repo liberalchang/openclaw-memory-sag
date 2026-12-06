@@ -611,7 +611,30 @@ export function ensureExploreGraphSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_vpcl_claim
       ON vault_page_claim_links_v1(partition, claim_id, page_id);
+
+    -- O-5: explicit active-claim semantic relations (continuity | dependencies | supersedes).
+    CREATE TABLE IF NOT EXISTS vault_claim_relations_v1 (
+      partition TEXT NOT NULL,
+      from_claim_id TEXT NOT NULL,
+      to_record_id TEXT NOT NULL,
+      relation TEXT NOT NULL CHECK (relation IN ('reaffirms', 'updates', 'contradicts', 'depends_on', 'supersedes')),
+      PRIMARY KEY (partition, from_claim_id, to_record_id, relation)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_vcr_to
+      ON vault_claim_relations_v1(partition, to_record_id, from_claim_id, relation);
   `);
+  // Migrate the O-5 reverse index from the first delivery so Tier 2 relations
+  // are answered by a covering index.
+  const vcrIndex = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_vcr_to'")
+    .get() as { sql: string } | undefined;
+  if (vcrIndex && !vcrIndex.sql.includes("relation")) {
+    db.exec("DROP INDEX idx_vcr_to");
+    db.exec(
+      "CREATE INDEX idx_vcr_to ON vault_claim_relations_v1(partition, to_record_id, from_claim_id, relation)",
+    );
+  }
   addColumnIfMissing(db, "explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, "explore_graph_meta_v1", "max_df_ratio", "REAL NOT NULL DEFAULT 1.0");
   addColumnIfMissing(db, "explore_graph_meta_v1", "graph_model", "TEXT NOT NULL DEFAULT 'document'");

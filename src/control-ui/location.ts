@@ -40,6 +40,8 @@ export type SagLocation = {
   until: string;
   timeField: SagTimeField;
   cursor: string;
+  ego: string;
+  fromPage: string;
 };
 
 function hasControlCharacter(value: string): boolean {
@@ -130,6 +132,8 @@ export function readLocation(
     until: cleanText(pickParam(params, "until"), 64),
     timeField,
     cursor: cleanText(pickParam(params, "cursor"), 512),
+    ego: cleanText(pickParam(params, "ego"), 96),
+    fromPage: cleanText(pickParam(params, "fromPage"), 96),
   };
 }
 
@@ -157,6 +161,8 @@ export function locationParams(state: SagLocation): Record<string, string> {
     ["p.until", state.until],
     ["p.timeField", state.timeField === "occurred_at" ? "" : state.timeField],
     ["p.cursor", state.cursor],
+    ["p.ego", state.ego],
+    ["p.fromPage", state.fromPage],
   ];
   return Object.fromEntries(entries.filter(([, v]) => v !== ""));
 }

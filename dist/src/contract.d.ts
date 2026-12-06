@@ -2245,8 +2245,9 @@ export declare const contract: {
                 limit: Type.TOptional<Type.TInteger>;
                 minScore: Type.TOptional<Type.TNumber>;
                 offset: Type.TOptional<Type.TInteger>;
-                view: Type.TOptional<Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"clusters">, Type.TLiteral<"nodes">]>>;
+                view: Type.TOptional<Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"clusters">, Type.TLiteral<"nodes">, Type.TLiteral<"ego">]>>;
                 depth: Type.TOptional<Type.TInteger>;
+                fromPageId: Type.TOptional<Type.TString>;
             }>;
             output: Type.TUnion<[Type.TObject<{
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
@@ -2278,9 +2279,10 @@ export declare const contract: {
                 total: Type.TInteger;
                 offset: Type.TInteger;
                 nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
-                level: Type.TOptional<Type.TUnion<[Type.TLiteral<"nodes">, Type.TLiteral<"clusters">, Type.TLiteral<"subgraph">]>>;
+                level: Type.TOptional<Type.TUnion<[Type.TLiteral<"nodes">, Type.TLiteral<"clusters">, Type.TLiteral<"subgraph">, Type.TLiteral<"ego">]>>;
                 focusId: Type.TOptional<Type.TString>;
                 depth: Type.TOptional<Type.TInteger>;
+                returnPageId: Type.TOptional<Type.TString>;
                 graphVersion: Type.TOptional<Type.TInteger>;
                 totalRecords: Type.TOptional<Type.TInteger>;
                 effectiveMinScore: Type.TOptional<Type.TNumber>;

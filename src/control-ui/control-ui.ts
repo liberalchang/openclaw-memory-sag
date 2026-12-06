@@ -350,6 +350,14 @@ export default defineControlUiPlugin({
             until: s.until,
             timeField: s.timeField,
             cursor: s.cursor,
+            ego:
+              s.tab === "explore" && s.exploreFocusMode === "ego"
+                ? s.exploreFocusId
+                : "",
+            fromPage:
+              s.tab === "explore" && s.exploreFocusMode === "ego"
+                ? s.exploreEgoReturnPageId
+                : "",
           }),
           viewKey: () =>
             JSON.stringify([
@@ -374,6 +382,9 @@ export default defineControlUiPlugin({
               s.since,
               s.until,
               s.timeField,
+              s.exploreFocusId,
+              s.exploreFocusMode,
+              s.exploreEgoReturnPageId,
             ]),
           writeLocation: (replace = false) => {
             if (!s.scopeChecked) return;
@@ -412,6 +423,33 @@ export default defineControlUiPlugin({
             if (s.tab === "settings" || s.tab === "library") {
               s.tab = "browse";
             }
+            syncShellChrome();
+            void ui.load();
+          },
+          openClaimEgo: (claimId, opts = {}) => {
+            ui.clearNotice();
+            if (s.exploreTimer) {
+              clearTimeout(s.exploreTimer);
+              s.exploreTimer = undefined;
+            }
+            // The ego graph is Vault-only; a Library-only scope would always be empty.
+            if (s.scope === "library") {
+              s.scope = "all";
+            }
+            if (s.statusSnapshot && (!s.statusSnapshot.initialized || !s.statusSnapshot.vaultId)) {
+              ui.flashNotice(t("sag.explore.egoRequiresVault"), "error");
+            }
+            s.tab = "explore";
+            s.selectedId = "";
+            s.exploreFocusId = claimId;
+            s.exploreFocusTitle = opts.title ?? claimId;
+            s.exploreFocusMode = "ego";
+            s.exploreSelectedId = claimId;
+            s.exploreEgoReturnPageId = opts.fromPageId ?? "";
+            s.exploreEgoReturnPageTitle = opts.fromPageTitle ?? "";
+            s.exploreEgoReturnTarget = opts.returnTarget ?? "detail";
+            s.exploreDepth = 1;
+            s.offset = 0;
             syncShellChrome();
             void ui.load();
           },
@@ -625,6 +663,25 @@ export default defineControlUiPlugin({
           s.until = next.until;
           s.timeField = next.timeField;
           s.cursor = next.cursor;
+          if (next.ego) {
+            if (next.ego !== s.exploreFocusId || s.exploreFocusMode !== "ego") {
+              s.exploreFocusTitle = "";
+              s.exploreEgoReturnPageTitle = "";
+            }
+            s.exploreFocusId = next.ego;
+            s.exploreFocusMode = "ego";
+            s.exploreEgoReturnPageId = next.fromPage;
+            s.exploreEgoReturnTarget = "";
+            s.exploreSelectedId = next.ego;
+          } else if (s.exploreFocusMode === "ego") {
+            s.exploreFocusId = "";
+            s.exploreFocusTitle = "";
+            s.exploreFocusMode = "";
+            s.exploreEgoReturnPageId = "";
+            s.exploreEgoReturnPageTitle = "";
+            s.exploreEgoReturnTarget = "";
+            s.exploreSelectedId = "";
+          }
           syncShellChrome();
           if (sameScope) {
             void ui.load();

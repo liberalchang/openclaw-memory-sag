@@ -301,6 +301,78 @@ export function syncVaultPageClaimGraphLinks(
   return true;
 }
 
+type ClaimRelationRow = {
+  fromClaimId: string;
+  toRecordId: string;
+  relation: "reaffirms" | "updates" | "contradicts" | "depends_on" | "supersedes";
+};
+
+/**
+ * Derive explicit active-claim relations for the O-5 ego graph from claim
+ * `continuity` / `dependencies` / `supersedes`. Targets must be active records.
+ * Returns whether the stored rows changed; callers mark Explore dirty.
+ */
+export function syncVaultClaimRelations(
+  db: DatabaseSync,
+  partition: string,
+  activeRecords: readonly LoadedRecord[],
+): boolean {
+  const activeIds = new Set(
+    activeRecords.filter((record) => record.lifecycle === "active").map((record) => record.id),
+  );
+  const desired = new Map<string, ClaimRelationRow>();
+  const add = (
+    fromClaimId: string,
+    toRecordId: string | undefined,
+    relation: ClaimRelationRow["relation"],
+  ): void => {
+    if (!toRecordId || toRecordId === fromClaimId || !activeIds.has(toRecordId)) return;
+    desired.set(`${fromClaimId}\u0000${toRecordId}\u0000${relation}`, {
+      fromClaimId,
+      toRecordId,
+      relation,
+    });
+  };
+  for (const record of activeRecords) {
+    if (record.kind !== "claim" || record.lifecycle !== "active") continue;
+    for (const link of record.metadata.continuity ?? []) {
+      add(record.id, link.id, link.relation);
+    }
+    for (const dependency of record.metadata.dependencies ?? []) {
+      add(record.id, dependency, "depends_on");
+    }
+    add(record.id, record.metadata.supersedes, "supersedes");
+  }
+
+  const existingRows = db
+    .prepare(
+      "SELECT from_claim_id, to_record_id, relation FROM vault_claim_relations_v1 WHERE partition = ?",
+    )
+    .all(partition) as Array<{
+    from_claim_id: string;
+    to_record_id: string;
+    relation: string;
+  }>;
+  const unchanged =
+    existingRows.length === desired.size &&
+    existingRows.every((row) =>
+      desired.has(`${row.from_claim_id}\u0000${row.to_record_id}\u0000${row.relation}`),
+    );
+  if (unchanged) {
+    return false;
+  }
+
+  db.prepare("DELETE FROM vault_claim_relations_v1 WHERE partition = ?").run(partition);
+  const insert = db.prepare(
+    `INSERT INTO vault_claim_relations_v1 (partition, from_claim_id, to_record_id, relation)
+     VALUES (?, ?, ?, ?)`,
+  );
+  for (const relation of desired.values()) {
+    insert.run(partition, relation.fromClaimId, relation.toRecordId, relation.relation);
+  }
+  return true;
+}
+
 /**
  * Incrementally sync a Vault partition's Contentless FTS5 (`chunk_fts_vault_<hash>`),
  * `history_fts_<hash>`, `partition_term_df`, `retrieval_vocabulary`, `explore_summaries`,
@@ -575,6 +647,11 @@ export async function syncVaultPartitionIndex(params: {
     // Independent of `ftsChanged`: old v2 stores may already have every indexed row
     // while this O-4 projection is still empty.
     if (syncVaultPageClaimGraphLinks(db, partition, activeRecords)) {
+      markVaultExploreDirty(db, partition);
+    }
+
+    // O-5: backfill claim relations for old stores independently of `ftsChanged`.
+    if (syncVaultClaimRelations(db, partition, activeRecords)) {
       markVaultExploreDirty(db, partition);
     }
   });

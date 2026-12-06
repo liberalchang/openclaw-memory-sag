@@ -197,5 +197,40 @@ export declare function queryVaultExploreNodesPage(db: DatabaseSync, partition: 
  * Reads the O-4 link index plus the Browse projection; never scans the Vault.
  */
 export declare function queryVaultPageSharedClaims(db: DatabaseSync, partition: string, pageA: string, pageB: string, limit?: number): ExploreSharedClaimsResult;
+export type ExploreClaimEgoOptions = {
+    claimId: string;
+    limit?: number;
+    fromPageId?: string;
+};
+export type ExploreClaimEgoNode = {
+    id: string;
+    title: string;
+    degree: number;
+    recordKind: "page" | "claim";
+    recordType?: string;
+    claimCount?: number;
+};
+export type ExploreClaimEgoEdge = {
+    from: string;
+    to: string;
+    score: number;
+    terms: ExploreSharedTerm[];
+    edgeKind: "claim_entity" | "claim_relation" | "shared_pages" | "shared_claims" | "semantic";
+    weight?: number;
+    relation?: string;
+};
+export type ExploreClaimEgoGraph = {
+    nodes: ExploreClaimEgoNode[];
+    edges: ExploreClaimEgoEdge[];
+    total: number;
+    returnPageId?: string;
+};
+/**
+ * O-5: one-hop ego graph around an active claim, assembled from index SQL only.
+ * Tiers: direct pages (claim_entity), explicit relations (claim_relation), shared
+ * pages (shared_pages), and semantic fallback for an isolated claim. The node
+ * list is hard-capped at `limit` (≤30) and induced edges at 60.
+ */
+export declare function queryVaultClaimEgo(db: DatabaseSync, partition: string, options: ExploreClaimEgoOptions): ExploreClaimEgoGraph;
 export declare function markVaultExploreDirty(db: DatabaseSync, partition: string, now?: number): void;
 //# sourceMappingURL=store.d.ts.map

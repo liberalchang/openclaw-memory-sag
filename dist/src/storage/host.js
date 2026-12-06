@@ -11,7 +11,7 @@ import { digest, parseMarkdownRecord } from "../vault/model.js";
 import { PublicationFiles } from "../vault/publication-files.js";
 import { VaultScanner } from "../vault/scanner.js";
 import { VaultStorage, } from "../vault/storage.js";
-import { queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreNodesPage, queryVaultExploreOverview, queryVaultPageSharedClaims, reconcileVaultExploreGraph, } from "../explore/store.js";
+import { queryVaultClaimEgo, queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreNodesPage, queryVaultExploreOverview, queryVaultPageSharedClaims, reconcileVaultExploreGraph, } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
 import { hasBrowseExpiryDue, listEvidenceAnchorsByRecordIds, queryVaultBrowseRecords, queryVaultRecentRecords, } from "./browse-store.js";
 import { loadEffectiveOntology } from "../vault/ontology.js";
@@ -1025,6 +1025,13 @@ export class StorageHost {
         await this.syncIfNeeded(access);
         access.assertCurrent();
         return queryVaultExploreNodesPage(this.db, partitionKey(access.scope), opts);
+    }
+    /** O-5 one-hop ego graph around an active claim. */
+    async exploreClaimEgo(access, opts) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultClaimEgo(this.db, partitionKey(access.scope), opts);
     }
     /** Shared active claims between two Vault pages, for the O-4 evidence drawer. */
     async exploreSharedClaims(access, fromId, toId, limit = 30) {

@@ -115,6 +115,20 @@ export function seedPageGraph(
       page.hash,
       BASE_MS,
     );
+    insBrowse.run(
+      partition,
+      page.id,
+      page.title,
+      "page",
+      page.type,
+      page.hash,
+      page.path,
+      "",
+      "",
+      String(page.metadata.updated_at),
+      String(page.metadata.updated_at),
+      "",
+    );
   }
   for (const claim of fixture.claims) {
     insRecord.run(

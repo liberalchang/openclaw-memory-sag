@@ -31,6 +31,7 @@ import {
   type ExploreSharedTerm,
 } from "./explore/graph.js";
 import type {
+  ExploreClaimEgoGraph,
   ExploreEdgeSummary,
   ExploreExpandedGraph,
   ExploreOverview,
@@ -667,9 +668,10 @@ export type ExploreGraphViewPayload = {
   total: number;
   offset: number;
   nextOffset: number | null;
-  level?: "nodes" | "clusters" | "subgraph";
+  level?: "nodes" | "clusters" | "subgraph" | "ego";
   focusId?: string;
   depth?: number;
+  returnPageId?: string;
   graphVersion?: number;
   totalRecords?: number;
   graphModel?: "page" | "document";
@@ -682,6 +684,43 @@ export type ExploreGraphViewPayload = {
 
 export function emptyExploreGraph(scope: ExploreScopeValue): ExploreGraphViewPayload {
   return { scope, nodes: [], edges: [], total: 0, offset: 0, nextOffset: null };
+}
+
+/** Map a stored O-5 ego graph into the bounded `explore` output contract. */
+export function buildExploreClaimEgoPayload(
+  scope: ExploreScopeValue,
+  claimId: string,
+  ego: ExploreClaimEgoGraph,
+): ExploreGraphViewPayload {
+  const nodes: ExploreViewNode[] = ego.nodes.map((node) => ({
+    id: node.id,
+    sourceKind: "vault" as const,
+    title: truncateTitle(node.title),
+    degree: node.degree,
+    recordKind: node.recordKind,
+    ...(node.recordType !== undefined ? { recordType: node.recordType.slice(0, 64) } : {}),
+    ...(node.claimCount !== undefined ? { claimCount: node.claimCount } : {}),
+  }));
+  const edges: ExploreViewEdge[] = ego.edges.map((edge) => ({
+    from: edge.from,
+    to: edge.to,
+    score: edge.score,
+    terms: edge.terms,
+    edgeKind: edge.edgeKind,
+    ...(edge.weight !== undefined ? { weight: edge.weight } : {}),
+    ...(edge.relation !== undefined ? { relation: edge.relation } : {}),
+  }));
+  return {
+    scope,
+    nodes,
+    edges,
+    total: ego.total,
+    offset: 0,
+    nextOffset: null,
+    level: "ego",
+    focusId: claimId,
+    ...(ego.returnPageId ? { returnPageId: ego.returnPageId } : {}),
+  };
 }
 
 function withEffectiveMinScore<T extends object>(
@@ -2052,6 +2091,42 @@ export function createMemorySagService(
         if (!graphMeta) return payload;
         return { ...payload, ...graphMeta };
       };
+
+      if (view === "ego") {
+        const claimId = input.id ?? "";
+        if (!claimId || scope === "library" || !includeVault || vault === null) {
+          return maybeProject(
+            context,
+            "explore",
+            withGraphMeta({
+              ...emptyExploreGraph(scope),
+              level: "ego" as const,
+              ...(claimId ? { focusId: claimId } : {}),
+            }),
+          );
+        }
+        const egoLimit = Math.max(
+          1,
+          Math.min(
+            FEATURE_BUDGET.maxExploreEgoNodes,
+            Math.floor(input.limit ?? FEATURE_BUDGET.maxExploreEgoNodes),
+          ),
+        );
+        const ego = await runOnStore(access, (client, pinned) =>
+          client.exploreClaimEgo(pinned, {
+            claimId,
+            limit: egoLimit,
+            ...(input.fromPageId ? { fromPageId: input.fromPageId } : {}),
+          }),
+        );
+        return maybeProject(
+          context,
+          "explore",
+          withGraphMeta(
+            fitExploreToBudget(buildExploreClaimEgoPayload(scope, claimId, ego)),
+          ),
+        );
+      }
 
       if (input.id) {
         const id = input.id;

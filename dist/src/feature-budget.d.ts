@@ -20,6 +20,8 @@ export declare const FEATURE_BUDGET: {
     readonly maxExploreExpandDepth: 2;
     readonly maxExploreEdges: 300;
     readonly exploreLodThreshold: 64;
+    readonly maxExploreEgoNodes: 30;
+    readonly maxExploreEgoEdges: 60;
     readonly maxExploreCoarseEdgeTerms: 2;
     readonly maxExploreExpandEdgeTerms: 4;
     readonly maxExploreNeighborTerms: 16;

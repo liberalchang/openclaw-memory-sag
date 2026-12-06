@@ -289,6 +289,21 @@ export declare function selectMessages(locale: string): {
             readonly sharedClaimsSummary: string;
             readonly noSharedClaims: string;
             readonly openClaimRecord: string;
+            readonly openClaimEgo: string;
+            readonly claimNodeLabel: string;
+            readonly selectNode: string;
+            readonly backToPage: string;
+            readonly backToPageWithTitle: string;
+            readonly backToGlobalGraph: string;
+            readonly egoTitle: string;
+            readonly egoRequiresVault: string;
+            readonly relations: {
+                readonly reaffirms: string;
+                readonly updates: string;
+                readonly contradicts: string;
+                readonly depends_on: string;
+                readonly supersedes: string;
+            };
             readonly excludedClaimsEmpty: string;
             readonly excludedClaimsHint: string;
             readonly pageTypes: {
@@ -337,6 +352,7 @@ export declare function selectMessages(locale: string): {
             readonly hashMismatch: string;
             readonly connectionsHeading: string;
             readonly noConnections: string;
+            readonly viewClaimNeighborhood: string;
             readonly historyHeading: string;
             readonly noHistory: string;
             readonly issuesHeading: string;
