@@ -639,6 +639,28 @@
           }
         }
       },
+      "search": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "matchRegex": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 50,
+                "maximum": 2000,
+                "default": 500
+              }
+            }
+          }
+        }
+      },
       "dreaming": {
         "type": "object",
         "additionalProperties": false,

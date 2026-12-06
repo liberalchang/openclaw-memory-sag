@@ -45,6 +45,7 @@
       "workerEntries": [
         "./dist/src/registry/worker.js",
         "./dist/src/library/worker.js",
+        "./dist/src/retrieval/regex-worker.js",
         "./dist/src/storage/worker.js"
       ]
     },
