@@ -706,15 +706,30 @@ describe("populated tools satisfy their output contracts", () => {
     );
     checkOutput("explore", expanded, violations);
 
+    const compact = await call(
+      service,
+      "explore",
+      { scope: "vault", format: "compact" },
+      priv,
+    );
+    checkOutput("explore", compact, violations);
+    expect(compact.format).toBe("compact");
+    expect(Array.isArray(compact.nodes)).toBe(true);
+    expect(compact.nodes.length === 0 || Array.isArray(compact.nodes[0])).toBe(true);
+
     const withExtra = structuredClone(neighbors);
     withExtra.extra = true;
     expectViolation("explore", withExtra, "additional properties");
 
-    checkOutput(
+    const evidence = await call(
+      service,
       "explore_evidence",
-      await call(service, "explore_evidence", { fromId: page1.id, toId: page2.id }, priv),
-      violations,
+      { fromId: page1.id, toId: page2.id, limit: 5 },
+      priv,
     );
+    checkOutput("explore_evidence", evidence, violations);
+    expect(Array.isArray(evidence.terms)).toBe(true);
+    expect((evidence.terms ?? []).length).toBeLessThanOrEqual(16);
 
     const catalog = await call(service, "ontology", { view: "catalog" }, priv);
     checkOutput("ontology", catalog, violations);

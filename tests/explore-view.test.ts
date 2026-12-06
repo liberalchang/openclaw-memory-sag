@@ -435,6 +435,89 @@ describe("Explore Control UI page", () => {
     expect(root.querySelector<HTMLElement>(".sag-explore-drawer")?.hidden).toBe(true);
   });
 
+  it("requests compact encoding and loads edge terms on demand", async () => {
+    const compactCalls: ExplorePayload[] = [];
+    const evidenceCalls: EvidencePayload[] = [];
+    const mock = createExploreHost({
+      explore: (payload: ExplorePayload) => {
+        compactCalls.push(payload);
+        return {
+          format: "compact",
+          scope: payload.scope ?? "all",
+          nodes: [
+            ["rec-1", "vp", "AGV Safety Spec", 1, "concept:3"],
+            ["lib-1", "ll", "forklift-manual.pdf", 1],
+          ],
+          edges: [[0, 1, 0.82, "s:2"]],
+          total: 2,
+          offset: 0,
+          nextOffset: null,
+        };
+      },
+      explore_evidence: (payload: EvidencePayload) => {
+        evidenceCalls.push(payload);
+        return {
+          term: payload.term ?? "急停",
+          from: [
+            {
+              chunkId: "chunk-a",
+              path: "concepts/agv-safety.md",
+              startLine: 3,
+              endLine: 5,
+              text: "Emergency stop must complete within 50ms.",
+            },
+          ],
+          to: [
+            {
+              chunkId: "chunk-b",
+              path: "uploads/lib-manual-1/forklift-manual.pdf",
+              startLine: 12,
+              endLine: 14,
+              text: "Press the e-stop and verify the 50ms cutoff.",
+            },
+          ],
+          terms: [
+            { term: "急停", score: 0.4 },
+            { term: "50ms", score: 0.2 },
+          ],
+          edgeKind: "semantic",
+        };
+      },
+    });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    expect(compactCalls[0]).toMatchObject({ scope: "all", limit: 200, format: "compact" });
+
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    const evidenceBtn = root.querySelector<HTMLButtonElement>(
+      "[data-action='explore-edge-evidence']",
+    )!;
+    expect(evidenceBtn).not.toBeNull();
+    evidenceBtn.click();
+
+    await vi.waitFor(() => {
+      expect(evidenceCalls.length).toBe(1);
+      const drawer = root.querySelector(".sag-explore-drawer");
+      expect(drawer?.textContent).toContain("Emergency stop must complete");
+      expect(
+        drawer?.querySelector("[data-action='explore-evidence-term'][data-term='急停']"),
+      ).not.toBeNull();
+    });
+    expect(evidenceCalls[0]).toMatchObject({ fromId: "rec-1", toId: "lib-1", limit: 5 });
+    expect(evidenceCalls[0]).not.toHaveProperty("term");
+
+    root
+      .querySelector<HTMLButtonElement>("[data-action='explore-evidence-term'][data-term='50ms']")!
+      .click();
+    await vi.waitFor(() => {
+      expect(evidenceCalls.length).toBe(2);
+      expect(evidenceCalls[1]).toMatchObject({ term: "50ms" });
+    });
+  });
+
   it("renders page metadata, the excluded-claim hint, and a shared-claim drawer", async () => {
     const mock = createExploreHost({
       explore: (payload: ExplorePayload) => ({

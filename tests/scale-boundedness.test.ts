@@ -19,6 +19,10 @@ import {
 } from "../src/storage/browse-store.js";
 import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
+  encodeCompactExplorePayload,
+  fitCompactExploreToBudget,
+} from "../src/explore/codec.js";
+import {
   queryVaultClaimEgo,
   queryVaultExploreExpand,
   queryVaultExploreNodesPage,
@@ -361,6 +365,15 @@ describe("Explore LOD boundedness at 1000/5000/10000", () => {
           expect(clusters.level).toBe("clusters");
           expect(clusters.totalRecords).toBe(scale);
 
+          const compactClusters = fitCompactExploreToBudget(
+            encodeCompactExplorePayload(clusters),
+          );
+          expectHostBoundedOutput(`explore-compact@${scale}`, compactClusters, {
+            strictNoUndefinedKeys: true,
+          });
+          expect(Check(contract.operations.explore.output, compactClusters)).toBe(true);
+          expect(compactClusters.format).toBe("compact");
+
           const focus = clusters.nodes.find((node) => node.id.startsWith("cluster:"));
           expect(focus).toBeTruthy();
           const expanded = queryVaultExploreExpand(db, "private", {
@@ -378,6 +391,15 @@ describe("Explore LOD boundedness at 1000/5000/10000", () => {
           expect(subgraph.nodes.length).toBeGreaterThan(0);
           expect(subgraph.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreExpandNodes);
           expect(subgraph.edges.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEdges);
+
+          const compactSubgraph = fitCompactExploreToBudget(
+            encodeCompactExplorePayload(subgraph),
+          );
+          expectHostBoundedOutput(`explore-compact-expand@${scale}`, compactSubgraph, {
+            strictNoUndefinedKeys: true,
+          });
+          expect(Check(contract.operations.explore.output, compactSubgraph)).toBe(true);
+          expect(compactSubgraph.format).toBe("compact");
 
           console.log(
             `explore-lod@${scale}: communities=${clusters.nodes.length} ` +
