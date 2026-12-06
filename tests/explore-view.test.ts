@@ -530,6 +530,40 @@ describe("Explore Control UI page", () => {
     expect(tail.some((call) => call.minScore === 0.2 || call.minScore === 0.35)).toBe(false);
   });
 
+  it("shows the auto threshold, omits minScore, and resets after a manual override", async () => {
+    const mock = createExploreHost();
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-min-score']")).not.toBeNull();
+    });
+    expect(mock.exploreCalls[0]).not.toHaveProperty("minScore");
+    const slider = root.querySelector<HTMLInputElement>("[data-action='explore-min-score']")!;
+    const reset = root.querySelector<HTMLButtonElement>(
+      "[data-action='explore-min-score-reset']",
+    )!;
+    expect(slider.value).toBe("0.05");
+    expect(reset.disabled).toBe(true);
+    expect(root.textContent).toContain("Auto (0.05)");
+
+    slider.value = "0.4";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(mock.exploreCalls.at(-1)!.minScore).toBe(0.4);
+    });
+    expect(reset.disabled).toBe(false);
+
+    reset.click();
+    await vi.waitFor(() => {
+      expect(mock.exploreCalls.at(-1)).not.toHaveProperty("minScore");
+    });
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector<HTMLButtonElement>("[data-action='explore-min-score-reset']")!.disabled,
+      ).toBe(true);
+    });
+  });
+
   it("shows an empty evidence state and retries a failed evidence request", async () => {
     let attempts = 0;
     const mock = createExploreHost({

@@ -227,6 +227,8 @@ export declare const enMessages: {
             };
             readonly stats: "Nodes {nodes} · Edges {edges}";
             readonly minScore: "Min similarity";
+            readonly autoScore: "Auto ({score})";
+            readonly resetAuto: "Reset to auto";
             readonly refresh: "Refresh";
             readonly graphLabel: "Association graph with {nodes} nodes and {edges} edges. Switch to list view for keyboard navigation.";
             readonly legendVault: "Vault";

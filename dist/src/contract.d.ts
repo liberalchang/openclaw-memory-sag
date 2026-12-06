@@ -2278,6 +2278,7 @@ export declare const contract: {
                 depth: Type.TOptional<Type.TInteger>;
                 graphVersion: Type.TOptional<Type.TInteger>;
                 totalRecords: Type.TOptional<Type.TInteger>;
+                effectiveMinScore: Type.TOptional<Type.TNumber>;
                 degraded: Type.TOptional<Type.TBoolean>;
                 degradedReason: Type.TOptional<Type.TUnion<[Type.TLiteral<"budget_capped">, Type.TLiteral<"graph_indexing">, Type.TLiteral<"stale_cache">]>>;
                 hint: Type.TOptional<Type.TString>;

@@ -233,6 +233,8 @@ export const enMessages = {
       },
       stats: "Nodes {nodes} · Edges {edges}",
       minScore: "Min similarity",
+      autoScore: "Auto ({score})",
+      resetAuto: "Reset to auto",
       refresh: "Refresh",
       graphLabel:
         "Association graph with {nodes} nodes and {edges} edges. Switch to list view for keyboard navigation.",

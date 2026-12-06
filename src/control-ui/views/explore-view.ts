@@ -1,6 +1,7 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "../../browser-contract.js";
 import { FEATURE_BUDGET } from "../../feature-budget.js";
+import { resolveAdaptiveMinScore } from "../../explore/graph.js";
 import { button, chip, el } from "../dom.js";
 import {
   mountForceGraph,
@@ -33,7 +34,10 @@ const EXPAND_LIMIT = FEATURE_BUDGET.maxExploreExpandNodes;
 const MIN_SCORE_DEBOUNCE_MS = 200;
 
 function exploreRequest(s: SagUiController["s"]): Record<string, unknown> {
-  const base = { scope: s.scope, minScore: s.exploreMinScore };
+  const base =
+    s.exploreMinScore === null
+      ? { scope: s.scope }
+      : { scope: s.scope, minScore: s.exploreMinScore };
   if (!s.exploreFocusId) {
     return { ...base, limit: GRAPH_LIMIT };
   }
@@ -285,21 +289,43 @@ export async function renderExploreView(
   }
   scopeGroup.append(scopeSegmented);
 
-  const scoreWrap = el("label", undefined, "sag-explore-score");
+  const effectiveMinScore =
+    graphRes.effectiveMinScore ??
+    resolveAdaptiveMinScore(graphRes.totalRecords ?? nodes.length);
+  const manualMinScore = s.exploreMinScore;
+  const sliderScore = manualMinScore ?? effectiveMinScore;
+  const scoreWrap = el("div", undefined, "sag-explore-score");
   scoreWrap.append(el("span", t("sag.explore.minScore"), "sag-eyebrow"));
   const slider = el("input");
   slider.type = "range";
   slider.min = "0";
   slider.max = "1";
   slider.step = "0.01";
-  slider.value = String(s.exploreMinScore);
+  slider.value = String(sliderScore);
   slider.dataset.action = "explore-min-score";
   slider.setAttribute("aria-label", t("sag.explore.minScore"));
-  const scoreValue = el("span", s.exploreMinScore.toFixed(2), "sag-mono");
+  const scoreValue = el(
+    "span",
+    manualMinScore === null
+      ? t("sag.explore.autoScore", { score: sliderScore.toFixed(2) })
+      : sliderScore.toFixed(2),
+    "sag-mono",
+  );
+  const resetAuto = button(
+    t("sag.explore.resetAuto"),
+    () => {
+      s.exploreMinScore = null;
+      reloadNow();
+    },
+    "sag-button sag-quiet",
+  );
+  resetAuto.dataset.action = "explore-min-score-reset";
+  resetAuto.disabled = manualMinScore === null;
   slider.addEventListener("input", () => {
     const value = Math.max(0, Math.min(1, Number(slider.value) || 0));
     s.exploreMinScore = value;
     scoreValue.textContent = value.toFixed(2);
+    resetAuto.disabled = false;
     if (s.exploreTimer) {
       clearTimeout(s.exploreTimer);
     }
@@ -308,7 +334,7 @@ export async function renderExploreView(
       void load();
     }, MIN_SCORE_DEBOUNCE_MS);
   });
-  scoreWrap.append(slider, scoreValue);
+  scoreWrap.append(slider, scoreValue, resetAuto);
 
   const refreshBtn = button("", () => reloadNow(), "sag-icon-button");
   refreshBtn.dataset.action = "explore-refresh";

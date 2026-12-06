@@ -108,7 +108,8 @@ export type SagViewState = {
   matchWholeWord: boolean;
   libraryOriginFilter: "" | "upload" | "mounted";
   libraryStatusFilter: "" | "ready" | "needs_ocr" | "error" | "pending";
-  exploreMinScore: number;
+  /** `null` means "auto": the server applies the scale-adaptive minScore. */
+  exploreMinScore: number | null;
   exploreListMode: boolean;
   exploreSelectedId: string;
   /** Focused cluster/node for the LOD drill-down; empty means the global layer. */
@@ -203,7 +204,7 @@ export function createViewState(
     matchWholeWord: false,
     libraryOriginFilter: "",
     libraryStatusFilter: "",
-    exploreMinScore: 0.05,
+    exploreMinScore: null,
     exploreListMode: false,
     exploreSelectedId: "",
     exploreFocusId: "",
