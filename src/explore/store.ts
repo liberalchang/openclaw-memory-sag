@@ -10,6 +10,9 @@ import {
 } from "./community.js";
 import {
   buildExploreGraph,
+  collectDocumentFrequency,
+  resolveAdaptiveMinScore,
+  resolveExploreMaxDfRatio,
   type ExploreEdge,
   type ExploreNodeInput,
   type ExploreSharedTerm,
@@ -122,15 +125,16 @@ type MetaRow = {
   edge_count: number;
   community_count: number;
   min_score: number;
+  max_df_ratio: number;
   dirty: number;
   incremental_runs: number;
   updated_ms: number;
 };
 
-const DEFAULT_MIN_SCORE = 0.05;
 const COLD_START_SUMMARY_LIMIT = 2000;
 const STALE_CACHE_SYNC_LIMIT = 500;
 const MAX_INCREMENTAL_RUNS = 10;
+const MIN_SCORE_HYSTERESIS = 0.02;
 const GRAPH_INDEXING_HINT =
   "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。";
 
@@ -277,6 +281,7 @@ function writeGraph(
     version: number;
     fingerprint: string;
     minScore: number;
+    maxDfRatio: number;
     incrementalRuns: number;
     now: number;
     inputs: ReadonlyArray<ExploreNodeInput>;
@@ -412,8 +417,8 @@ function writeGraph(
       ? db.prepare(
           `INSERT INTO ${tables.meta}
             (id, graph_version, summary_fingerprint, node_count, edge_count, community_count,
-             min_score, dirty, incremental_runs, updated_ms)
-           VALUES (1, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+             min_score, max_df_ratio, dirty, incremental_runs, updated_ms)
+           VALUES (1, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              graph_version = excluded.graph_version,
              summary_fingerprint = excluded.summary_fingerprint,
@@ -421,6 +426,7 @@ function writeGraph(
              edge_count = excluded.edge_count,
              community_count = excluded.community_count,
              min_score = excluded.min_score,
+             max_df_ratio = excluded.max_df_ratio,
              dirty = 0,
              incremental_runs = excluded.incremental_runs,
              updated_ms = excluded.updated_ms`,
@@ -428,8 +434,8 @@ function writeGraph(
       : db.prepare(
           `INSERT INTO ${tables.meta}
             (partition, graph_version, summary_fingerprint, node_count, edge_count, community_count,
-             min_score, dirty, incremental_runs, updated_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+             min_score, max_df_ratio, dirty, incremental_runs, updated_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
            ON CONFLICT(partition) DO UPDATE SET
              graph_version = excluded.graph_version,
              summary_fingerprint = excluded.summary_fingerprint,
@@ -437,6 +443,7 @@ function writeGraph(
              edge_count = excluded.edge_count,
              community_count = excluded.community_count,
              min_score = excluded.min_score,
+             max_df_ratio = excluded.max_df_ratio,
              dirty = 0,
              incremental_runs = excluded.incremental_runs,
              updated_ms = excluded.updated_ms`,
@@ -448,6 +455,7 @@ function writeGraph(
     params.edges.length,
     params.communities.length,
     params.minScore,
+    params.maxDfRatio,
     params.incrementalRuns,
     params.now,
   ];
@@ -498,12 +506,13 @@ function fullReconcile(
   rows: ReadonlyArray<ExploreSummaryRow>,
   fingerprint: string,
   minScore: number,
+  maxDfRatio: number,
   previous: MetaRow | null,
   now: number,
 ): ExploreReconcileResult {
   const inputs = toInputs(cfg, rows);
   const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
-  const graph = buildExploreGraph(inputs, { minScore });
+  const graph = buildExploreGraph(inputs, { minScore, maxDfRatio });
   const derived = buildDerived(cfg, inputs, graph.edges);
   const version = (previous?.graph_version ?? 0) + 1;
   runImmediateTx(db, () => {
@@ -511,6 +520,7 @@ function fullReconcile(
       version,
       fingerprint,
       minScore,
+      maxDfRatio,
       incrementalRuns: 0,
       now,
       inputs,
@@ -537,11 +547,13 @@ function incrementalReconcile(
   rows: ReadonlyArray<ExploreSummaryRow>,
   fingerprint: string,
   minScore: number,
+  maxDfRatio: number,
   previous: MetaRow,
   changedIds: ReadonlySet<string>,
   now: number,
 ): ExploreReconcileResult {
   const inputs = toInputs(cfg, rows);
+  const corpusDocumentFrequency = collectDocumentFrequency(inputs);
   const inputById = new Map(inputs.map((input) => [input.id, input]));
   const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
   const previousHashes = previousMemberHashes(db, cfg);
@@ -554,8 +566,8 @@ function incrementalReconcile(
   );
 
   // Build a focused subgraph over the changed nodes plus every node sharing a term
-  // with them, then keep only edges incident to the changed nodes. IDF uses this
-  // subset, so incremental scores may drift slightly until the periodic full rebuild.
+  // with them, then keep only edges incident to the changed nodes. IDF and DF
+  // pruning use the full corpus so incremental scores match a full rebuild.
   const termIndex = new Map<string, Set<string>>();
   for (const input of inputs) {
     for (const term of input.terms) {
@@ -575,9 +587,12 @@ function incrementalReconcile(
     }
   }
   const subset = inputs.filter((input) => candidates.has(input.id));
-  const focused = buildExploreGraph(subset, { minScore }).edges.filter(
-    (edge) => changedIds.has(edge.from) || changedIds.has(edge.to),
-  );
+  const focused = buildExploreGraph(subset, {
+    minScore,
+    maxDfRatio,
+    corpusDocCount: inputs.length,
+    corpusDocumentFrequency: corpusDocumentFrequency,
+  }).edges.filter((edge) => changedIds.has(edge.from) || changedIds.has(edge.to));
 
   const merged = new Map<string, ExploreEdge>();
   for (const edge of existing) {
@@ -606,6 +621,7 @@ function incrementalReconcile(
       version,
       fingerprint,
       minScore,
+      maxDfRatio,
       incrementalRuns,
       now,
       inputs,
@@ -626,6 +642,26 @@ function incrementalReconcile(
   };
 }
 
+/** Adaptive default with a hysteresis band so small growth does not rebuild. */
+function resolveReconcileMinScore(
+  explicit: number | undefined,
+  docCount: number,
+  previous: MetaRow | null,
+): number {
+  if (explicit !== undefined && Number.isFinite(explicit)) {
+    return explicit;
+  }
+  const target = resolveAdaptiveMinScore(docCount);
+  if (
+    previous !== null &&
+    Number.isFinite(previous.min_score) &&
+    Math.abs(previous.min_score - target) < MIN_SCORE_HYSTERESIS
+  ) {
+    return previous.min_score;
+  }
+  return target;
+}
+
 /** Reconcile one partition/library graph. All writes happen in one immediate transaction. */
 export function reconcileExploreGraph(
   db: DatabaseSync,
@@ -633,17 +669,23 @@ export function reconcileExploreGraph(
   options: ExploreReconcileOptions = {},
 ): ExploreReconcileResult {
   const now = options.now ?? Date.now();
-  const minScore = options.minScore ?? DEFAULT_MIN_SCORE;
   const forceFull = options.forceFull === true;
   const rows = cfg.loadSummaries(db);
   const fingerprint = computeFingerprint(rows);
   const previous = readMeta(db, cfg);
+  const minScore = resolveReconcileMinScore(options.minScore, rows.length, previous);
+  const maxDfRatio = resolveExploreMaxDfRatio(rows.length);
+  const minScoreMatches =
+    previous !== null && Math.abs(previous.min_score - minScore) < 1e-9;
+  const maxDfRatioMatches =
+    previous !== null && Math.abs(previous.max_df_ratio - maxDfRatio) < 1e-9;
 
   if (
     !forceFull &&
     previous !== null &&
     previous.summary_fingerprint === fingerprint &&
-    Math.abs(previous.min_score - minScore) < 1e-9
+    minScoreMatches &&
+    maxDfRatioMatches
   ) {
     if (previous.dirty === 1) {
       runImmediateTx(db, () => {
@@ -662,7 +704,7 @@ export function reconcileExploreGraph(
   }
 
   if (previous === null || previous.graph_version === 0 || forceFull) {
-    return fullReconcile(db, cfg, rows, fingerprint, minScore, previous, now);
+    return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now);
   }
 
   const previousHashes = previousMemberHashes(db, cfg);
@@ -679,12 +721,23 @@ export function reconcileExploreGraph(
     previous.incremental_runs < MAX_INCREMENTAL_RUNS &&
     changedCount > 0 &&
     changedCount <= threshold &&
-    Math.abs(previous.min_score - minScore) < 1e-9;
+    minScoreMatches &&
+    maxDfRatioMatches;
 
   if (canIncrement) {
-    return incrementalReconcile(db, cfg, rows, fingerprint, minScore, previous, changedIds, now);
+    return incrementalReconcile(
+      db,
+      cfg,
+      rows,
+      fingerprint,
+      minScore,
+      maxDfRatio,
+      previous,
+      changedIds,
+      now,
+    );
   }
-  return fullReconcile(db, cfg, rows, fingerprint, minScore, previous, now);
+  return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now);
 }
 
 /** O(1) dirty mark for the write hot path; never builds the graph. */

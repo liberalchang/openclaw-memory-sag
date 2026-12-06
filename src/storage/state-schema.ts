@@ -597,6 +597,7 @@ export function ensureExploreGraphSchema(db: DatabaseSync): void {
       ON explore_community_edges_v1(partition, score DESC, weight DESC, from_community, to_community);
   `);
   addColumnIfMissing(db, "explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing(db, "explore_graph_meta_v1", "max_df_ratio", "REAL NOT NULL DEFAULT 1.0");
 }
 
 function addColumnIfMissing(
