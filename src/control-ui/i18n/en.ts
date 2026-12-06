@@ -302,6 +302,7 @@ export const enMessages = {
       backToPageWithTitle: "← Back to page: {title}",
       backToGlobalGraph: "Back to global graph",
       egoTitle: "Assertion 1-hop neighbourhood · {nodes}/{limit} nodes",
+      egoRequiresVault: "Assertion neighbourhood requires a Vault Store.",
       relations: {
         reaffirms: "Reaffirms",
         updates: "Updates",

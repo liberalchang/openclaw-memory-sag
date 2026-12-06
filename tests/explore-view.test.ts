@@ -1400,5 +1400,102 @@ describe("Explore LOD community layer and drill-down", () => {
           call.fromPageId === "page-1",
       ),
     ).toBe(true);
+
+    // returnTarget "explore": back to the global graph with the source page selected.
+    root
+      .querySelector<HTMLButtonElement>("[data-action='explore-ego-return-page']")!
+      .click();
+    await vi.waitFor(() => {
+      expect(egoRequests.at(-1)?.view).toBeUndefined();
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-detail")?.textContent).toContain(
+        "AGV Project",
+      );
+    });
+  });
+
+  it("switches a Library-only scope to all when opening a claim ego", async () => {
+    const egoRequests: ExplorePayload[] = [];
+    const mock = createExploreHost({
+      explore: (payload: ExplorePayload) => {
+        if (payload.view === "ego") {
+          egoRequests.push(payload);
+          return buildGraph(payload);
+        }
+        return {
+          scope: payload.scope ?? "all",
+          level: "nodes" as const,
+          nodes: [
+            {
+              id: "page-1",
+              sourceKind: "vault" as const,
+              title: "AGV Project",
+              degree: 1,
+              recordKind: "page" as const,
+              recordType: "project",
+              claimCount: 1,
+            },
+            {
+              id: "page-2",
+              sourceKind: "vault" as const,
+              title: "Safety Concept",
+              degree: 1,
+              recordKind: "page" as const,
+              recordType: "concept",
+              claimCount: 1,
+            },
+          ],
+          edges: [
+            {
+              from: "page-1",
+              to: "page-2",
+              score: 0.6,
+              terms: [],
+              weight: 1,
+              edgeKind: "shared_claims" as const,
+            },
+          ],
+          total: 2,
+          offset: 0,
+          nextOffset: null,
+        };
+      },
+      explore_evidence: () => ({
+        term: "",
+        from: [],
+        to: [],
+        edgeKind: "shared_claims" as const,
+        sharedClaims: [{ id: "claim-1", title: "Claim One" }],
+        totalSharedClaims: 1,
+      }),
+    });
+    const { root } = mountExplore(mock, {
+      "p.view": "explore",
+      "p.scope": "library",
+    });
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root
+      .querySelector<HTMLButtonElement>("[data-action='explore-edge-evidence']")!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector("[data-action='explore-open-claim-ego']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-open-claim-ego']")!.click();
+
+    await vi.waitFor(() => {
+      expect(egoRequests).toHaveLength(1);
+    });
+    expect(egoRequests[0]).toMatchObject({
+      view: "ego",
+      id: "claim-1",
+      scope: "all",
+    });
   });
 });

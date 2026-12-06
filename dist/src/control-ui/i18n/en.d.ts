@@ -294,6 +294,7 @@ export declare const enMessages: {
             readonly backToPageWithTitle: "← Back to page: {title}";
             readonly backToGlobalGraph: "Back to global graph";
             readonly egoTitle: "Assertion 1-hop neighbourhood · {nodes}/{limit} nodes";
+            readonly egoRequiresVault: "Assertion neighbourhood requires a Vault Store.";
             readonly relations: {
                 readonly reaffirms: "Reaffirms";
                 readonly updates: "Updates";

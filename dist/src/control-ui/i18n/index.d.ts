@@ -296,6 +296,7 @@ export declare function selectMessages(locale: string): {
             readonly backToPageWithTitle: string;
             readonly backToGlobalGraph: string;
             readonly egoTitle: string;
+            readonly egoRequiresVault: string;
             readonly relations: {
                 readonly reaffirms: string;
                 readonly updates: string;

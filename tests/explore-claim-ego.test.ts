@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Check } from "typebox/value";
@@ -13,11 +17,13 @@ import { FEATURE_BUDGET } from "../src/feature-budget.js";
 import {
   buildExploreClaimEgoPayload,
   buildExploreClusterPayload,
+  createMemorySagService,
 } from "../src/service.js";
 import { ensureStateSchema, ensureVaultPartitionFts } from "../src/storage/state-schema.js";
 import {
   syncVaultClaimRelations,
   syncVaultPageClaimGraphLinks,
+  syncVaultPartitionIndex,
 } from "../src/storage/fts-sync.js";
 import type { LoadedRecord } from "../src/vault/model.js";
 import { expectHostBoundedOutput } from "./helpers/host-json-bound.js";
@@ -263,7 +269,7 @@ describe("O-5 claim ego graph", () => {
       const started = Date.now();
       const ego = queryVaultClaimEgo(db, "private", { claimId });
       const elapsed = Date.now() - started;
-      expect(elapsed).toBeLessThan(50);
+      expect(elapsed).toBeLessThan(10);
       expect(ego.total).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEgoNodes);
       expect(ego.edges.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEgoEdges);
 
@@ -296,4 +302,288 @@ describe("O-5 claim ego graph", () => {
       db.close();
     }
   });
+
+  it("fills Tier 3 slots after Tier 2 siblings were already selected", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const pages = buildPageGraphFixture(1, 0).pages;
+      const pageId = pages[0]!.id;
+      const center = egoClaim("claim-center", {
+        entities: [pageId],
+        continuity: [
+          { id: "rel-a", relation: "contradicts" },
+          { id: "rel-b", relation: "updates" },
+        ],
+      });
+      const relationClaims = [
+        egoClaim("rel-a", { entities: [pageId] }),
+        egoClaim("rel-b", { entities: [pageId] }),
+      ];
+      const siblings = Array.from({ length: 4 }, (_, index) =>
+        egoClaim(`sib-${index}`, { entities: [pageId] }, index + 1),
+      );
+      const fixture = { pages, claims: [center, ...relationClaims, ...siblings] };
+      seedPageGraph(db, "private", fixture);
+      const records = allRecords(fixture);
+      syncVaultPageClaimGraphLinks(db, "private", records);
+      syncVaultClaimRelations(db, "private", records);
+
+      // center + 1 page + 2 relations = 4; slots = 5, so Tier 3 must add 2.
+      const ego = queryVaultClaimEgo(db, "private", {
+        claimId: "claim-center",
+        limit: 6,
+      });
+      expect(ego.nodes).toHaveLength(6);
+      expect(ego.nodes.map((node) => node.id).sort()).toEqual(
+        ["claim-center", pageId, "rel-a", "rel-b", "sib-0", "sib-1"].sort(),
+      );
+      expect(
+        ego.edges.filter((edge) => edge.edgeKind === "shared_pages"),
+      ).toHaveLength(2);
+      expect(
+        new Set(ego.nodes.map((node) => node.id)).size,
+      ).toBe(ego.nodes.length);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("backfills relation rows for an already-indexed old store", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const pages = buildPageGraphFixture(1, 0).pages;
+      const pageId = pages[0]!.id;
+      const center = egoClaim("claim-center", {
+        entities: [pageId],
+        continuity: [{ id: "rel-old", relation: "reaffirms" }],
+      });
+      const relationClaim = egoClaim("rel-old", { entities: [pageId] });
+      const fixture = { pages, claims: [center, relationClaim] };
+      seedPageGraph(db, "private", fixture);
+      const records = allRecords(fixture);
+      syncVaultPageClaimGraphLinks(db, "private", records);
+
+      expect(
+        (
+          db
+            .prepare(
+              "SELECT COUNT(*) AS count FROM vault_claim_relations_v1 WHERE partition = ?",
+            )
+            .get("private") as { count: number }
+        ).count,
+      ).toBe(0);
+
+      // Every record hash already matches: legacy `v2` stores still get the O-5
+      // backfill because relation sync runs independently of `ftsChanged`.
+      await syncVaultPartitionIndex({
+        db,
+        partition: "private",
+        eligibleRecords: records,
+        supersededRecords: [],
+        withdrawnIds: new Set<string>(),
+      });
+
+      const relationRows = db
+        .prepare(
+          "SELECT from_claim_id, to_record_id, relation FROM vault_claim_relations_v1 WHERE partition = ?",
+        )
+        .all("private");
+      expect(relationRows).toEqual([
+        { from_claim_id: "claim-center", to_record_id: "rel-old", relation: "reaffirms" },
+      ]);
+      expect(
+        (
+          db
+            .prepare("SELECT dirty FROM explore_graph_meta_v1 WHERE partition = ?")
+            .get("private") as { dirty: number } | undefined
+        )?.dirty ?? 1,
+      ).toBe(1);
+      const ego = queryVaultClaimEgo(db, "private", { claimId: "claim-center" });
+      expect(ego.nodes.map((node) => node.id)).toContain("rel-old");
+      expect(ego.edges.some((edge) => edge.edgeKind === "claim_relation")).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("never crosses partitions when assembling the ego", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const pages = buildPageGraphFixture(1, 0).pages;
+      const pageId = pages[0]!.id;
+      const center = egoClaim("claim-center", { entities: [pageId] });
+      const fixture = { pages, claims: [center] };
+      seedPageGraph(db, "private", fixture);
+      seedPageGraph(db, "shared", fixture);
+      syncVaultPageClaimGraphLinks(db, "private", allRecords(fixture));
+      syncVaultPageClaimGraphLinks(db, "shared", allRecords(fixture));
+      db.prepare(
+        "UPDATE vault_browse_index_v1 SET title = 'Shared Claim' WHERE partition = 'shared' AND record_id = ?",
+      ).run("claim-center");
+      db.prepare(
+        "UPDATE vault_browse_index_v1 SET title = 'Shared Page' WHERE partition = 'shared' AND record_id = ?",
+      ).run(pageId);
+
+      const ego = queryVaultClaimEgo(db, "private", { claimId: "claim-center" });
+      expect(ego.nodes.map((node) => node.title)).toEqual(
+        expect.arrayContaining(["Claim claim-center", "Poison page 0"]),
+      );
+      expect(ego.nodes.some((node) => node.title.startsWith("Shared"))).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it(
+    "serves ego through the real service RPC with the 30-node clamp",
+    async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sag-o5-rpc-"));
+      const stateDir = path.join(dir, "state");
+      mkdirSync(stateDir, { recursive: true });
+      const service = createMemorySagService({
+        id: "memory-sag",
+        pluginConfig: {
+          operatorRead: true,
+          writesEnabled: true,
+          scoring: { provider: "bm25-only" },
+        },
+        runtime: { stateDir },
+      } as never);
+      const ctx = {
+        source: "tool",
+        toolCallId: "tc-o5-rpc",
+        tool: {
+          agentId: "main",
+          sessionKey: "priv:main",
+          sandboxed: false,
+          memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+        },
+      } as never;
+      try {
+        const pageA = await service.handlers.save_page(
+          {
+            requestId: "req-o5-page-a",
+            type: "concept",
+            title: "O5 Page A",
+            body: "ego rpc alpha",
+          },
+          ctx,
+        );
+        const pageB = await service.handlers.save_page(
+          {
+            requestId: "req-o5-page-b",
+            type: "concept",
+            title: "O5 Page B",
+            body: "ego rpc beta",
+          },
+          ctx,
+        );
+        const status = await service.handlers.status({}, ctx);
+        const vaultDir = path.join(
+          stateDir,
+          "memory-sag",
+          "stores",
+          status.vaultId as string,
+          "vault",
+        );
+        const claimsDir = path.join(vaultDir, "private", "claims");
+        const artifactsDir = path.join(vaultDir, "private", "artifacts");
+        mkdirSync(claimsDir, { recursive: true });
+        mkdirSync(artifactsDir, { recursive: true });
+        const artifact = "o5 ego rpc evidence";
+        writeFileSync(path.join(artifactsDir, "source.md"), `${artifact}\n`, "utf8");
+        const artifactSha = createHash("sha256").update(`${artifact}\n`).digest("hex");
+        const iso = "2026-12-01T00:00:00.000Z";
+        const writeClaim = (
+          id: string,
+          entities: string[],
+          continuity?: Array<{ id: string; relation: string }>,
+        ) => {
+          writeFileSync(
+            path.join(claimsDir, `${id}.md`),
+            [
+              "---",
+              "format: memory-sag-record-v1",
+              `id: ${id}`,
+              "revision: 1",
+              "kind: claim",
+              `title: "Claim ${id}"`,
+              "scope:",
+              "  visibility: private",
+              `recorded_at: "${iso}"`,
+              `updated_at: "${iso}"`,
+              "lifecycle: active",
+              "type: fact",
+              "claim_kind: fact",
+              "assertion_origin: agent_inference",
+              "attribution: o5 rpc test",
+              "entities:",
+              ...entities.map((entity) => `  - ${entity}`),
+              ...(continuity
+                ? [
+                    "continuity:",
+                    ...continuity.flatMap((link) => [
+                      `  - id: ${link.id}`,
+                      `    relation: ${link.relation}`,
+                      "    basis: o5 rpc continuity",
+                      "    evidence:",
+                      "      - path: artifacts/source.md",
+                      `        sha256: ${artifactSha}`,
+                    ]),
+                  ]
+                : []),
+              "evidence:",
+              "  - path: artifacts/source.md",
+              `    sha256: ${artifactSha}`,
+              "---",
+              `body for ${id} egoshared`,
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+        };
+        writeClaim("ego-center", [pageA.id!, pageB.id!], [
+          { id: "ego-rel", relation: "contradicts" },
+        ]);
+        writeClaim("ego-rel", [pageA.id!]);
+        for (let index = 0; index < 35; index += 1) {
+          writeClaim(`ego-sib-${String(index).padStart(2, "0")}`, [pageA.id!]);
+        }
+
+        const ego = await service.handlers.explore(
+          { view: "ego", id: "ego-center", limit: 500, fromPageId: pageB.id! },
+          ctx,
+        );
+        expect(ego.level).toBe("ego");
+        expect(ego.nodes).toHaveLength(FEATURE_BUDGET.maxExploreEgoNodes);
+        expect(ego.edges.length).toBeLessThanOrEqual(
+          FEATURE_BUDGET.maxExploreEgoEdges,
+        );
+        const ids = ego.nodes.map((node) => node.id);
+        expect(ids).toContain(pageA.id);
+        expect(ids).toContain(pageB.id);
+        expect(ids).toContain("ego-rel");
+        expect(ego.returnPageId).toBe(pageB.id);
+        expect(ego.nodes.every((node) => node.sourceKind === "vault")).toBe(true);
+        expect(Check(contract.operations.explore.output, ego)).toBe(true);
+        expectHostBoundedOutput("explore-ego-rpc", ego, { strictNoUndefinedKeys: true });
+
+        const small = await service.handlers.explore(
+          { view: "ego", id: "ego-center", limit: 5 },
+          ctx,
+        );
+        expect(small.nodes).toHaveLength(5);
+
+        const libraryScope = await service.handlers.explore(
+          { scope: "library", view: "ego", id: "ego-center" },
+          ctx,
+        );
+        expect(libraryScope).toMatchObject({ level: "ego", nodes: [] });
+      } finally {
+        await service.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
 });

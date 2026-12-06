@@ -1591,9 +1591,10 @@ export function createMemorySagService(api, events, options) {
                         ...(claimId ? { focusId: claimId } : {}),
                     }));
                 }
+                const egoLimit = Math.max(1, Math.min(FEATURE_BUDGET.maxExploreEgoNodes, Math.floor(input.limit ?? FEATURE_BUDGET.maxExploreEgoNodes)));
                 const ego = await runOnStore(access, (client, pinned) => client.exploreClaimEgo(pinned, {
                     claimId,
-                    limit: input.limit,
+                    limit: egoLimit,
                     ...(input.fromPageId ? { fromPageId: input.fromPageId } : {}),
                 }));
                 return maybeProject(context, "explore", withGraphMeta(fitExploreToBudget(buildExploreClaimEgoPayload(scope, claimId, ego))));

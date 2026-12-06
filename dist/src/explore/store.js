@@ -1456,7 +1456,7 @@ export function queryVaultClaimEgo(db, partition, options) {
         .prepare(`SELECT b.record_id AS record_id, b.title AS title, b.kind AS kind,
               b.record_type AS record_type, b.updated_at AS updated_at,
               b.claim_kind AS claim_kind, l.link_role AS link_role
-       FROM vault_page_claim_links_v1 l
+       FROM vault_page_claim_links_v1 AS l INDEXED BY idx_vpcl_claim
        JOIN vault_browse_index_v1 b
          ON b.partition = l.partition AND b.record_id = l.page_id
        WHERE l.partition = ? AND l.claim_id = ?
@@ -1489,9 +1489,13 @@ export function queryVaultClaimEgo(db, partition, options) {
     const relationRows = db
         .prepare(`SELECT from_claim_id, to_record_id, relation
        FROM vault_claim_relations_v1
-       WHERE partition = ? AND (from_claim_id = ? OR to_record_id = ?)
+       WHERE partition = ? AND from_claim_id = ?
+       UNION
+       SELECT from_claim_id, to_record_id, relation
+       FROM vault_claim_relations_v1 AS r INDEXED BY idx_vcr_to
+       WHERE partition = ? AND to_record_id = ?
        ORDER BY relation ASC, from_claim_id ASC, to_record_id ASC`)
-        .all(partition, claimId, claimId);
+        .all(partition, claimId, partition, claimId);
     for (const relation of relationRows) {
         if (picked.length > slots)
             break;
@@ -1515,22 +1519,26 @@ export function queryVaultClaimEgo(db, partition, options) {
     // Tier 3: sibling claims sharing at least one page.
     const tier3Slots = slots - candidates.length;
     if (tier3Slots > 0) {
+        const excludedIds = [...seen];
+        const excludedPlaceholders = excludedIds.map(() => "?").join(",");
         const tier3 = db
             .prepare(`SELECT b.record_id AS record_id, b.title AS title, b.kind AS kind,
                 b.record_type AS record_type, b.updated_at AS updated_at,
                 b.claim_kind AS claim_kind,
                 COUNT(DISTINCT l1.page_id) AS shared
-         FROM vault_page_claim_links_v1 l1
-         JOIN vault_page_claim_links_v1 l2
-           ON l2.partition = l1.partition AND l2.page_id = l1.page_id
+         FROM vault_page_claim_links_v1 AS l1 INDEXED BY idx_vpcl_claim
+         CROSS JOIN vault_page_claim_links_v1 AS l2 INDEXED BY idx_vpcl_page
          JOIN vault_browse_index_v1 b
            ON b.partition = l2.partition AND b.record_id = l2.claim_id
-         WHERE l1.partition = ? AND l1.claim_id = ? AND l2.claim_id <> ?
+         WHERE l1.partition = ? AND l1.claim_id = ?
+           AND l2.partition = l1.partition AND l2.page_id = l1.page_id
+           AND l2.claim_id <> ?
+           AND l2.claim_id NOT IN (${excludedPlaceholders})
            AND b.eligible_active = 1 AND b.lifecycle = 'active' AND b.kind = 'claim'
          GROUP BY l2.claim_id
          ORDER BY shared DESC, b.updated_at DESC, l2.claim_id ASC
          LIMIT ?`)
-            .all(partition, claimId, claimId, tier3Slots);
+            .all(partition, claimId, claimId, ...excludedIds, tier3Slots);
         for (const row of tier3) {
             if (picked.length > slots || seen.has(row.record_id))
                 continue;

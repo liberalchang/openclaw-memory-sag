@@ -294,6 +294,7 @@ export const zhCnMessages = {
             backToPageWithTitle: "← 返回页面：{title}",
             backToGlobalGraph: "返回全局图谱",
             egoTitle: "断言 1 跳邻域 · {nodes}/{limit} 节点",
+            egoRequiresVault: "断言邻域需要可用的记忆库（Vault Store）。",
             relations: {
                 reaffirms: "再次确认",
                 updates: "更新",

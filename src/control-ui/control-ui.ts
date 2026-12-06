@@ -432,6 +432,13 @@ export default defineControlUiPlugin({
               clearTimeout(s.exploreTimer);
               s.exploreTimer = undefined;
             }
+            // The ego graph is Vault-only; a Library-only scope would always be empty.
+            if (s.scope === "library") {
+              s.scope = "all";
+            }
+            if (s.statusSnapshot && (!s.statusSnapshot.initialized || !s.statusSnapshot.vaultId)) {
+              ui.flashNotice(t("sag.explore.egoRequiresVault"), "error");
+            }
             s.tab = "explore";
             s.selectedId = "";
             s.exploreFocusId = claimId;

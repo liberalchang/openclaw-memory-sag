@@ -622,8 +622,19 @@ export function ensureExploreGraphSchema(db: DatabaseSync): void {
     ) STRICT;
 
     CREATE INDEX IF NOT EXISTS idx_vcr_to
-      ON vault_claim_relations_v1(partition, to_record_id, from_claim_id);
+      ON vault_claim_relations_v1(partition, to_record_id, from_claim_id, relation);
   `);
+  // Migrate the O-5 reverse index from the first delivery so Tier 2 relations
+  // are answered by a covering index.
+  const vcrIndex = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_vcr_to'")
+    .get() as { sql: string } | undefined;
+  if (vcrIndex && !vcrIndex.sql.includes("relation")) {
+    db.exec("DROP INDEX idx_vcr_to");
+    db.exec(
+      "CREATE INDEX idx_vcr_to ON vault_claim_relations_v1(partition, to_record_id, from_claim_id, relation)",
+    );
+  }
   addColumnIfMissing(db, "explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, "explore_graph_meta_v1", "max_df_ratio", "REAL NOT NULL DEFAULT 1.0");
   addColumnIfMissing(db, "explore_graph_meta_v1", "graph_model", "TEXT NOT NULL DEFAULT 'document'");

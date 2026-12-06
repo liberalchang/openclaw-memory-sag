@@ -465,7 +465,7 @@ describe("O-5 claim ego boundedness", () => {
         const started = Date.now();
         const ego = queryVaultClaimEgo(db, "private", { claimId });
         const elapsed = Date.now() - started;
-        expect(elapsed).toBeLessThan(50);
+        expect(elapsed).toBeLessThan(10);
         expect(ego.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEgoNodes);
         expect(ego.nodes[0]!.id).toBe(claimId);
         expect(
