@@ -22,8 +22,9 @@ type EvidenceSnippet = ExploreEvidence["from"][number];
 type DegradedReason = "graph_indexing" | "stale_cache" | "budget_capped";
 
 type ExploreViewGraph = ExploreGraph & {
-  level?: "nodes" | "clusters" | "subgraph";
+  level?: "nodes" | "clusters" | "subgraph" | "ego";
   totalRecords?: number;
+  returnPageId?: string;
   degraded?: boolean;
   degradedReason?: DegradedReason;
   hint?: string;
@@ -34,6 +35,15 @@ const EXPAND_LIMIT = FEATURE_BUDGET.maxExploreExpandNodes;
 const MIN_SCORE_DEBOUNCE_MS = 200;
 
 function exploreRequest(s: SagUiController["s"]): Record<string, unknown> {
+  if (s.exploreFocusMode === "ego" && s.exploreFocusId) {
+    return {
+      scope: s.scope,
+      id: s.exploreFocusId,
+      view: "ego",
+      limit: FEATURE_BUDGET.maxExploreEgoNodes,
+      ...(s.exploreEgoReturnPageId ? { fromPageId: s.exploreEgoReturnPageId } : {}),
+    };
+  }
   const base =
     s.exploreMinScore === null
       ? { scope: s.scope }
@@ -112,6 +122,13 @@ function pageTypeLabel(recordType: string | undefined): string {
   return translated === key ? recordType : translated;
 }
 
+/** Translate an O-5 relation name, falling back to the raw relation string. */
+function relationLabel(relation: string): string {
+  const key = `sag.explore.relations.${relation}`;
+  const translated = t(key);
+  return translated === key ? relation : translated;
+}
+
 function sourceChipClass(kind: "vault" | "library"): string {
   return `sag-chip sag-source-${kind}`;
 }
@@ -168,6 +185,7 @@ function buildSharedClaimsList(
   ui: SagUiController,
   claims: readonly SharedClaimItem[],
   total: number,
+  egoFrom?: { pageId?: string; pageTitle?: string },
 ): HTMLElement {
   const list = el("div", undefined, "sag-explore-claims");
   list.append(
@@ -202,7 +220,22 @@ function buildSharedClaimsList(
     );
     open.dataset.action = "explore-open-claim-record";
     open.dataset.claimId = claim.id;
-    card.append(open);
+    const egoBtn = button(
+      t("sag.explore.openClaimEgo"),
+      () =>
+        ui.openClaimEgo(claim.id, {
+          title: claim.title,
+          ...(egoFrom?.pageId ? { fromPageId: egoFrom.pageId } : {}),
+          ...(egoFrom?.pageTitle ? { fromPageTitle: egoFrom.pageTitle } : {}),
+          returnTarget: "explore",
+        }),
+      "sag-button sag-quiet",
+    );
+    egoBtn.dataset.action = "explore-open-claim-ego";
+    egoBtn.dataset.claimId = claim.id;
+    const cardActions = el("div", undefined, "sag-actions");
+    cardActions.append(open, egoBtn);
+    card.append(cardActions);
     list.append(card);
   }
   return list;
@@ -225,9 +258,12 @@ export async function renderExploreView(
 
   const viewedAgent = ui.viewedAgent();
   if (s.exploreFocusAgent !== viewedAgent) {
+    const agentChanged = s.exploreFocusAgent !== "";
     s.exploreFocusAgent = viewedAgent;
-    clearFocus();
-    s.exploreDepth = 1;
+    if (agentChanged) {
+      clearFocus();
+      s.exploreDepth = 1;
+    }
   }
 
   const res = await feature.invoke("explore", exploreRequest(s));
@@ -240,11 +276,71 @@ export async function renderExploreView(
     s.exploreSelectedId = "";
   }
   const isClusterLayer = graphRes.level === "clusters";
+  const isEgo = graphRes.level === "ego" || s.exploreFocusMode === "ego";
+  if (isEgo) {
+    if (!s.exploreEgoReturnPageId && graphRes.returnPageId) {
+      s.exploreEgoReturnPageId = graphRes.returnPageId;
+    }
+    if (!s.exploreEgoReturnPageTitle && s.exploreEgoReturnPageId) {
+      const returnNode = nodeById.get(s.exploreEgoReturnPageId);
+      if (returnNode) {
+        s.exploreEgoReturnPageTitle = returnNode.title;
+      }
+    }
+  }
 
   const wrap = el("section", undefined, "sag-explore");
   wrap.append(el("h2", t("sag.explore.heading"), "sag-section-title sag-explore-heading"));
 
-  if (s.exploreFocusId) {
+  if (isEgo) {
+    const returnId = s.exploreEgoReturnPageId || graphRes.returnPageId || "";
+    const returnTitle =
+      s.exploreEgoReturnPageTitle ||
+      (returnId ? nodeById.get(returnId)?.title ?? "" : "");
+    const crumbs = el("nav", undefined, "sag-explore-breadcrumb");
+    crumbs.setAttribute("aria-label", t("sag.explore.breadcrumbRoot"));
+    if (returnId) {
+      const backToPage = button(
+        returnTitle
+          ? t("sag.explore.backToPageWithTitle", { title: returnTitle })
+          : t("sag.explore.backToPage"),
+        () => {
+          const target = s.exploreEgoReturnTarget || "detail";
+          clearFocus();
+          if (target === "explore") {
+            s.exploreSelectedId = returnId;
+            reloadNow();
+          } else {
+            ui.openRecord(returnId);
+          }
+        },
+        "sag-button sag-quiet",
+      );
+      backToPage.dataset.action = "explore-ego-return-page";
+      crumbs.append(backToPage);
+    }
+    const backGlobal = button(
+      t("sag.explore.backToGlobalGraph"),
+      () => {
+        clearFocus();
+        reloadNow();
+      },
+      "sag-button sag-quiet",
+    );
+    backGlobal.dataset.action = "explore-back-global";
+    crumbs.append(
+      backGlobal,
+      el(
+        "span",
+        t("sag.explore.egoTitle", {
+          nodes: String(nodes.length),
+          limit: String(FEATURE_BUDGET.maxExploreEgoNodes),
+        }),
+        "sag-explore-breadcrumb-current",
+      ),
+    );
+    wrap.append(crumbs);
+  } else if (s.exploreFocusId) {
     const crumbs = el("nav", undefined, "sag-explore-breadcrumb");
     crumbs.setAttribute("aria-label", t("sag.explore.breadcrumbRoot"));
     const back = button(
@@ -298,6 +394,9 @@ export async function renderExploreView(
     s.exploreFocusTitle = "";
     s.exploreFocusMode = "";
     s.exploreSelectedId = "";
+    s.exploreEgoReturnPageId = "";
+    s.exploreEgoReturnPageTitle = "";
+    s.exploreEgoReturnTarget = "";
   }
 
   function focusCluster(id: string, title: string): void {
@@ -626,7 +725,10 @@ export async function renderExploreView(
         });
         drawer.setAttribute("aria-label", heading.textContent);
         const sections: HTMLElement[] = [
-          buildSharedClaimsList(ui, evidence.sharedClaims ?? [], total),
+          buildSharedClaimsList(ui, evidence.sharedClaims ?? [], total, {
+            pageId: fromId,
+            pageTitle: fromNode?.title,
+          }),
         ];
         if (evidence.term && evidence.from.length + evidence.to.length > 0) {
           sections.push(
@@ -727,6 +829,12 @@ export async function renderExploreView(
           }),
         ),
       );
+    }
+    if (selected.recordKind === "claim") {
+      meta.append(chip(t("sag.explore.claimNodeLabel")));
+      if (selected.recordType) {
+        meta.append(chip(selected.recordType));
+      }
     }
     detail.append(meta);
 
@@ -949,6 +1057,9 @@ export async function renderExploreView(
           ),
         );
       }
+      if (edge.relation) {
+        termsCell.append(chip(relationLabel(edge.relation)));
+      }
       const fromNode = nodeById.get(edge.from);
       const toNode = nodeById.get(edge.to);
       const clusterNode =
@@ -965,27 +1076,40 @@ export async function renderExploreView(
         actionBtn.dataset.clusterId = clusterNode.id;
         bindKeyboardActivation(actionBtn, activate);
       } else {
-        const sharedEdge = edge.edgeKind === "shared_claims";
-        const activate = () =>
-          void openEvidence(
-            edge.from,
-            edge.to,
-            sharedEdge ? undefined : edge.terms[0]?.term,
+        const egoEdge =
+          edge.edgeKind === "claim_entity" ||
+          edge.edgeKind === "claim_relation" ||
+          edge.edgeKind === "shared_pages";
+        if (egoEdge) {
+          const otherId = edge.from === s.exploreFocusId ? edge.to : edge.from;
+          const activate = () => selectNode(otherId);
+          actionBtn = button(t("sag.explore.selectNode"), activate, "sag-button sag-quiet");
+          actionBtn.dataset.action = "explore-select-node";
+          actionBtn.dataset.targetId = otherId;
+          bindKeyboardActivation(actionBtn, activate);
+        } else {
+          const sharedEdge = edge.edgeKind === "shared_claims";
+          const activate = () =>
+            void openEvidence(
+              edge.from,
+              edge.to,
+              sharedEdge ? undefined : edge.terms[0]?.term,
+            );
+          actionBtn = button(
+            sharedEdge
+              ? t("sag.explore.viewSharedClaims")
+              : t("sag.explore.viewEvidence"),
+            activate,
+            "sag-button sag-quiet",
           );
-        actionBtn = button(
-          sharedEdge
-            ? t("sag.explore.viewSharedClaims")
-            : t("sag.explore.viewEvidence"),
-          activate,
-          "sag-button sag-quiet",
-        );
-        actionBtn.dataset.action = "explore-edge-evidence";
-        actionBtn.dataset.edgeFrom = edge.from;
-        actionBtn.dataset.edgeTo = edge.to;
-        if (!sharedEdge && edge.terms[0]) {
-          actionBtn.dataset.edgeTerm = edge.terms[0].term;
+          actionBtn.dataset.action = "explore-edge-evidence";
+          actionBtn.dataset.edgeFrom = edge.from;
+          actionBtn.dataset.edgeTo = edge.to;
+          if (!sharedEdge && edge.terms[0]) {
+            actionBtn.dataset.edgeTerm = edge.terms[0].term;
+          }
+          bindKeyboardActivation(actionBtn, activate);
         }
-        bindKeyboardActivation(actionBtn, activate);
       }
       row.append(
         tableCell(fromNode?.title ?? edge.from),
@@ -1042,8 +1166,12 @@ export async function renderExploreView(
           claims: String(node.claimCount ?? 0),
         });
       }
+      if (node.recordKind === "claim") {
+        return t("sag.explore.claimNodeLabel");
+      }
       return null;
     },
+    focusId: isEgo ? s.exploreFocusId : null,
     onSelectNode: (id) => selectNode(id),
     onSelectEdge: (edge) => {
       const fromNode = nodeById.get(edge.from);
@@ -1052,6 +1180,15 @@ export async function renderExploreView(
         const cluster = fromNode?.nodeKind === "cluster" ? fromNode : toNode!;
         selectNode(cluster.id);
         ui.announce(t("sag.explore.clusterEdgeHint"));
+        return;
+      }
+      if (
+        edge.edgeKind === "claim_entity" ||
+        edge.edgeKind === "claim_relation" ||
+        edge.edgeKind === "shared_pages"
+      ) {
+        const otherId = edge.from === s.exploreFocusId ? edge.to : edge.from;
+        selectNode(otherId);
         return;
       }
       void openEvidence(

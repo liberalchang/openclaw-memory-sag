@@ -287,6 +287,20 @@ export declare const enMessages: {
             readonly sharedClaimsSummary: "Showing {shown} of {total} shared claims.";
             readonly noSharedClaims: "No shared claims found.";
             readonly openClaimRecord: "Open record";
+            readonly openClaimEgo: "View neighbourhood";
+            readonly claimNodeLabel: "Claim";
+            readonly selectNode: "Select";
+            readonly backToPage: "← Back to page";
+            readonly backToPageWithTitle: "← Back to page: {title}";
+            readonly backToGlobalGraph: "Back to global graph";
+            readonly egoTitle: "Assertion 1-hop neighbourhood · {nodes}/{limit} nodes";
+            readonly relations: {
+                readonly reaffirms: "Reaffirms";
+                readonly updates: "Updates";
+                readonly contradicts: "Contradicts";
+                readonly depends_on: "Depends on";
+                readonly supersedes: "Supersedes";
+            };
             readonly excludedClaimsEmpty: "{count} claims are not yet merged into knowledge pages. Browse claims or open one to see its local neighbourhood.";
             readonly excludedClaimsHint: "The graph plots {pages} pages; {claims} claims are evidence and are not shown as nodes.";
             readonly pageTypes: {
@@ -335,6 +349,7 @@ export declare const enMessages: {
             readonly hashMismatch: "Source hash changed";
             readonly connectionsHeading: "Connections";
             readonly noConnections: "No connections recorded.";
+            readonly viewClaimNeighborhood: "View claim neighbourhood";
             readonly historyHeading: "Audit history";
             readonly noHistory: "No history entries.";
             readonly issuesHeading: "Scan issues";

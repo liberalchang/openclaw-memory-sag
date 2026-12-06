@@ -66,8 +66,26 @@ function fakeBrowseUi(
 function detailUi(answer: (op: string, input: Record<string, unknown>) => unknown): {
   ui: AnyUi;
   opened: string[];
+  egoCalls: Array<{
+    claimId: string;
+    opts?: {
+      title?: string;
+      fromPageId?: string;
+      fromPageTitle?: string;
+      returnTarget?: "detail" | "explore";
+    };
+  }>;
 } {
   const opened: string[] = [];
+  const egoCalls: Array<{
+    claimId: string;
+    opts?: {
+      title?: string;
+      fromPageId?: string;
+      fromPageTitle?: string;
+      returnTarget?: "detail" | "explore";
+    };
+  }> = [];
   const feature = {
     invoke: vi.fn(async (op: string, input: Record<string, unknown>) =>
       answer(op, input),
@@ -78,10 +96,13 @@ function detailUi(answer: (op: string, input: Record<string, unknown>) => unknow
     feature,
     live: () => true,
     openRecord: (id: string) => opened.push(id),
+    openClaimEgo: (claimId: string, opts: (typeof egoCalls)[number]["opts"]) => {
+      egoCalls.push({ claimId, opts });
+    },
     load: async () => true,
     errorText: (err: unknown) => String(err),
   } as unknown as AnyUi;
-  return { ui, opened };
+  return { ui, opened, egoCalls };
 }
 
 function browseRecord(over: Record<string, unknown>): Record<string, unknown> {
@@ -526,6 +547,120 @@ describe("Detail page integration", () => {
       expect(target.querySelector(".sag-timeline-section")?.textContent).toContain(
         "Failed to load timeline",
       );
+    });
+  });
+
+  it("opens the claim ego from page connections and the claim header", async () => {
+    const pageUi = detailUi((op) => {
+      if (op === "record_detail") {
+        return {
+          initialized: true,
+          vaultId: "v1",
+          found: true,
+          record: {
+            id: "rec-a",
+            title: "Alpha detail",
+            kind: "page",
+            type: "concept",
+            path: "concepts/alpha.md",
+            lifecycle: "active",
+            revision: 1,
+            hash: "a".repeat(64),
+            metadata: {},
+            body: "Alpha body",
+          },
+          connections: [
+            {
+              direction: "outgoing",
+              id: "claim-1",
+              kind: "claim",
+              type: "fact",
+              title: "Claim One",
+              label: "entities",
+            },
+          ],
+          evidenceAnchors: [],
+          evidenceWarnings: [],
+          wikilinkTargets: {},
+          history: [],
+          issues: [],
+        };
+      }
+      throw new Error(`${op} unavailable`);
+    });
+    const pageTarget = document.createElement("div");
+    await renderDetailView(pageUi.ui, "rec-a", 1, pageTarget);
+    await vi.waitFor(() => {
+      expect(pageTarget.textContent).toContain("Alpha detail");
+    });
+    const connEgo = pageTarget.querySelector<HTMLButtonElement>(
+      "[data-action='open-claim-ego']",
+    );
+    expect(connEgo).not.toBeNull();
+    connEgo!.click();
+    expect(pageUi.egoCalls[0]).toMatchObject({
+      claimId: "claim-1",
+      opts: {
+        fromPageId: "rec-a",
+        fromPageTitle: "Alpha detail",
+        returnTarget: "detail",
+      },
+    });
+
+    const claimUi = detailUi((op) => {
+      if (op === "record_detail") {
+        return {
+          initialized: true,
+          vaultId: "v1",
+          found: true,
+          record: {
+            id: "claim-1",
+            title: "Claim One",
+            kind: "claim",
+            type: "fact",
+            path: "claims/claim-1.md",
+            lifecycle: "active",
+            revision: 1,
+            hash: "b".repeat(64),
+            metadata: {},
+            body: "Claim body",
+          },
+          connections: [
+            {
+              direction: "incoming",
+              id: "rec-page",
+              kind: "page",
+              type: "project",
+              title: "Page Title",
+              label: "entities",
+            },
+          ],
+          evidenceAnchors: [],
+          evidenceWarnings: [],
+          wikilinkTargets: {},
+          history: [],
+          issues: [],
+        };
+      }
+      throw new Error(`${op} unavailable`);
+    });
+    const claimTarget = document.createElement("div");
+    await renderDetailView(claimUi.ui, "claim-1", 1, claimTarget);
+    await vi.waitFor(() => {
+      expect(claimTarget.textContent).toContain("Claim One");
+    });
+    const headerEgo = claimTarget.querySelector<HTMLButtonElement>(
+      "[data-action='open-claim-ego']",
+    );
+    expect(headerEgo).not.toBeNull();
+    headerEgo!.click();
+    expect(claimUi.egoCalls[0]).toMatchObject({
+      claimId: "claim-1",
+      opts: {
+        fromPageId: "rec-page",
+        fromPageTitle: "Page Title",
+        returnTarget: "detail",
+      },
     });
   });
 });

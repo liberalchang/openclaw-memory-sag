@@ -10,6 +10,8 @@ import { zhCnMessages } from "../src/control-ui/i18n/zh-CN.js";
 type ExplorePayload = {
   scope?: string;
   id?: string;
+  view?: string;
+  fromPageId?: string;
   limit?: number;
   minScore?: number;
   offset?: number;
@@ -42,6 +44,45 @@ const ALL_EDGES = [
 
 function buildGraph(payload: ExplorePayload) {
   const scope = payload.scope ?? "all";
+  if (payload.view === "ego") {
+    const claimId = payload.id ?? "claim-ego";
+    return {
+      scope,
+      level: "ego" as const,
+      nodes: [
+        {
+          id: claimId,
+          sourceKind: "vault" as const,
+          title: "Claim Ego",
+          degree: 1,
+          recordKind: "claim" as const,
+        },
+        {
+          id: "page-ego",
+          sourceKind: "vault" as const,
+          title: "Return Page",
+          degree: 1,
+          recordKind: "page" as const,
+          recordType: "concept",
+          claimCount: 1,
+        },
+      ],
+      edges: [
+        {
+          from: claimId,
+          to: "page-ego",
+          score: 1,
+          terms: [],
+          edgeKind: "claim_entity" as const,
+          weight: 1,
+        },
+      ],
+      total: 2,
+      offset: 0,
+      nextOffset: null,
+      returnPageId: "page-ego",
+    };
+  }
   const filtered = ALL_NODES.filter(
     (node) => scope === "all" || node.sourceKind === scope,
   );
@@ -1234,5 +1275,130 @@ describe("Explore LOD community layer and drill-down", () => {
         expect(requests).toBeGreaterThan(before);
       });
     }
+  });
+
+  it("restores the ego view from the URL and returns to the source page", async () => {
+    const mock = createExploreHost();
+    const { root } = mountExplore(mock, {
+      "p.view": "explore",
+      "p.ego": "claim-ego",
+      "p.fromPage": "page-ego",
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector("[data-action='explore-ego-return-page']"),
+      ).not.toBeNull();
+    });
+    expect(
+      root.querySelector("[data-action='explore-ego-return-page']")?.textContent,
+    ).toContain("Return Page");
+    expect(root.querySelector("[data-action='explore-depth-1']")).toBeNull();
+    expect(root.textContent).toContain("Assertion 1-hop neighbourhood · 2/30 nodes");
+    expect(
+      mock.exploreCalls.some(
+        (call) =>
+          call.view === "ego" &&
+          call.id === "claim-ego" &&
+          call.fromPageId === "page-ego" &&
+          call.limit === 30,
+      ),
+    ).toBe(true);
+
+    root
+      .querySelector<HTMLButtonElement>("[data-action='explore-ego-return-page']")!
+      .click();
+    await vi.waitFor(() => {
+      const last = mock.openedPages.at(-1);
+      expect(last?.params?.["p.record"]).toBe("page-ego");
+      expect(last?.params?.["p.ego"]).toBeUndefined();
+      expect(last?.params?.["p.fromPage"]).toBeUndefined();
+    });
+  });
+
+  it("opens a claim ego from the shared-claims drawer", async () => {
+    const egoRequests: ExplorePayload[] = [];
+    const mock = createExploreHost({
+      explore: (payload: ExplorePayload) => {
+        egoRequests.push(payload);
+        if (payload.view === "ego") {
+          return buildGraph(payload);
+        }
+        return {
+          scope: payload.scope ?? "all",
+          level: "nodes" as const,
+          nodes: [
+            {
+              id: "page-1",
+              sourceKind: "vault" as const,
+              title: "AGV Project",
+              degree: 1,
+              recordKind: "page" as const,
+              recordType: "project",
+              claimCount: 1,
+            },
+            {
+              id: "page-2",
+              sourceKind: "vault" as const,
+              title: "Safety Concept",
+              degree: 1,
+              recordKind: "page" as const,
+              recordType: "concept",
+              claimCount: 1,
+            },
+          ],
+          edges: [
+            {
+              from: "page-1",
+              to: "page-2",
+              score: 0.6,
+              terms: [],
+              weight: 1,
+              edgeKind: "shared_claims" as const,
+            },
+          ],
+          total: 2,
+          offset: 0,
+          nextOffset: null,
+        };
+      },
+      explore_evidence: () => ({
+        term: "",
+        from: [],
+        to: [],
+        edgeKind: "shared_claims" as const,
+        sharedClaims: [{ id: "claim-1", title: "Claim One" }],
+        totalSharedClaims: 1,
+      }),
+    });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root
+      .querySelector<HTMLButtonElement>("[data-action='explore-edge-evidence']")!
+      .click();
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector("[data-action='explore-open-claim-ego']"),
+      ).not.toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>("[data-action='explore-open-claim-ego']")!.click();
+
+    await vi.waitFor(() => {
+      expect(
+        root.querySelector("[data-action='explore-ego-return-page']"),
+      ).not.toBeNull();
+    });
+    expect(
+      egoRequests.some(
+        (call) =>
+          call.view === "ego" &&
+          call.id === "claim-1" &&
+          call.fromPageId === "page-1",
+      ),
+    ).toBe(true);
   });
 });

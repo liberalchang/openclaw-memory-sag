@@ -19,6 +19,7 @@ import {
 } from "../src/storage/browse-store.js";
 import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
+  queryVaultClaimEgo,
   queryVaultExploreExpand,
   queryVaultExploreNodesPage,
   queryVaultExploreOverview,
@@ -27,6 +28,7 @@ import {
 import { syncVaultPageClaimGraphLinks } from "../src/storage/fts-sync.js";
 import { buildPageGraphFixture, seedPageGraph } from "./helpers/page-graph.js";
 import {
+  buildExploreClaimEgoPayload,
   buildExploreClusterPayload,
   buildExploreSubgraphPayload,
   buildRecentOutput,
@@ -444,6 +446,49 @@ describe("O-4 page graph boundedness", () => {
       }
     },
     60_000,
+  );
+});
+
+describe("O-5 claim ego boundedness", () => {
+  it(
+    "keeps the claim ego bounded at 300 pages / 10k claims",
+    () => {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const fixture = buildPageGraphFixture(300, 10_000);
+        seedPageGraph(db, "private", fixture);
+        syncVaultPageClaimGraphLinks(db, "private", [
+          ...fixture.pages,
+          ...fixture.claims,
+        ]);
+        const claimId = fixture.claims[4_321]!.id;
+        const started = Date.now();
+        const ego = queryVaultClaimEgo(db, "private", { claimId });
+        const elapsed = Date.now() - started;
+        expect(elapsed).toBeLessThan(50);
+        expect(ego.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEgoNodes);
+        expect(ego.nodes[0]!.id).toBe(claimId);
+        expect(
+          ego.nodes.every(
+            (node) => node.recordKind === "page" || node.recordKind === "claim",
+          ),
+        ).toBe(true);
+        expect(ego.edges.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreEgoEdges);
+
+        const payload = fitExploreToBudget(
+          buildExploreClaimEgoPayload("vault", claimId, ego),
+        );
+        expect(payload.level).toBe("ego");
+        expectHostBoundedOutput("explore-ego@300p-10k", payload, {
+          strictNoUndefinedKeys: true,
+        });
+        expect(Check(contract.operations.explore.output, payload)).toBe(true);
+        console.log(`claim-ego@300p-10k: ${elapsed}ms`);
+      } finally {
+        db.close();
+      }
+    },
+    120_000,
   );
 });
 

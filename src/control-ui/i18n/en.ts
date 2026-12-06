@@ -295,6 +295,20 @@ export const enMessages = {
       sharedClaimsSummary: "Showing {shown} of {total} shared claims.",
       noSharedClaims: "No shared claims found.",
       openClaimRecord: "Open record",
+      openClaimEgo: "View neighbourhood",
+      claimNodeLabel: "Claim",
+      selectNode: "Select",
+      backToPage: "← Back to page",
+      backToPageWithTitle: "← Back to page: {title}",
+      backToGlobalGraph: "Back to global graph",
+      egoTitle: "Assertion 1-hop neighbourhood · {nodes}/{limit} nodes",
+      relations: {
+        reaffirms: "Reaffirms",
+        updates: "Updates",
+        contradicts: "Contradicts",
+        depends_on: "Depends on",
+        supersedes: "Supersedes",
+      },
       excludedClaimsEmpty:
         "{count} claims are not yet merged into knowledge pages. Browse claims or open one to see its local neighbourhood.",
       excludedClaimsHint:
@@ -347,6 +361,7 @@ export const enMessages = {
       hashMismatch: "Source hash changed",
       connectionsHeading: "Connections",
       noConnections: "No connections recorded.",
+      viewClaimNeighborhood: "View claim neighbourhood",
       historyHeading: "Audit history",
       noHistory: "No history entries.",
       issuesHeading: "Scan issues",

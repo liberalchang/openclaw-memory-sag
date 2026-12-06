@@ -117,7 +117,11 @@ export type SagViewState = {
   /** Focused cluster/node for the LOD drill-down; empty means the global layer. */
   exploreFocusId: string;
   exploreFocusTitle: string;
-  exploreFocusMode: "" | "subgraph" | "neighbors";
+  exploreFocusMode: "" | "subgraph" | "neighbors" | "ego";
+  /** O-5 return path captured when entering a claim ego graph. */
+  exploreEgoReturnPageId: string;
+  exploreEgoReturnPageTitle: string;
+  exploreEgoReturnTarget: "detail" | "explore" | "";
   /** Agent whose store the current focus breadcrumb belongs to. */
   exploreFocusAgent: string;
   exploreDepth: 1 | 2;
@@ -149,6 +153,15 @@ export type SagUiController = {
   writeLocation: (replace?: boolean) => void;
   navigate: (tab: SagTab) => void;
   openRecord: (id: string) => void;
+  openClaimEgo: (
+    claimId: string,
+    opts?: {
+      title?: string;
+      fromPageId?: string;
+      fromPageTitle?: string;
+      returnTarget?: "detail" | "explore";
+    },
+  ) => void;
   openLibraryFile: (fileId: string) => void;
   openSettings: (section: SagSettingsSection) => void;
   load: (background?: boolean) => Promise<boolean>;
@@ -210,10 +223,13 @@ export function createViewState(
     exploreEffectiveMinScore: null,
     exploreListMode: false,
     exploreSelectedId: "",
-    exploreFocusId: "",
+    exploreFocusId: loc.ego,
     exploreFocusTitle: "",
-    exploreFocusMode: "",
+    exploreFocusMode: loc.ego ? "ego" : "",
     exploreFocusAgent: "",
+    exploreEgoReturnPageId: loc.fromPage,
+    exploreEgoReturnPageTitle: "",
+    exploreEgoReturnTarget: "",
     exploreDepth: 1,
     selectedScribe: "",
     scribeSnapshots: [],
