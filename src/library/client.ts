@@ -11,6 +11,8 @@ import type {
   ExploreExpandedGraph,
   ExploreReconcileResult,
 } from "./explore-store.js";
+import type { LayoutCacheRequest } from "../explore/layout-cache.js";
+import type { ExploreLayoutPayload } from "../explore/layout.js";
 import type {
   HydratedLibraryChunk,
   LibraryAttachWorkspaceInput,
@@ -253,6 +255,18 @@ export class LibraryClient implements LibraryClientLike {
   ): Promise<ExploreReconcileResult> {
     assertClientLibraryAccess(opts?.canReadLibrary);
     return this.transport.call("reconcileExploreGraph", opts ?? {}, assertCurrent);
+  }
+
+  async exploreLayout(
+    input: LayoutCacheRequest & {
+      storeKey?: string;
+      agentId?: string;
+      canReadLibrary?: boolean;
+    },
+    assertCurrent?: () => void,
+  ): Promise<ExploreLayoutPayload> {
+    assertClientLibraryAccess(input.canReadLibrary);
+    return this.transport.call("exploreLayout", input, assertCurrent);
   }
 
   async exploreOverview(

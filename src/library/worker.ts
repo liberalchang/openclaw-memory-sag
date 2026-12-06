@@ -142,6 +142,19 @@ async function dispatchRpc(
       return activeStorage.reconcileExploreGraph(
         args as { canReadLibrary?: boolean },
       );
+    case "exploreLayout":
+      return activeStorage.exploreLayout(
+        args as {
+          viewKey: string;
+          graphVersion: number;
+          auxVersion?: number;
+          nodes: ReadonlyArray<{ id: string; degree: number }>;
+          edges: ReadonlyArray<{ from: string; to: string; score: number }>;
+          storeKey?: string;
+          agentId?: string;
+          canReadLibrary?: boolean;
+        },
+      );
     case "exploreOverview":
       return activeStorage.exploreOverview(
         args as {

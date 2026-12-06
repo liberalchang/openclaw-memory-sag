@@ -33,6 +33,7 @@ import type { OntologyViewInput } from "../ontology/view.js";
 import type { StorageHost, VaultFtsSearchInput } from "./host.js";
 import type { VaultBrowseQueryInput, VaultRecentQueryInput } from "./browse-store.js";
 import type { DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
+import type { LayoutCacheRequest } from "../explore/layout-cache.js";
 import type { SerializableVaultAccess } from "./rpc.js";
 
 type StorageWorkerData = {
@@ -198,6 +199,8 @@ async function dispatchRpc(
         access!,
         args.opts as { limit?: number; maxEdges?: number } | undefined,
       );
+    case "exploreLayout":
+      return activeHost.exploreLayout(access!, args.request as LayoutCacheRequest);
     case "exploreExpand":
       return activeHost.exploreExpand(
         access!,
