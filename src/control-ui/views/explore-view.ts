@@ -12,6 +12,7 @@ import {
   type ForceGraphController,
   type GraphEdge,
   type GraphNode,
+  type GraphPoint,
   type GraphSharedTerm,
 } from "../graph-render.js";
 import { t } from "../i18n/index.js";
@@ -57,6 +58,34 @@ function normalizeExploreGraph(
   res: ExploreResult,
 ): { graph: ExploreViewGraph; nodes: GraphNode[]; edges: GraphEdge[] } {
   return decodeExplorePayload(res);
+}
+
+/**
+ * O-10: map the server's flat `coords` back onto the decoded node order. Any
+ * length mismatch or non-finite value returns null so the canvas recomputes.
+ */
+function cachedLayoutPositions(
+  layout: ExploreViewGraph["layout"],
+  nodes: readonly GraphNode[],
+): { positions: Map<string, GraphPoint>; size: { width: number; height: number } } | null {
+  if (!layout || layout.coords.length !== nodes.length * 2) {
+    return null;
+  }
+  const positions = new Map<string, GraphPoint>();
+  for (let index = 0; index < nodes.length; index += 1) {
+    const x = layout.coords[index * 2];
+    const y = layout.coords[index * 2 + 1];
+    if (
+      x === undefined ||
+      y === undefined ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return null;
+    }
+    positions.set(nodes[index]!.id, { x, y });
+  }
+  return { positions, size: { width: layout.width, height: layout.height } };
 }
 
 function sourceLabel(kind: "vault" | "library"): string {
@@ -241,6 +270,7 @@ export async function renderExploreView(
     return;
   }
   const { graph: graphRes, nodes, edges } = normalizeExploreGraph(res);
+  const cachedLayout = cachedLayoutPositions(graphRes.layout, nodes);
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   if (s.exploreSelectedId && !nodeById.has(s.exploreSelectedId)) {
     s.exploreSelectedId = "";
@@ -1160,6 +1190,13 @@ export async function renderExploreView(
       return null;
     },
     focusId: isEgo ? s.exploreFocusId : null,
+    ...(cachedLayout
+      ? {
+          initialPositions: cachedLayout.positions,
+          layoutSize: cachedLayout.size,
+          ...(graphRes.layout ? { layoutVersion: graphRes.layout.version } : {}),
+        }
+      : {}),
     onSelectNode: (id) => selectNode(id),
     onSelectEdge: (edge) => {
       const fromNode = nodeById.get(edge.from);

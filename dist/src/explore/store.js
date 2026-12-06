@@ -4,6 +4,7 @@ import { FEATURE_BUDGET } from "../feature-budget.js";
 import { vaultFtsTableNames } from "../storage/state-schema.js";
 import { buildCommunityEdges, detectExploreCommunities, } from "./community.js";
 import { buildExploreGraph, collectDocumentFrequency, resolveAdaptiveMinScore, resolveExploreMaxDfRatio, } from "./graph.js";
+import { buildExploreLayoutViewKey, invalidateExploreLayouts, resolveExploreLayout, } from "./layout-cache.js";
 export const VAULT_EXPLORE_TABLES = {
     meta: "explore_graph_meta_v1",
     edges: "explore_edges_v1",
@@ -561,7 +562,93 @@ function buildPageEdges(inputs, links, minScore, maxDfRatio) {
     capped.sort((a, b) => compareText(a.from, b.from) || compareText(a.to, b.to));
     return capped;
 }
-function fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData) {
+const EXPLORE_LAYOUT_PREHEAT_LIMIT = FEATURE_BUDGET.maxExploreNodes;
+/**
+ * O-10: after a graph write, drop superseded layout rows and (Vault page model
+ * only) preheat the default global view. Library rows are never preheated — the
+ * first read materializes an ACL-keyed layout from the visible subgraph.
+ */
+function refreshLayoutCachesAfterWrite(db, cfg, version, docCount, pageData, layoutContext) {
+    if (!cfg.layoutCacheTable) {
+        return;
+    }
+    invalidateExploreLayouts(db, {
+        kind: cfg.layoutCacheTable,
+        partition: cfg.partition,
+        currentVersion: version,
+    });
+    if (cfg.layoutCacheTable !== "explore" || cfg.partition === null || pageData === null) {
+        return;
+    }
+    if (docCount <= 0) {
+        return;
+    }
+    const limit = EXPLORE_LAYOUT_PREHEAT_LIMIT;
+    const maxEdges = FEATURE_BUDGET.maxExploreEdges;
+    const minScore = resolveAdaptiveMinScore(docCount);
+    let level;
+    let nodes;
+    let edges;
+    if (docCount > FEATURE_BUDGET.exploreLodThreshold) {
+        level = "clusters";
+        const overview = queryExploreOverview(db, cfg, { limit, maxEdges });
+        const picked = [...overview.communities]
+            .sort((a, b) => b.memberCount - a.memberCount ||
+            b.degree - a.degree ||
+            compareText(a.id, b.id))
+            .slice(0, limit);
+        const ids = new Set(picked.map((community) => community.id));
+        nodes = picked.map((community) => ({ id: community.id, degree: community.degree }));
+        edges = overview.edges
+            .filter((edge) => ids.has(edge.from) &&
+            ids.has(edge.to) &&
+            Number.isFinite(edge.score) &&
+            edge.score >= minScore)
+            .map((edge) => ({ from: edge.from, to: edge.to, score: edge.score }));
+    }
+    else {
+        level = "nodes";
+        const page = queryExploreNodesPage(db, cfg, {
+            offset: 0,
+            limit,
+            minScore,
+            maxEdges,
+        });
+        nodes = page.nodes.map((node) => ({ id: node.id, degree: node.degree }));
+        edges = page.edges
+            .filter((edge) => Number.isFinite(edge.score) && edge.score >= minScore)
+            .map((edge) => ({ from: edge.from, to: edge.to, score: edge.score }));
+    }
+    if (nodes.length === 0) {
+        return;
+    }
+    const store = (scope, aclHash16) => {
+        const viewKey = buildExploreLayoutViewKey({
+            scope,
+            ...(aclHash16 !== undefined ? { aclHash16 } : {}),
+            level,
+            offset: 0,
+            limit,
+            minScore,
+        });
+        resolveExploreLayout(db, {
+            kind: "explore",
+            partition: cfg.partition,
+            request: {
+                viewKey,
+                graphVersion: version,
+                auxVersion: 0,
+                nodes,
+                edges,
+            },
+        });
+    };
+    store("vault");
+    if (layoutContext?.allScope && layoutContext.aclHash16) {
+        store("all", layoutContext.aclHash16);
+    }
+}
+function fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData, layoutContext) {
     const inputs = toInputs(cfg, rows);
     const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
     // Persist at the precomputed threshold: a query-time `minScore` must never
@@ -595,6 +682,7 @@ function fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previou
             excludedClaimCount: pageData?.excludedClaimCount ?? 0,
             ...(nodeMeta ? { nodeMeta } : {}),
         });
+        refreshLayoutCachesAfterWrite(db, cfg, version, rows.length, pageData, layoutContext);
     });
     return {
         graphVersion: version,
@@ -691,6 +779,7 @@ function incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, 
             graphModel: "document",
             excludedClaimCount: 0,
         });
+        refreshLayoutCachesAfterWrite(db, cfg, version, inputs.length, null, undefined);
     });
     return {
         graphVersion: version,
@@ -767,7 +856,7 @@ export function reconcileExploreGraph(db, cfg, options = {}) {
         };
     }
     if (previous === null || previous.graph_version === 0 || forceFull || !modelMatches) {
-        return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData);
+        return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData, options.layoutContext);
     }
     const previousHashes = previousMemberHashes(db, cfg);
     const changedIds = new Set(rows
@@ -786,7 +875,7 @@ export function reconcileExploreGraph(db, cfg, options = {}) {
     if (canIncrement) {
         return incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, changedIds, now);
     }
-    return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData);
+    return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData, options.layoutContext);
 }
 /** O(1) dirty mark for the write hot path; never builds the graph. */
 export function markExploreDirty(db, cfg, now = Date.now()) {
@@ -1169,6 +1258,7 @@ export function vaultExploreStoreConfig(partition) {
         partition,
         idPrefix: "cluster:v:",
         sourceKind: "vault",
+        layoutCacheTable: "explore",
         loadSummaries: (db) => {
             const rows = db
                 .prepare(`SELECT source_id, title, summary_json, source_hash, updated_ms
@@ -1256,6 +1346,7 @@ export function libraryExploreStoreConfig() {
         partition: null,
         idPrefix: "cluster:l:",
         sourceKind: "library",
+        layoutCacheTable: "library",
         loadSummaries: (db) => {
             const rows = db
                 .prepare(`SELECT file_id, title, summary_json, source_hash, updated_ms

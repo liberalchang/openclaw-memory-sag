@@ -18,6 +18,7 @@ import { decodeTextBuffer, parseLibraryDocument } from "./parser.js";
 import { inferMediaType, isBinaryExtractedFormat, MemoryBudgetSemaphore, prepareLibraryDocument, scanMountedRoot, } from "./scanner.js";
 import { ensureLibrarySchema } from "./schema.js";
 import { markLibraryExploreDirty, queryLibraryExploreEdge, queryLibraryExploreExpand, queryLibraryExploreOverview, reconcileLibraryExploreGraph, } from "./explore-store.js";
+import { exploreAclHash16, resolveExploreLayout, } from "../explore/layout-cache.js";
 const UPLOAD_CHUNK_BYTES = 48 * 1024;
 const O_NOFOLLOW_SAFE = fsConstants.O_NOFOLLOW ?? 0;
 /** Internal safety cap for `listFilesPage`; display callers still clamp to `FEATURE_BUDGET`. */
@@ -1361,6 +1362,29 @@ export class LibraryStorage {
     reconcileExploreGraph(opts) {
         assertCanReadLibrary(opts?.canReadLibrary);
         return reconcileLibraryExploreGraph(this.db);
+    }
+    /**
+     * O-10 Library layout cache. The caller supplies only ACL-visible nodes and a
+     * view key that embeds its ACL hash; the hash is re-derived here so a forged
+     * key can never read (or overwrite) another caller's cached coordinates.
+     */
+    exploreLayout(opts) {
+        assertCanReadLibrary(opts.canReadLibrary);
+        const aclHash16 = exploreAclHash16(opts.storeKey, opts.agentId);
+        if (!opts.viewKey.includes(aclHash16)) {
+            throw new AccessDeniedError("Library layout cache key must embed the caller's ACL hash.");
+        }
+        return resolveExploreLayout(this.db, {
+            kind: "library",
+            partition: null,
+            request: {
+                viewKey: opts.viewKey,
+                graphVersion: opts.graphVersion,
+                auxVersion: opts.auxVersion ?? 0,
+                nodes: opts.nodes,
+                edges: opts.edges,
+            },
+        });
     }
     /** ACL-filtered Library community layer: invisible files never contribute members or counts. */
     exploreOverview(opts) {

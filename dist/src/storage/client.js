@@ -169,6 +169,9 @@ export class StorageClient {
     exploreOverview(access, opts) {
         return this.callWithAccess("exploreOverview", access, { opts });
     }
+    exploreLayout(access, request) {
+        return this.callWithAccess("exploreLayout", access, { request });
+    }
     exploreExpand(access, opts) {
         return this.callWithAccess("exploreExpand", access, { opts });
     }

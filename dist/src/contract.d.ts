@@ -2249,6 +2249,7 @@ export declare const contract: {
                 depth: Type.TOptional<Type.TInteger>;
                 fromPageId: Type.TOptional<Type.TString>;
                 format: Type.TOptional<Type.TUnion<[Type.TLiteral<"full">, Type.TLiteral<"compact">]>>;
+                includeLayout: Type.TOptional<Type.TBoolean>;
             }>;
             output: Type.TUnion<[Type.TObject<{
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
@@ -2292,6 +2293,14 @@ export declare const contract: {
                 degraded: Type.TOptional<Type.TBoolean>;
                 degradedReason: Type.TOptional<Type.TUnion<[Type.TLiteral<"budget_capped">, Type.TLiteral<"graph_indexing">, Type.TLiteral<"stale_cache">]>>;
                 hint: Type.TOptional<Type.TString>;
+                layout: Type.TOptional<Type.TObject<{
+                    version: Type.TInteger;
+                    algoVersion: Type.TInteger;
+                    width: Type.TInteger;
+                    height: Type.TInteger;
+                    cached: Type.TBoolean;
+                    coords: Type.TArray<Type.TInteger>;
+                }>>;
             }>, Type.TObject<{
                 format: Type.TLiteral<"compact">;
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
@@ -2312,6 +2321,14 @@ export declare const contract: {
                 degraded: Type.TOptional<Type.TBoolean>;
                 degradedReason: Type.TOptional<Type.TUnion<[Type.TLiteral<"budget_capped">, Type.TLiteral<"graph_indexing">, Type.TLiteral<"stale_cache">]>>;
                 hint: Type.TOptional<Type.TString>;
+                layout: Type.TOptional<Type.TObject<{
+                    version: Type.TInteger;
+                    algoVersion: Type.TInteger;
+                    width: Type.TInteger;
+                    height: Type.TInteger;
+                    cached: Type.TBoolean;
+                    coords: Type.TArray<Type.TInteger>;
+                }>>;
             }>, Type.TObject<{
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
                 node: Type.TUnion<[Type.TObject<{

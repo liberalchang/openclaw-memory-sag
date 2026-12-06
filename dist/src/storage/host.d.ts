@@ -5,6 +5,8 @@ import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chro
 import { type LoadedRecord } from "../vault/model.js";
 import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type ConversationPlanInput, type ConversationPlanOutput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type FinishConversationInput, type FinishConversationOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type ScribeStatusOutput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
 import { type ExploreClaimEgoGraph, type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreNodesPage, type ExploreOverview, type ExploreReconcileResult, type ExploreSharedClaimsResult } from "../explore/store.js";
+import { type LayoutCacheRequest } from "../explore/layout-cache.js";
+import type { ExploreLayoutPayload } from "../explore/layout.js";
 import { type VaultBrowseQueryInput, type VaultBrowseQueryResult, type VaultRecentQueryInput, type VaultRecentQueryResult } from "./browse-store.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
@@ -306,6 +308,12 @@ export declare class StorageHost {
         minScore?: number;
         forceFull?: boolean;
     }): Promise<ExploreReconcileResult>;
+    /**
+     * O-10 read-through layout cache. The service supplies the already
+     * ACL-filtered visible nodes/edges plus a normalized view key; a hit is an
+     * index point read, a miss computes once and stores with a 64-row LRU cap.
+     */
+    exploreLayout(access: VaultStorageAccess, request: LayoutCacheRequest): Promise<ExploreLayoutPayload>;
     /** Read the precomputed Vault community layer; never builds the graph. */
     exploreOverview(access: VaultStorageAccess, opts?: {
         limit?: number;

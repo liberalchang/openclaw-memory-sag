@@ -113,6 +113,37 @@ function encodeEdge(edge, indexOf) {
         ? [fromIdx, toIdx, score]
         : [fromIdx, toIdx, score, weightTag];
 }
+function readLayout(value) {
+    if (!isRecord(value))
+        return undefined;
+    const version = readFiniteNumber(value.version);
+    const algoVersion = readFiniteNumber(value.algoVersion);
+    const width = readFiniteNumber(value.width);
+    const height = readFiniteNumber(value.height);
+    if (version === undefined ||
+        algoVersion === undefined ||
+        width === undefined ||
+        height === undefined ||
+        typeof value.cached !== "boolean" ||
+        !Array.isArray(value.coords)) {
+        return undefined;
+    }
+    const coords = [];
+    for (const coord of value.coords) {
+        if (typeof coord !== "number" || !Number.isFinite(coord)) {
+            return undefined;
+        }
+        coords.push(coord);
+    }
+    return {
+        version: Math.max(0, Math.floor(version)),
+        algoVersion: Math.max(1, Math.floor(algoVersion)),
+        width: Math.max(1, Math.floor(width)),
+        height: Math.max(1, Math.floor(height)),
+        cached: value.cached,
+        coords,
+    };
+}
 function assignMeta(target, source) {
     const level = source.level;
     if (level === "nodes" || level === "clusters" || level === "subgraph" || level === "ego") {
@@ -151,6 +182,9 @@ function assignMeta(target, source) {
     const hint = readString(source.hint);
     if (hint !== undefined)
         target.hint = hint;
+    const layout = readLayout(source.layout);
+    if (layout !== undefined)
+        target.layout = layout;
 }
 function readCompactNode(tuple) {
     if (!Array.isArray(tuple) || tuple.length < 4)
@@ -418,6 +452,7 @@ function assignMetaCopy(target, source) {
         "graphModel",
         "degradedReason",
         "hint",
+        "layout",
     ]) {
         if (source[key] !== undefined)
             target[key] = source[key];

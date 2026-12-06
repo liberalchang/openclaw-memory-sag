@@ -99,6 +99,10 @@ export class LibraryClient {
         assertClientLibraryAccess(opts?.canReadLibrary);
         return this.transport.call("reconcileExploreGraph", opts ?? {}, assertCurrent);
     }
+    async exploreLayout(input, assertCurrent) {
+        assertClientLibraryAccess(input.canReadLibrary);
+        return this.transport.call("exploreLayout", input, assertCurrent);
+    }
     async exploreOverview(opts, assertCurrent) {
         assertClientLibraryAccess(opts?.canReadLibrary);
         return this.transport.call("exploreOverview", opts ?? {}, assertCurrent);

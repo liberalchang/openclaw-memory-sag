@@ -1010,6 +1010,21 @@ const ExploreCompactEdgeSchema = Type.Union([
   ]),
 ]);
 
+/** O-10 canonical layout payload; `coords` aligns 1:1 with the nodes array. */
+const ExploreLayoutSchema = Type.Object(
+  {
+    version: Type.Integer({ minimum: 0 }),
+    algoVersion: Type.Integer({ minimum: 1 }),
+    width: Type.Integer({ minimum: 1 }),
+    height: Type.Integer({ minimum: 1 }),
+    cached: Type.Boolean(),
+    coords: Type.Array(Type.Integer({ minimum: 0, maximum: 10_000 }), {
+      maxItems: FEATURE_BUDGET.maxExploreNodes * 2,
+    }),
+  },
+  { additionalProperties: false },
+);
+
 const ExploreNodeRefSchema = Type.Object(
   {
     id: Type.String(),
@@ -2361,6 +2376,7 @@ export const contract = defineContract({
               Type.Literal("compact"),
             ]),
           ),
+          includeLayout: Type.Optional(Type.Boolean()),
         },
         { additionalProperties: false },
       ),
@@ -2400,6 +2416,7 @@ export const contract = defineContract({
               ]),
             ),
             hint: Type.Optional(Type.String({ maxLength: 300 })),
+            layout: Type.Optional(ExploreLayoutSchema),
           },
           { additionalProperties: false },
         ),
@@ -2443,6 +2460,7 @@ export const contract = defineContract({
               ]),
             ),
             hint: Type.Optional(Type.String({ maxLength: 300 })),
+            layout: Type.Optional(ExploreLayoutSchema),
           },
           { additionalProperties: false },
         ),

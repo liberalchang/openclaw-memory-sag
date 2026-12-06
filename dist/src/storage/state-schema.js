@@ -584,6 +584,24 @@ export function ensureExploreGraphSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_vcr_to
       ON vault_claim_relations_v1(partition, to_record_id, from_claim_id, relation);
+
+    -- O-10: canonical server-side layout cache (one row per normalized view).
+    CREATE TABLE IF NOT EXISTS explore_layout_cache_v1 (
+      partition TEXT NOT NULL,
+      view_key TEXT NOT NULL,
+      graph_version INTEGER NOT NULL,
+      aux_version INTEGER NOT NULL DEFAULT 0,
+      algo_version INTEGER NOT NULL DEFAULT 1,
+      width INTEGER NOT NULL DEFAULT 1000,
+      height INTEGER NOT NULL DEFAULT 1000,
+      node_count INTEGER NOT NULL,
+      positions_json TEXT NOT NULL,
+      computed_ms INTEGER NOT NULL,
+      PRIMARY KEY (partition, view_key)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_explore_layout_lru
+      ON explore_layout_cache_v1(partition, computed_ms ASC);
   `);
     // Migrate the O-5 reverse index from the first delivery so Tier 2 relations
     // are answered by a covering index. Inspect the index columns rather than the
