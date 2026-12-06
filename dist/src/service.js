@@ -1567,11 +1567,40 @@ export function createMemorySagService(api, events, options) {
             const isGraphPayload = (value) => typeof value === "object" &&
                 value !== null &&
                 Array.isArray(value.nodes);
-            const finishExplore = (payload) => {
-                const next = input.format === "compact" && isGraphPayload(payload)
-                    ? fitCompactExploreToBudget(encodeCompactExplorePayload(payload))
-                    : payload;
-                return maybeProject(context, "explore", next);
+            const admitExplorePayload = (payload) => {
+                const admitted = admitRowsWithinBudget(payload.nodes, (rows) => {
+                    const ids = new Set(rows.map((node) => node.id));
+                    return {
+                        ...payload,
+                        nodes: rows,
+                        edges: rows.length === payload.nodes.length
+                            ? payload.edges
+                            : payload.edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
+                        nextOffset: rows.length > 0 && payload.offset + rows.length < payload.total
+                            ? payload.offset + rows.length
+                            : null,
+                    };
+                }, {
+                    maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+                    maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+                });
+                return admitted.payload;
+            };
+            const finishExplore = (payload, budget = "none") => {
+                if (input.format === "compact" && isGraphPayload(payload)) {
+                    const compact = fitCompactExploreToBudget(encodeCompactExplorePayload(payload));
+                    return maybeProject(context, "explore", compact);
+                }
+                let bounded = payload;
+                if (isGraphPayload(payload)) {
+                    if (budget === "fit") {
+                        bounded = fitExploreToBudget(payload);
+                    }
+                    else if (budget === "admit") {
+                        bounded = admitExplorePayload(payload);
+                    }
+                }
+                return maybeProject(context, "explore", bounded);
             };
             const includeVault = scope !== "library";
             const includeLibrary = scope !== "vault" && access.canReadLibrary === true;
@@ -1609,7 +1638,7 @@ export function createMemorySagService(api, events, options) {
                     limit: egoLimit,
                     ...(input.fromPageId ? { fromPageId: input.fromPageId } : {}),
                 }));
-                return finishExplore(withGraphMeta(fitExploreToBudget(buildExploreClaimEgoPayload(scope, claimId, ego))));
+                return finishExplore(withGraphMeta(buildExploreClaimEgoPayload(scope, claimId, ego)), "fit");
             }
             if (input.id) {
                 const id = input.id;
@@ -1690,7 +1719,7 @@ export function createMemorySagService(api, events, options) {
                         depth,
                     }), minScore));
                 }
-                return finishExplore(withEffectiveMinScore(fitExploreToBudget(withGraphMeta(buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph, minScore))), minScore));
+                return finishExplore(withEffectiveMinScore(withGraphMeta(buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph, minScore)), minScore), "fit");
             }
             const coldSource = [vault, library].find((overview) => overview?.coldStart === true);
             if (coldSource) {
@@ -1725,7 +1754,7 @@ export function createMemorySagService(api, events, options) {
                         });
                     }
                 }
-                return finishExplore(withEffectiveMinScore(fitExploreToBudget(withGraphMeta({
+                return finishExplore(withEffectiveMinScore(withGraphMeta({
                     scope,
                     nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
                     edges: [],
@@ -1737,7 +1766,7 @@ export function createMemorySagService(api, events, options) {
                     degradedReason: "graph_indexing",
                     hint: coldSource.hint ??
                         "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
-                })), minScore));
+                }), minScore), "fit");
             }
             const useNodeLayer = view === "nodes" ||
                 (view !== "clusters" && visibleCount <= FEATURE_BUDGET.exploreLodThreshold);
@@ -1784,7 +1813,7 @@ export function createMemorySagService(api, events, options) {
                             ? offset + pageNodes.length
                             : null,
                     };
-                    return finishExplore(withEffectiveMinScore(fitExploreToBudget(withGraphMeta(payload)), minScore));
+                    return finishExplore(withEffectiveMinScore(withGraphMeta(payload), minScore), "fit");
                 }
                 // O-4 with Library nodes visible: keep the Vault page projection (page
                 // metadata + shared-claim edges) and merge Library nodes with their
@@ -1895,25 +1924,16 @@ export function createMemorySagService(api, events, options) {
                         }
                     }
                     const edges = capExploreEdges([...edgeByKey.values()]);
-                    const admitted = admitRowsWithinBudget(pageNodes, (rows) => {
-                        const ids = new Set(rows.map((node) => node.id));
-                        return {
-                            scope,
-                            nodes: rows,
-                            edges: rows.length === pageNodes.length
-                                ? edges
-                                : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
-                            total,
-                            offset,
-                            nextOffset: rows.length > 0 && offset + rows.length < total
-                                ? offset + rows.length
-                                : null,
-                        };
-                    }, {
-                        maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
-                        maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
-                    });
-                    return finishExplore(withEffectiveMinScore(withGraphMeta(admitted.payload), minScore));
+                    return finishExplore(withEffectiveMinScore(withGraphMeta({
+                        scope,
+                        nodes: pageNodes,
+                        edges,
+                        total,
+                        offset,
+                        nextOffset: offset + pageNodes.length < total
+                            ? offset + pageNodes.length
+                            : null,
+                    }), minScore), "admit");
                 }
                 const nodes = [];
                 if (includeVault && vault && vaultVisibleCount > 0) {
@@ -1952,25 +1972,16 @@ export function createMemorySagService(api, events, options) {
                 const pageNodes = truncateExploreTitles(page);
                 const pageIds = new Set(pageNodes.map((node) => node.id));
                 const edges = capExploreEdges(graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to)));
-                const admitted = admitRowsWithinBudget(pageNodes, (rows) => {
-                    const ids = new Set(rows.map((node) => node.id));
-                    return {
-                        scope,
-                        nodes: rows,
-                        edges: rows.length === pageNodes.length
-                            ? edges
-                            : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
-                        total,
-                        offset,
-                        nextOffset: rows.length > 0 && offset + rows.length < total
-                            ? offset + rows.length
-                            : null,
-                    };
-                }, {
-                    maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
-                    maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
-                });
-                return finishExplore(withEffectiveMinScore(withGraphMeta(admitted.payload), minScore));
+                return finishExplore(withEffectiveMinScore(withGraphMeta({
+                    scope,
+                    nodes: pageNodes,
+                    edges,
+                    total,
+                    offset,
+                    nextOffset: offset + pageNodes.length < total
+                        ? offset + pageNodes.length
+                        : null,
+                }), minScore), "admit");
             }
             const clusterSources = [];
             if (includeVault && vault) {
@@ -1982,12 +1993,12 @@ export function createMemorySagService(api, events, options) {
             if (clusterSources.length === 0) {
                 return finishExplore(withEffectiveMinScore(withGraphMeta(emptyExploreGraph(scope)), minScore));
             }
-            return finishExplore(withEffectiveMinScore(fitExploreToBudget(buildExploreClusterPayload(scope, clusterSources, {
+            return finishExplore(withEffectiveMinScore(buildExploreClusterPayload(scope, clusterSources, {
                 offset,
                 limit,
                 maxEdges: FEATURE_BUDGET.maxExploreEdges,
                 minScore,
-            })), minScore));
+            }), minScore), "fit");
         },
         async explore_evidence(input, context) {
             const access = await resolveContextAccess(context, { write: false });

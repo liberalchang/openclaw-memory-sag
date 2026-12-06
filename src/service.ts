@@ -2074,12 +2074,58 @@ export function createMemorySagService(
         typeof value === "object" &&
         value !== null &&
         Array.isArray((value as { nodes?: unknown }).nodes);
-      const finishExplore = (payload: unknown) => {
-        const next =
-          input.format === "compact" && isGraphPayload(payload)
-            ? fitCompactExploreToBudget(encodeCompactExplorePayload(payload))
-            : payload;
-        return maybeProject(context, "explore", next as ContractOutput<"explore">);
+      const admitExplorePayload = (
+        payload: ExploreGraphViewPayload,
+      ): ExploreGraphViewPayload => {
+        const admitted = admitRowsWithinBudget(
+          payload.nodes,
+          (rows) => {
+            const ids = new Set(rows.map((node) => node.id));
+            return {
+              ...payload,
+              nodes: rows,
+              edges:
+                rows.length === payload.nodes.length
+                  ? payload.edges
+                  : payload.edges.filter(
+                      (edge) => ids.has(edge.from) && ids.has(edge.to),
+                    ),
+              nextOffset:
+                rows.length > 0 && payload.offset + rows.length < payload.total
+                  ? payload.offset + rows.length
+                  : null,
+            };
+          },
+          {
+            maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+            maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+          },
+        );
+        return admitted.payload;
+      };
+      // Full-format budget trimming stays inside `finishExplore`. Compact
+      // payloads skip it entirely and are budgeted only after encoding, so the
+      // tuple form is never pre-trimmed as a full object graph.
+      type ExploreBudgetMode = "none" | "fit" | "admit";
+      const finishExplore = (
+        payload: unknown,
+        budget: ExploreBudgetMode = "none",
+      ) => {
+        if (input.format === "compact" && isGraphPayload(payload)) {
+          const compact = fitCompactExploreToBudget(
+            encodeCompactExplorePayload(payload),
+          );
+          return maybeProject(context, "explore", compact as ContractOutput<"explore">);
+        }
+        let bounded: unknown = payload;
+        if (isGraphPayload(payload)) {
+          if (budget === "fit") {
+            bounded = fitExploreToBudget(payload);
+          } else if (budget === "admit") {
+            bounded = admitExplorePayload(payload);
+          }
+        }
+        return maybeProject(context, "explore", bounded as ContractOutput<"explore">);
       };
 
       const includeVault = scope !== "library";
@@ -2136,9 +2182,8 @@ export function createMemorySagService(
           }),
         );
         return finishExplore(
-          withGraphMeta(
-            fitExploreToBudget(buildExploreClaimEgoPayload(scope, claimId, ego)),
-          ),
+          withGraphMeta(buildExploreClaimEgoPayload(scope, claimId, ego)),
+          "fit",
         );
       }
 
@@ -2254,18 +2299,17 @@ export function createMemorySagService(
         }
         return finishExplore(
           withEffectiveMinScore(
-            fitExploreToBudget(
-              withGraphMeta(
-                buildExploreSubgraphPayload(
-                  scope,
-                  expanded.sourceKind,
-                  expanded.graph,
-                  minScore,
-                ),
+            withGraphMeta(
+              buildExploreSubgraphPayload(
+                scope,
+                expanded.sourceKind,
+                expanded.graph,
+                minScore,
               ),
             ),
             minScore,
           ),
+          "fit",
         );
       }
 
@@ -2314,24 +2358,23 @@ export function createMemorySagService(
         }
         return finishExplore(
           withEffectiveMinScore(
-            fitExploreToBudget(
-              withGraphMeta({
-                scope,
-                nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
-                edges: [],
-                total: visibleCount,
-                offset: 0,
-                nextOffset: null,
-                level: "nodes",
-                degraded: true,
-                degradedReason: "graph_indexing" as const,
-                hint:
-                  coldSource.hint ??
-                  "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
-              }),
-            ),
+            withGraphMeta({
+              scope,
+              nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
+              edges: [],
+              total: visibleCount,
+              offset: 0,
+              nextOffset: null,
+              level: "nodes",
+              degraded: true,
+              degradedReason: "graph_indexing" as const,
+              hint:
+                coldSource.hint ??
+                "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
+            }),
             minScore,
           ),
+          "fit",
         );
       }
 
@@ -2389,10 +2432,8 @@ export function createMemorySagService(
                 : null,
           };
           return finishExplore(
-            withEffectiveMinScore(
-              fitExploreToBudget(withGraphMeta(payload)),
-              minScore,
-            ),
+            withEffectiveMinScore(withGraphMeta(payload), minScore),
+            "fit",
           );
         }
 
@@ -2519,32 +2560,22 @@ export function createMemorySagService(
             }
           }
           const edges = capExploreEdges([...edgeByKey.values()]);
-          const admitted = admitRowsWithinBudget(
-            pageNodes,
-            (rows) => {
-              const ids = new Set(rows.map((node) => node.id));
-              return {
+          return finishExplore(
+            withEffectiveMinScore(
+              withGraphMeta({
                 scope,
-                nodes: rows,
-                edges:
-                  rows.length === pageNodes.length
-                    ? edges
-                    : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
+                nodes: pageNodes,
+                edges,
                 total,
                 offset,
                 nextOffset:
-                  rows.length > 0 && offset + rows.length < total
-                    ? offset + rows.length
+                  offset + pageNodes.length < total
+                    ? offset + pageNodes.length
                     : null,
-              };
-            },
-            {
-              maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
-              maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
-            },
-          );
-          return finishExplore(
-            withEffectiveMinScore(withGraphMeta(admitted.payload), minScore),
+              }),
+              minScore,
+            ),
+            "admit",
           );
         }
 
@@ -2593,32 +2624,22 @@ export function createMemorySagService(
         const edges = capExploreEdges(
           graph.edges.filter((edge) => pageIds.has(edge.from) && pageIds.has(edge.to)),
         );
-        const admitted = admitRowsWithinBudget(
-          pageNodes,
-          (rows) => {
-            const ids = new Set(rows.map((node) => node.id));
-            return {
+        return finishExplore(
+          withEffectiveMinScore(
+            withGraphMeta({
               scope,
-              nodes: rows,
-              edges:
-                rows.length === pageNodes.length
-                  ? edges
-                  : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
+              nodes: pageNodes,
+              edges,
               total,
               offset,
               nextOffset:
-                rows.length > 0 && offset + rows.length < total
-                  ? offset + rows.length
+                offset + pageNodes.length < total
+                  ? offset + pageNodes.length
                   : null,
-            };
-          },
-          {
-            maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
-            maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
-          },
-        );
-        return finishExplore(
-          withEffectiveMinScore(withGraphMeta(admitted.payload), minScore),
+            }),
+            minScore,
+          ),
+          "admit",
         );
       }
 
@@ -2636,16 +2657,15 @@ export function createMemorySagService(
       }
       return finishExplore(
         withEffectiveMinScore(
-          fitExploreToBudget(
-            buildExploreClusterPayload(scope, clusterSources, {
-              offset,
-              limit,
-              maxEdges: FEATURE_BUDGET.maxExploreEdges,
-              minScore,
-            }),
-          ),
+          buildExploreClusterPayload(scope, clusterSources, {
+            offset,
+            limit,
+            maxEdges: FEATURE_BUDGET.maxExploreEdges,
+            minScore,
+          }),
           minScore,
         ),
+        "fit",
       );
     },
 

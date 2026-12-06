@@ -22,6 +22,7 @@ import {
   encodeCompactExplorePayload,
   fitCompactExploreToBudget,
 } from "../src/explore/codec.js";
+import type { ExploreNodeInput } from "../src/explore/graph.js";
 import {
   queryVaultClaimEgo,
   queryVaultExploreExpand,
@@ -53,6 +54,7 @@ import {
   buildSyntheticRecentLibraryItems,
   buildSyntheticRecords,
   seedLibraryDb,
+  seedExploreSummaries,
   writeSyntheticVaultClaims,
 } from "./helpers/synthetic-scale.js";
 
@@ -344,17 +346,16 @@ describe("Explore LOD boundedness at 1000/5000/10000", () => {
           const overview = queryVaultExploreOverview(db, "private");
           const reconcileMs = Date.now() - reconcileStarted;
 
-          const clusters = fitExploreToBudget(
-            buildExploreClusterPayload(
-              "vault",
-              [{ sourceKind: "vault", overview }],
-              {
-                offset: 0,
-                limit: FEATURE_BUDGET.maxExploreNodes,
-                maxEdges: FEATURE_BUDGET.maxExploreEdges,
-              },
-            ),
+          const rawClusters = buildExploreClusterPayload(
+            "vault",
+            [{ sourceKind: "vault", overview }],
+            {
+              offset: 0,
+              limit: FEATURE_BUDGET.maxExploreNodes,
+              maxEdges: FEATURE_BUDGET.maxExploreEdges,
+            },
           );
+          const clusters = fitExploreToBudget(rawClusters);
           expectHostBoundedOutput(`explore-clusters@${scale}`, clusters, {
             strictNoUndefinedKeys: true,
           });
@@ -365,14 +366,19 @@ describe("Explore LOD boundedness at 1000/5000/10000", () => {
           expect(clusters.level).toBe("clusters");
           expect(clusters.totalRecords).toBe(scale);
 
+          // Compact must consume the untrimmed cluster payload, not the
+          // full-format fallback that `fitExploreToBudget` may have degraded.
           const compactClusters = fitCompactExploreToBudget(
-            encodeCompactExplorePayload(clusters),
+            encodeCompactExplorePayload(rawClusters),
           );
           expectHostBoundedOutput(`explore-compact@${scale}`, compactClusters, {
             strictNoUndefinedKeys: true,
           });
           expect(Check(contract.operations.explore.output, compactClusters)).toBe(true);
           expect(compactClusters.format).toBe("compact");
+          expect(compactClusters.nodes).toHaveLength(rawClusters.nodes.length);
+          expect(compactClusters.edges).toHaveLength(rawClusters.edges.length);
+          expect(compactClusters.degraded).not.toBe(true);
 
           const focus = clusters.nodes.find((node) => node.id.startsWith("cluster:"));
           expect(focus).toBeTruthy();
@@ -567,6 +573,106 @@ describe("real service e2e at 1000 records", () => {
 
       console.log(`e2e@1000: total ${Date.now() - started}ms, poison=${POISON_COUNT}`);
       expect(collectUndefinedKeyPaths(records)).toEqual([]);
+    },
+    60_000,
+  );
+});
+
+describe("O-9 compact explore service e2e", () => {
+  /** 40 groups of 5 nodes sharing four terms: 400 in-group edges before the cap. */
+  function compactExploreInputs(): ExploreNodeInput[] {
+    const inputs: ExploreNodeInput[] = [];
+    for (let group = 0; group < 40; group += 1) {
+      for (let member = 0; member < 5; member += 1) {
+        const index = group * 5 + member;
+        inputs.push({
+          id: `doc-${String(index).padStart(3, "0")}`,
+          sourceKind: "vault",
+          title: `Document ${index} compact scale`,
+          terms: ["a", "b", "c", "d"].map((suffix) => ({
+            term: `group-${group}-${suffix}`,
+            weight: 1,
+          })),
+        });
+      }
+    }
+    return inputs;
+  }
+
+  it(
+    "serves 200 nodes + 300 edges compact with zero degradation",
+    async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sag-o9-compact-e2e-"));
+      const stateDir = path.join(dir, "state");
+      const workspaceDir = path.join(dir, "workspace");
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(workspaceDir, { recursive: true });
+      const service = makeService(stateDir);
+      cleanups.push(async () => {
+        await service.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      });
+      const tool = toolContext(workspaceDir);
+
+      const boot = (await call(
+        service,
+        "save_page",
+        { requestId: randomUUID(), type: "concept", title: "Bootstrap", body: "bootstrap" },
+        tool,
+      )) as { id: string; path: string };
+      const status = await call(service, "status", {}, adminContext);
+      const vaultDir = path.join(
+        stateDir,
+        "memory-sag",
+        "stores",
+        status.vaultId!,
+        "vault",
+      );
+      const stateDbPath = path.join(
+        stateDir,
+        "memory-sag",
+        "stores",
+        status.vaultId!,
+        "state.sqlite",
+      );
+
+      // Sync the partition once, remove the bootstrap page so the store is
+      // empty, sync again to clear its index rows, then seed a document-model
+      // summary set for the compact read.
+      await call(service, "recent", { limit: 1 }, adminContext);
+      rmSync(path.join(vaultDir, "private", boot.path), { force: true });
+      await call(service, "recent", { limit: 1 }, adminContext);
+      const db = new DatabaseSync(stateDbPath);
+      try {
+        db.exec("DELETE FROM vault_indexed_records");
+        db.exec("DELETE FROM explore_summaries");
+        db.exec("DELETE FROM explore_graph_meta_v1");
+      } finally {
+        db.close();
+      }
+      seedExploreSummaries(stateDbPath, "private", compactExploreInputs());
+
+      const compact = (await call(
+        service,
+        "explore",
+        { scope: "vault", view: "nodes", format: "compact", limit: 200, minScore: 0 },
+        tool,
+      )) as {
+        format: string;
+        nodes: unknown[];
+        edges: unknown[];
+        degraded?: boolean;
+      };
+
+      expect(compact.format).toBe("compact");
+      expect(compact.nodes).toHaveLength(200);
+      expect(compact.edges).toHaveLength(300);
+      expect(compact.degraded).not.toBe(true);
+      expect(countJsonNodes(compact)).toBeLessThan(3200);
+      expectHostBoundedOutput("o9-compact-e2e", compact, {
+        strictNoUndefinedKeys: true,
+      });
+      expect(Check(contract.operations.explore.output, compact)).toBe(true);
     },
     60_000,
   );

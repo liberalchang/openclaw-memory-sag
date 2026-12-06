@@ -570,7 +570,8 @@ function remapEdges(edges, indexMap) {
 /**
  * Four-level degradation for the compact payload, mirroring
  * `fitExploreToBudget`: unchanged -> drop `layout` -> halve edges by score ->
- * trim nodes (remapping `fromIdx`/`toIdx`) with `degraded: true`.
+ * trim nodes (remapping `fromIdx`/`toIdx`); every degraded level sets the
+ * `budget_capped` flags exactly once.
  */
 export function fitCompactExploreToBudget(payload) {
     if (compactFits(payload)) {
@@ -585,14 +586,24 @@ export function fitCompactExploreToBudget(payload) {
             return current;
         }
     }
-    let edges = [...current.edges].sort(byEdgeScoreDesc);
+    const degraded = {
+        degraded: true,
+        degradedReason: "budget_capped",
+        hint: DEGRADE_HINT,
+    };
+    const sortedEdges = [...current.edges].sort(byEdgeScoreDesc);
+    // Level 2: halve edges by score while keeping every node.
+    let edges = sortedEdges;
     while (edges.length > 1) {
         edges = edges.slice(0, Math.floor(edges.length / 2));
-        const candidate = { ...current, edges };
+        const candidate = { ...current, edges, ...degraded };
         if (compactFits(candidate)) {
             return candidate;
         }
     }
+    // Level 3: trim nodes, remapping the full sorted edge set against the
+    // retained indices, then halve again only if the trimmed payload still
+    // exceeds the budget.
     for (const nodeCount of [100, 50, 25, 10, 0]) {
         if (nodeCount >= current.nodes.length)
             continue;
@@ -601,14 +612,17 @@ export function fitCompactExploreToBudget(payload) {
         for (let index = 0; index < nodeCount; index += 1) {
             indexMap.set(index, index);
         }
-        const candidate = {
+        let keptEdges = remapEdges(sortedEdges, indexMap);
+        let candidate = {
             ...current,
             nodes,
-            edges: remapEdges(edges, indexMap),
-            degraded: true,
-            degradedReason: "budget_capped",
-            hint: DEGRADE_HINT,
+            edges: keptEdges,
+            ...degraded,
         };
+        while (!compactFits(candidate) && keptEdges.length > 1) {
+            keptEdges = keptEdges.slice(0, Math.floor(keptEdges.length / 2));
+            candidate = { ...current, nodes, edges: keptEdges, ...degraded };
+        }
         if (compactFits(candidate)) {
             return candidate;
         }

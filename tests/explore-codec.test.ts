@@ -5,6 +5,9 @@ import {
   decodeExplorePayload,
   encodeCompactExplorePayload,
   fitCompactExploreToBudget,
+  type CompactEdgeTuple,
+  type CompactExplorePayload,
+  type CompactNodeTuple,
   type FullExploreEdge,
   type FullExploreNode,
   type FullExplorePayload,
@@ -329,5 +332,98 @@ describe("O-9 compact budget", () => {
         strictNoUndefinedKeys: true,
       }),
     ).toThrow();
+  });
+});
+
+function compactPayload(
+  nodes: CompactNodeTuple[],
+  edges: CompactEdgeTuple[],
+): CompactExplorePayload {
+  return {
+    format: "compact",
+    scope: "vault",
+    nodes,
+    edges,
+    total: nodes.length,
+    offset: 0,
+    nextOffset: null,
+    level: "nodes",
+  };
+}
+
+describe("O-9 compact fit degradation", () => {
+  it("halves edges by score and marks budget_capped while keeping every node", () => {
+    const nodes: CompactNodeTuple[] = Array.from({ length: 200 }, (_, index) => [
+      `page-${index}`,
+      "vp",
+      `Page ${index}`,
+      3,
+    ]);
+    const edges: CompactEdgeTuple[] = [];
+    for (let index = 0; index < 900; index += 1) {
+      const from = index % 200;
+      let to = (index * 7 + 13) % 200;
+      if (to === from) to = (from + 1) % 200;
+      edges.push([from, to, 0.2 + (index % 40) / 100]);
+    }
+    expect(countJsonNodes(compactPayload(nodes, edges))).toBeGreaterThan(3800);
+
+    const fitted = fitCompactExploreToBudget(compactPayload(nodes, edges));
+
+    expect(fitted.nodes).toHaveLength(200);
+    expect(fitted.edges).toHaveLength(450);
+    expect(fitted.degraded).toBe(true);
+    expect(fitted.degradedReason).toBe("budget_capped");
+    expect(typeof fitted.hint).toBe("string");
+    expect(fitted.hint!.length).toBeGreaterThan(0);
+    // A direct codec input may exceed the service's 300-edge page cap, so this
+    // checks the host JSON budget rather than the Explore contract's maxItems.
+    expectHostBoundedOutput("compact-halved", fitted, { strictNoUndefinedKeys: true });
+  });
+
+  it("trims nodes, drops edges touching removed nodes, and keeps remapped indices valid", () => {
+    const longTitle = "x".repeat(1900);
+    const nodes: CompactNodeTuple[] = Array.from({ length: 200 }, (_, index) => [
+      `page-${index}`,
+      "vp",
+      longTitle,
+      3,
+    ]);
+    const edges: CompactEdgeTuple[] = [];
+    for (let index = 0; index < 150; index += 1) {
+      const from = index % 100;
+      const to = (from + 1 + Math.floor(index / 100)) % 100;
+      edges.push([from, to, 0.9]);
+    }
+    for (let index = 0; index < 150; index += 1) {
+      edges.push([index % 100, 150 + (index % 50), 0.95]);
+    }
+
+    const fitted = fitCompactExploreToBudget(compactPayload(nodes, edges));
+
+    expect(fitted.degraded).toBe(true);
+    expect(fitted.degradedReason).toBe("budget_capped");
+    expect(typeof fitted.hint).toBe("string");
+    expect(fitted.nodes).toHaveLength(100);
+    // The 150 high-score edges that touched a removed node are gone; the
+    // surviving edges among nodes 0-99 keep their original indices.
+    expect(fitted.edges).toHaveLength(150);
+    for (const [from, to] of fitted.edges) {
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(to).toBeGreaterThanOrEqual(0);
+      expect(from).toBeLessThan(100);
+      expect(to).toBeLessThan(100);
+    }
+
+    const decoded = decodeExplorePayload(fitted);
+    const nodeIds = new Set(decoded.nodes.map((node) => node.id));
+    expect(nodeIds.size).toBe(100);
+    expect(nodeIds.has("page-150")).toBe(false);
+    expect(decoded.edges).toHaveLength(150);
+    for (const edge of decoded.edges) {
+      expect(nodeIds.has(edge.from)).toBe(true);
+      expect(nodeIds.has(edge.to)).toBe(true);
+    }
+    expect(Check(contract.operations.explore.output, fitted)).toBe(true);
   });
 });

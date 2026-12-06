@@ -145,7 +145,8 @@ export declare function decodeExplorePayload(res: unknown): DecodedExploreGraph;
 /**
  * Four-level degradation for the compact payload, mirroring
  * `fitExploreToBudget`: unchanged -> drop `layout` -> halve edges by score ->
- * trim nodes (remapping `fromIdx`/`toIdx`) with `degraded: true`.
+ * trim nodes (remapping `fromIdx`/`toIdx`); every degraded level sets the
+ * `budget_capped` flags exactly once.
  */
 export declare function fitCompactExploreToBudget(payload: CompactExplorePayload): CompactExplorePayload;
 //# sourceMappingURL=codec.d.ts.map
