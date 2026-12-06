@@ -24,6 +24,7 @@ import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
 import { createMemorySagProviderRuntime } from "./memory/provider.js";
 import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
+import { configureRegexMatch } from "./retrieval/match.js";
 import { decodeRecentCursor, encodeRecentCursor, mergeSortedRecent, } from "./recent/cursor.js";
 import { createScorer } from "./retrieval/scorer.js";
 import { isSchedulable, parseCron } from "./scribes/cron.js";
@@ -629,6 +630,7 @@ export function createMemorySagService(api, events, options) {
     const stateDir = resolveStateDir(api);
     const sdkUrls = resolvePluginWorkerSdkUrls(import.meta.url);
     let currentConfig = parsePluginConfig(api.pluginConfig);
+    configureRegexMatch(currentConfig.search.matchRegex);
     let currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
     // ---------------------------------------------------------------------------
     // Startup event-delivery gate.
@@ -2799,6 +2801,7 @@ export function createMemorySagService(api, events, options) {
                 retireUnused: input.retireUnused,
             });
             currentConfig = stores.currentConfig;
+            configureRegexMatch(currentConfig.search.matchRegex);
             return {
                 cutoverId: res.cutoverId,
                 generation: res.generation,
@@ -2961,6 +2964,7 @@ export function createMemorySagService(api, events, options) {
                 throw err;
             }
             currentConfig = stores.currentConfig;
+            configureRegexMatch(currentConfig.search.matchRegex);
             currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
             if (input.maintenance) {
                 const rearm = maintenance.reconfigure();
@@ -2978,6 +2982,7 @@ export function createMemorySagService(api, events, options) {
                     })
                         .catch(() => { });
                     currentConfig = stores.currentConfig;
+                    configureRegexMatch(currentConfig.search.matchRegex);
                     currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
                     maintenance.reconfigure();
                     throw new Error(`Maintenance schedule could not be re-armed: ${reason}`);

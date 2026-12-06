@@ -4,7 +4,22 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { searchFtsBm25 } from "../src/retrieval/bm25.js";
-import { matchLinesInAuthorizedFiles } from "../src/retrieval/match.js";
+import {
+  configureRegexMatch,
+  matchLinesInAuthorizedFiles,
+  type RegexLineTester,
+} from "../src/retrieval/match.js";
+
+const localRegexTester: RegexLineTester = async (source, flags, lines) => {
+  const matcher = new RegExp(source, flags);
+  const matched: number[] = [];
+  lines.forEach((line, index) => {
+    if (matcher.test(line)) {
+      matched.push(index);
+    }
+  });
+  return matched;
+};
 import { ensureVaultPartitionFts, stripDiacritics } from "../src/storage/state-schema.js";
 import { tokenizeForIndex } from "../src/text/tokenizer.js";
 
@@ -329,6 +344,7 @@ describe("Weighted FTS5 BM25, pruning equivalence, and line match", () => {
       const symlinkFile = path.join(rootDir, "escape.log");
       symlinkSync(outsideFile, symlinkFile);
 
+      configureRegexMatch({ enabled: true, tester: localRegexTester });
       const hits = await matchLinesInAuthorizedFiles(
         [{ id: "f1", sourceKind: "library", path: fp, title: "err.log", rootPath: rootDir }],
         "ERR_SERVO_\\d+",

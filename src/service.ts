@@ -69,6 +69,7 @@ import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
 import { createMemorySagProviderRuntime } from "./memory/provider.js";
 import { registerRecallGateHook } from "./memory/recall-gate.js";
 import { FederatedSearchEngine, hasVaultOnlyFilters } from "./retrieval/federated.js";
+import { configureRegexMatch } from "./retrieval/match.js";
 import {
   decodeRecentCursor,
   encodeRecentCursor,
@@ -965,6 +966,7 @@ export function createMemorySagService(
   const sdkUrls = resolvePluginWorkerSdkUrls(import.meta.url);
 
   let currentConfig = parsePluginConfig(api.pluginConfig);
+  configureRegexMatch(currentConfig.search.matchRegex);
   let currentScorer: Scorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
 
   // ---------------------------------------------------------------------------
@@ -3653,6 +3655,7 @@ export function createMemorySagService(
         retireUnused: input.retireUnused,
       });
       currentConfig = stores.currentConfig;
+      configureRegexMatch(currentConfig.search.matchRegex);
       return {
         cutoverId: res.cutoverId,
         generation: res.generation,
@@ -3841,6 +3844,7 @@ export function createMemorySagService(
       }
 
       currentConfig = stores.currentConfig;
+      configureRegexMatch(currentConfig.search.matchRegex);
       currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
 
       if (input.maintenance) {
@@ -3859,6 +3863,7 @@ export function createMemorySagService(
             })
             .catch(() => {});
           currentConfig = stores.currentConfig;
+          configureRegexMatch(currentConfig.search.matchRegex);
           currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
           maintenance.reconfigure();
           throw new Error(`Maintenance schedule could not be re-armed: ${reason}`);

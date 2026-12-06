@@ -1,4 +1,5 @@
 import { constants as fsConstants } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { assertPathInsideRoot, isSecretOrIgnoredPath } from "../library/mount-guard.js";
@@ -6,10 +7,83 @@ import { decodeTextBuffer } from "../library/parser.js";
 const O_NOFOLLOW_SAFE = fsConstants.O_NOFOLLOW ?? 0;
 const MAX_MATCH_FILE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MATCH_LIMIT = 200;
+export class RegexMatchDisabledError extends Error {
+    constructor() {
+        super("Regex match search is disabled by default. Enable search.matchRegex.enabled in the memory-sag plugin config to allow it.");
+        this.name = "RegexMatchDisabledError";
+    }
+}
+export class RegexMatchTimeoutError extends Error {
+    constructor(timeoutMs) {
+        super(`Regex match search exceeded its ${timeoutMs} ms budget and was terminated.`);
+        this.name = "RegexMatchTimeoutError";
+    }
+}
+export class RegexMatchPatternError extends Error {
+    constructor(detail) {
+        super(detail);
+        this.name = "RegexMatchPatternError";
+    }
+}
+const DEFAULT_REGEX_POLICY = {
+    enabled: false,
+    timeoutMs: 500,
+    maxPatternLength: 256,
+    maxLineLength: 4096,
+    maxTotalBytes: 8 * 1024 * 1024,
+};
+let regexPolicy = { ...DEFAULT_REGEX_POLICY };
+async function runRegexInWorker(source, flags, lines, timeoutMs) {
+    return await new Promise((resolve, reject) => {
+        const worker = new Worker(new URL("./regex-worker.js", import.meta.url), {
+            workerData: { source, flags, lines },
+        });
+        let settled = false;
+        const finish = (fn) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            void worker.terminate();
+            fn();
+        };
+        const timer = setTimeout(() => {
+            finish(() => reject(new RegexMatchTimeoutError(timeoutMs)));
+        }, timeoutMs);
+        worker.once("message", (msg) => {
+            finish(() => {
+                if (msg?.ok === true && Array.isArray(msg.matches)) {
+                    resolve(msg.matches);
+                    return;
+                }
+                reject(new RegexMatchPatternError(msg?.error ?? "Invalid regular expression"));
+            });
+        });
+        worker.once("error", (err) => {
+            finish(() => reject(err));
+        });
+    });
+}
+let regexLineTester = runRegexInWorker;
+export function configureRegexMatch(patch) {
+    const { tester, ...limits } = patch;
+    regexPolicy = {
+        enabled: limits.enabled ?? DEFAULT_REGEX_POLICY.enabled,
+        timeoutMs: limits.timeoutMs ?? DEFAULT_REGEX_POLICY.timeoutMs,
+        maxPatternLength: limits.maxPatternLength ?? DEFAULT_REGEX_POLICY.maxPatternLength,
+        maxLineLength: limits.maxLineLength ?? DEFAULT_REGEX_POLICY.maxLineLength,
+        maxTotalBytes: limits.maxTotalBytes ?? DEFAULT_REGEX_POLICY.maxTotalBytes,
+    };
+    regexLineTester = tester ?? runRegexInWorker;
+}
+export function currentRegexMatchPolicy() {
+    return { ...regexPolicy };
+}
 function escapeRegExpLiteral(raw) {
     return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function buildLineMatcher(pattern, opts) {
+function buildMatcherSpec(pattern, opts) {
     if (!pattern) {
         return null;
     }
@@ -18,19 +92,18 @@ function buildLineMatcher(pattern, opts) {
         ? `(?<![a-zA-Z0-9_])(?:${core})(?![a-zA-Z0-9_])`
         : core;
     const baseFlags = opts.ignoreCase ? "i" : "";
+    // Literal patterns keep the historical unicode flag; regex mode compiles in
+    // the worker and falls back to non-unicode flags exactly as before.
+    return opts.regex
+        ? { source: body, flags: baseFlags }
+        : { source: body, flags: `${baseFlags}u` };
+}
+function compileLiteralMatcher(spec) {
     try {
-        return new RegExp(body, `${baseFlags}u`);
+        return new RegExp(spec.source, spec.flags);
     }
     catch (err) {
-        if (!opts.regex) {
-            throw err;
-        }
-        try {
-            return new RegExp(body, baseFlags);
-        }
-        catch {
-            throw err;
-        }
+        throw err;
     }
 }
 async function readAuthorizedTargetText(target) {
@@ -95,16 +168,45 @@ async function readAuthorizedTargetText(target) {
  * containment, and `.env`/key secret file exclusions.
  */
 export async function matchLinesInAuthorizedFiles(targets, pattern, opts = {}) {
-    const matcher = buildLineMatcher(pattern, opts);
-    if (!matcher || targets.length === 0) {
+    const spec = buildMatcherSpec(pattern, opts);
+    if (!spec || targets.length === 0) {
         return [];
     }
+    const useRegex = opts.regex === true;
+    if (useRegex) {
+        if (!regexPolicy.enabled) {
+            throw new RegexMatchDisabledError();
+        }
+        if (pattern.length > regexPolicy.maxPatternLength) {
+            throw new RegexMatchPatternError(`Regex pattern exceeds the ${regexPolicy.maxPatternLength}-character limit.`);
+        }
+    }
+    const literalMatcher = useRegex ? null : compileLiteralMatcher(spec);
     const limit = Math.max(1, Math.floor(opts.limit ?? DEFAULT_MATCH_LIMIT));
     const beforeCount = Math.max(0, Math.floor(opts.beforeLines ?? opts.contextLines ?? 0));
     const afterCount = Math.max(0, Math.floor(opts.afterLines ?? opts.contextLines ?? 0));
     const hits = [];
+    let scannedBytes = 0;
+    const pushHit = (target, lines, idx) => {
+        hits.push({
+            id: target.id,
+            sourceKind: target.sourceKind,
+            path: target.path,
+            ...(target.relPath !== undefined ? { relPath: target.relPath } : {}),
+            title: target.title,
+            lineNumber: idx + 1,
+            line: lines[idx],
+            contextBefore: beforeCount > 0 ? lines.slice(Math.max(0, idx - beforeCount), idx) : [],
+            contextAfter: afterCount > 0
+                ? lines.slice(idx + 1, Math.min(lines.length, idx + 1 + afterCount))
+                : [],
+        });
+    };
     for (const target of targets) {
         if (hits.length >= limit) {
+            break;
+        }
+        if (useRegex && scannedBytes >= regexPolicy.maxTotalBytes) {
             break;
         }
         const text = await readAuthorizedTargetText(target);
@@ -112,22 +214,27 @@ export async function matchLinesInAuthorizedFiles(targets, pattern, opts = {}) {
             continue;
         }
         const lines = text.replace(/\r\n?/g, "\n").split("\n");
+        if (useRegex) {
+            scannedBytes += text.length;
+            const capped = lines.map((line) => line.length > regexPolicy.maxLineLength ? line.slice(0, regexPolicy.maxLineLength) : line);
+            const matched = await regexLineTester(spec.source, spec.flags, capped, regexPolicy.timeoutMs);
+            for (const idx of matched) {
+                if (idx < 0 || idx >= lines.length) {
+                    continue;
+                }
+                pushHit(target, lines, idx);
+                if (hits.length >= limit) {
+                    break;
+                }
+            }
+            continue;
+        }
         for (let idx = 0; idx < lines.length; idx += 1) {
             const line = lines[idx];
-            if (!matcher.test(line)) {
+            if (!literalMatcher.test(line)) {
                 continue;
             }
-            hits.push({
-                id: target.id,
-                sourceKind: target.sourceKind,
-                path: target.path,
-                ...(target.relPath !== undefined ? { relPath: target.relPath } : {}),
-                title: target.title,
-                lineNumber: idx + 1,
-                line,
-                contextBefore: beforeCount > 0 ? lines.slice(Math.max(0, idx - beforeCount), idx) : [],
-                contextAfter: afterCount > 0 ? lines.slice(idx + 1, Math.min(lines.length, idx + 1 + afterCount)) : [],
-            });
+            pushHit(target, lines, idx);
             if (hits.length >= limit) {
                 break;
             }

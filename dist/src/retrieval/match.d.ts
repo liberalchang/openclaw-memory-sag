@@ -1,3 +1,30 @@
+/**
+ * Regex search is caller-supplied pattern against caller-supplied text, so a
+ * pathological pattern can pin the gateway event loop (CWE-1333). Policy keeps
+ * it off by default and, when enabled, runs matching in a terminable worker
+ * under hard limits. Literal search never enters this path.
+ */
+export type RegexMatchPolicy = {
+    enabled: boolean;
+    timeoutMs: number;
+    maxPatternLength: number;
+    maxLineLength: number;
+    maxTotalBytes: number;
+};
+export declare class RegexMatchDisabledError extends Error {
+    constructor();
+}
+export declare class RegexMatchTimeoutError extends Error {
+    constructor(timeoutMs: number);
+}
+export declare class RegexMatchPatternError extends Error {
+    constructor(detail: string);
+}
+export type RegexLineTester = (source: string, flags: string, lines: readonly string[], timeoutMs: number) => Promise<number[]>;
+export declare function configureRegexMatch(patch: Partial<RegexMatchPolicy> & {
+    tester?: RegexLineTester;
+}): void;
+export declare function currentRegexMatchPolicy(): RegexMatchPolicy;
 export type ReadableTarget = {
     id: string;
     sourceKind: "vault" | "library";

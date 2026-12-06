@@ -7,6 +7,18 @@ import { openVerifiedDatabase } from "../src/host-compat/sqlite.js";
 import { ensureLibrarySchema } from "../src/library/schema.js";
 import { LibraryStorage } from "../src/library/storage.js";
 import { FederatedSearchEngine } from "../src/retrieval/federated.js";
+import { configureRegexMatch, type RegexLineTester } from "../src/retrieval/match.js";
+
+const localRegexTester: RegexLineTester = async (source, flags, lines) => {
+  const matcher = new RegExp(source, flags);
+  const matched: number[] = [];
+  lines.forEach((line, index) => {
+    if (matcher.test(line)) {
+      matched.push(index);
+    }
+  });
+  return matched;
+};
 import { createScorer } from "../src/retrieval/scorer.js";
 import { StorageHost } from "../src/storage/host.js";
 import {
@@ -543,6 +555,7 @@ describe("Unified Scorer & SAG2 multi-hop core", () => {
   });
 
   it("wires FederatedSearchEngine over real StorageHost + LibraryStorage (fast, deep with proper-noun title fallback, match, and missing anchor warning)", async () => {
+    configureRegexMatch({ enabled: true, tester: localRegexTester });
     const dir = mkdtempSync(path.join(tmpdir(), "sag-fed-int-"));
     const stateDir = path.join(dir, "state");
     const storeDir = path.join(dir, "store");

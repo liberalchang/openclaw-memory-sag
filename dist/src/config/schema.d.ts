@@ -135,6 +135,16 @@ export declare const DreamingConfigSchema: Type.TObject<{
         }>>;
     }>>;
 }>;
+export declare const RegexMatchConfigSchema: Type.TObject<{
+    enabled: Type.TOptional<Type.TBoolean>;
+    timeoutMs: Type.TOptional<Type.TInteger>;
+}>;
+export declare const SearchConfigSchema: Type.TObject<{
+    matchRegex: Type.TOptional<Type.TObject<{
+        enabled: Type.TOptional<Type.TBoolean>;
+        timeoutMs: Type.TOptional<Type.TInteger>;
+    }>>;
+}>;
 export declare const PluginConfigSchema: Type.TObject<{
     operatorRead: Type.TOptional<Type.TBoolean>;
     writesEnabled: Type.TOptional<Type.TBoolean>;
@@ -249,6 +259,12 @@ export declare const PluginConfigSchema: Type.TObject<{
             }>>;
         }>>;
     }>>;
+    search: Type.TOptional<Type.TObject<{
+        matchRegex: Type.TOptional<Type.TObject<{
+            enabled: Type.TOptional<Type.TBoolean>;
+            timeoutMs: Type.TOptional<Type.TInteger>;
+        }>>;
+    }>>;
 }>;
 export type RawPluginConfig = Static<typeof PluginConfigSchema>;
 export type NamedStoreConfig = {
@@ -324,6 +340,12 @@ export type MemorySagConfig = {
     recallGate: RecallGatePolicy;
     pageBudgets: PageBudgetsConfig;
     maintenance: MaintenanceConfig;
+    search: {
+        matchRegex: {
+            enabled: boolean;
+            timeoutMs: number;
+        };
+    };
 };
 export type RedactedScoringConfig = Omit<ScoringConfig, "apiKey"> & {
     hasApiKey: boolean;

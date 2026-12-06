@@ -212,6 +212,21 @@ export const DreamingConfigSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const RegexMatchConfigSchema = Type.Object(
+  {
+    enabled: Type.Optional(Type.Boolean({ default: false })),
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 50, maximum: 2000 })),
+  },
+  { additionalProperties: false },
+);
+
+export const SearchConfigSchema = Type.Object(
+  {
+    matchRegex: Type.Optional(RegexMatchConfigSchema),
+  },
+  { additionalProperties: false },
+);
+
 export const PluginConfigSchema = Type.Object(
   {
     operatorRead: Type.Optional(Type.Boolean({ default: true })),
@@ -227,6 +242,7 @@ export const PluginConfigSchema = Type.Object(
     pageBudgets: Type.Optional(PageBudgetsConfigSchema),
     maintenance: Type.Optional(MaintenanceConfigSchema),
     dreaming: Type.Optional(DreamingConfigSchema),
+    search: Type.Optional(SearchConfigSchema),
   },
   { additionalProperties: false },
 );
@@ -315,6 +331,12 @@ export type MemorySagConfig = {
   recallGate: RecallGatePolicy;
   pageBudgets: PageBudgetsConfig;
   maintenance: MaintenanceConfig;
+  search: {
+    matchRegex: {
+      enabled: boolean;
+      timeoutMs: number;
+    };
+  };
 };
 
 export type RedactedScoringConfig = Omit<ScoringConfig, "apiKey"> & {
@@ -389,6 +411,7 @@ export function parsePluginConfig(raw: unknown): MemorySagConfig {
   const ocrRaw = libraryRaw.ocr ?? {};
   const recallRaw = value.recallGate ?? {};
   const maintenanceRaw = value.maintenance ?? {};
+  const matchRegexRaw = value.search?.matchRegex ?? {};
 
   const chunkChars = libraryRaw.chunkChars ?? DEFAULT_CHUNK_CHARS;
   const overlapChars = libraryRaw.overlapChars ?? DEFAULT_OVERLAP_CHARS;
@@ -428,6 +451,12 @@ export function parsePluginConfig(raw: unknown): MemorySagConfig {
   return {
     operatorRead: value.operatorRead ?? true,
     writesEnabled: value.writesEnabled ?? true,
+    search: {
+      matchRegex: {
+        enabled: matchRegexRaw.enabled ?? false,
+        timeoutMs: matchRegexRaw.timeoutMs ?? 500,
+      },
+    },
     stores,
     scoring: {
       provider: scoringRaw.provider ?? "auto",

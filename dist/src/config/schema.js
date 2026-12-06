@@ -124,6 +124,13 @@ export const DreamingConfigSchema = Type.Object({
         }, { additionalProperties: false })),
     }, { additionalProperties: false })),
 }, { additionalProperties: false });
+export const RegexMatchConfigSchema = Type.Object({
+    enabled: Type.Optional(Type.Boolean({ default: false })),
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 50, maximum: 2000 })),
+}, { additionalProperties: false });
+export const SearchConfigSchema = Type.Object({
+    matchRegex: Type.Optional(RegexMatchConfigSchema),
+}, { additionalProperties: false });
 export const PluginConfigSchema = Type.Object({
     operatorRead: Type.Optional(Type.Boolean({ default: true })),
     writesEnabled: Type.Optional(Type.Boolean({ default: true })),
@@ -136,6 +143,7 @@ export const PluginConfigSchema = Type.Object({
     pageBudgets: Type.Optional(PageBudgetsConfigSchema),
     maintenance: Type.Optional(MaintenanceConfigSchema),
     dreaming: Type.Optional(DreamingConfigSchema),
+    search: Type.Optional(SearchConfigSchema),
 }, { additionalProperties: false });
 function normalizeOptionalNonEmpty(raw) {
     if (raw === undefined) {
@@ -191,6 +199,7 @@ export function parsePluginConfig(raw) {
     const ocrRaw = libraryRaw.ocr ?? {};
     const recallRaw = value.recallGate ?? {};
     const maintenanceRaw = value.maintenance ?? {};
+    const matchRegexRaw = value.search?.matchRegex ?? {};
     const chunkChars = libraryRaw.chunkChars ?? DEFAULT_CHUNK_CHARS;
     const overlapChars = libraryRaw.overlapChars ?? DEFAULT_OVERLAP_CHARS;
     if (overlapChars >= chunkChars) {
@@ -224,6 +233,12 @@ export function parsePluginConfig(raw) {
     return {
         operatorRead: value.operatorRead ?? true,
         writesEnabled: value.writesEnabled ?? true,
+        search: {
+            matchRegex: {
+                enabled: matchRegexRaw.enabled ?? false,
+                timeoutMs: matchRegexRaw.timeoutMs ?? 500,
+            },
+        },
         stores,
         scoring: {
             provider: scoringRaw.provider ?? "auto",
