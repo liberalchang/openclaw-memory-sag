@@ -913,23 +913,23 @@ export class LibraryStorage {
         }
         if (filter?.storeKey) {
             // `stores_json = '[]'` first so empty-ACL rows short-circuit before any JSON function runs.
-            where.push(`(
-           f.stores_json = '[]'
-           OR NOT json_valid(f.stores_json)
-           OR json_type(f.stores_json) != 'array'
-           OR json_array_length(f.stores_json) = 0
-           OR EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
-         )`);
+            where.push(`(CASE
+           WHEN f.stores_json = '[]' THEN 1
+           WHEN NOT json_valid(f.stores_json) THEN 1
+           WHEN json_type(f.stores_json) != 'array' THEN 1
+           WHEN json_array_length(f.stores_json) = 0 THEN 1
+           ELSE EXISTS (SELECT 1 FROM json_each(f.stores_json) je WHERE je.type = 'text' AND je.value = ?)
+         END) = 1`);
             whereParams.push(filter.storeKey);
         }
         if (filter?.agentId) {
-            where.push(`(
-           f.agents_json = '[]'
-           OR NOT json_valid(f.agents_json)
-           OR json_type(f.agents_json) != 'array'
-           OR json_array_length(f.agents_json) = 0
-           OR EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
-         )`);
+            where.push(`(CASE
+           WHEN f.agents_json = '[]' THEN 1
+           WHEN NOT json_valid(f.agents_json) THEN 1
+           WHEN json_type(f.agents_json) != 'array' THEN 1
+           WHEN json_array_length(f.agents_json) = 0 THEN 1
+           ELSE EXISTS (SELECT 1 FROM json_each(f.agents_json) je WHERE je.type = 'text' AND je.value = ?)
+         END) = 1`);
             whereParams.push(filter.agentId);
         }
         const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
@@ -954,7 +954,7 @@ export class LibraryStorage {
     }
     fetchRecentPage(whereSql, whereParams, filter, limit, offset) {
         const beforeAt = filter?.beforeAt;
-        if (!beforeAt) {
+        if (beforeAt === undefined) {
             return this.db
                 .prepare(`SELECT f.* FROM library_files f
            ${whereSql}

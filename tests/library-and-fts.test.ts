@@ -1163,4 +1163,42 @@ describe("Shared Library pool, mount scanning, and Contentless FTS5", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("returns a full 201-file internal page instead of truncating at the display row cap", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sag-lib-201-"));
+    const stateDir = path.join(dir, "state");
+    mkdirSync(stateDir, { recursive: true });
+    const db = openVerifiedDatabase(path.join(stateDir, "library.sqlite"));
+    ensureLibrarySchema(db);
+    const lib = new LibraryStorage({
+      libraryRoot: path.join(stateDir, "library"),
+      db,
+      stateDir,
+    });
+    try {
+      const insert = db.prepare(
+        `INSERT INTO library_files (
+          file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
+          size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status,
+          page_count, issue, dirty, uploaded_by, uploaded_at, indexed_at,
+          first_chunk_id, recent_at, updated_ms
+        ) VALUES (?, 'upload', '', ?, ?, ?, 'text/plain', 'text', 10, 0, ?, '[]', '[]', 'ready',
+          NULL, NULL, 0, NULL, NULL, NULL, NULL, ?, 0)`,
+      );
+      const recentAt = "2026-12-05T00:00:00.000Z";
+      db.exec("BEGIN IMMEDIATE");
+      for (let i = 0; i < 201; i += 1) {
+        const id = `file-${String(i).padStart(3, "0")}`;
+        insert.run(id, `${id}.md`, `/p/${id}.md`, `${id}.md`, "a".repeat(64), recentAt);
+      }
+      db.exec("COMMIT");
+
+      const page = lib.listFilesPage({ canReadLibrary: true, limit: 201 });
+      expect(page.files).toHaveLength(201);
+      expect(page.total).toBe(201);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
