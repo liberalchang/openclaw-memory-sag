@@ -2248,6 +2248,7 @@ export declare const contract: {
                 view: Type.TOptional<Type.TUnion<[Type.TLiteral<"auto">, Type.TLiteral<"clusters">, Type.TLiteral<"nodes">, Type.TLiteral<"ego">]>>;
                 depth: Type.TOptional<Type.TInteger>;
                 fromPageId: Type.TOptional<Type.TString>;
+                format: Type.TOptional<Type.TUnion<[Type.TLiteral<"full">, Type.TLiteral<"compact">]>>;
             }>;
             output: Type.TUnion<[Type.TObject<{
                 scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
@@ -2276,6 +2277,26 @@ export declare const contract: {
                     edgeKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"shared_claims">, Type.TLiteral<"semantic">, Type.TLiteral<"claim_entity">, Type.TLiteral<"claim_relation">, Type.TLiteral<"shared_pages">]>>;
                     relation: Type.TOptional<Type.TString>;
                 }>>;
+                total: Type.TInteger;
+                offset: Type.TInteger;
+                nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
+                level: Type.TOptional<Type.TUnion<[Type.TLiteral<"nodes">, Type.TLiteral<"clusters">, Type.TLiteral<"subgraph">, Type.TLiteral<"ego">]>>;
+                focusId: Type.TOptional<Type.TString>;
+                depth: Type.TOptional<Type.TInteger>;
+                returnPageId: Type.TOptional<Type.TString>;
+                graphVersion: Type.TOptional<Type.TInteger>;
+                totalRecords: Type.TOptional<Type.TInteger>;
+                effectiveMinScore: Type.TOptional<Type.TNumber>;
+                graphModel: Type.TOptional<Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"document">]>>;
+                excludedClaimCount: Type.TOptional<Type.TInteger>;
+                degraded: Type.TOptional<Type.TBoolean>;
+                degradedReason: Type.TOptional<Type.TUnion<[Type.TLiteral<"budget_capped">, Type.TLiteral<"graph_indexing">, Type.TLiteral<"stale_cache">]>>;
+                hint: Type.TOptional<Type.TString>;
+            }>, Type.TObject<{
+                format: Type.TLiteral<"compact">;
+                scope: Type.TUnion<[Type.TLiteral<"all">, Type.TLiteral<"vault">, Type.TLiteral<"library">]>;
+                nodes: Type.TArray<Type.TUnion<[Type.TTuple<[Type.TString, Type.TUnion<[Type.TLiteral<"vp">, Type.TLiteral<"vc">, Type.TLiteral<"vm">, Type.TLiteral<"ll">, Type.TLiteral<"lc">]>, Type.TString, Type.TInteger]>, Type.TTuple<[Type.TString, Type.TUnion<[Type.TLiteral<"vp">, Type.TLiteral<"vc">, Type.TLiteral<"vm">, Type.TLiteral<"ll">, Type.TLiteral<"lc">]>, Type.TString, Type.TInteger, Type.TUnion<[Type.TInteger, Type.TString]>]>]>>;
+                edges: Type.TArray<Type.TUnion<[Type.TTuple<[Type.TInteger, Type.TInteger, Type.TNumber]>, Type.TTuple<[Type.TInteger, Type.TInteger, Type.TNumber, Type.TString]>]>>;
                 total: Type.TInteger;
                 offset: Type.TInteger;
                 nextOffset: Type.TUnion<[Type.TInteger, Type.TNull]>;
