@@ -52,6 +52,7 @@ import type {
   WithdrawInput,
 } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
+import type { LayoutCacheRequest } from "../explore/layout-cache.js";
 import type {
   SessionActivityRow,
   StorageHost,
@@ -389,6 +390,13 @@ export class StorageClient implements StoreClientLike {
     opts?: { limit?: number; maxEdges?: number },
   ): ReturnType<StorageHost["exploreOverview"]> {
     return this.callWithAccess("exploreOverview", access, { opts });
+  }
+
+  exploreLayout(
+    access: VaultStorageAccess,
+    request: LayoutCacheRequest,
+  ): ReturnType<StorageHost["exploreLayout"]> {
+    return this.callWithAccess("exploreLayout", access, { request });
   }
 
   exploreExpand(

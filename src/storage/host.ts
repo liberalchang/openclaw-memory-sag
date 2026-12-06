@@ -82,6 +82,12 @@ import {
   type ExploreReconcileResult,
   type ExploreSharedClaimsResult,
 } from "../explore/store.js";
+import {
+  exploreAclHash16,
+  resolveExploreLayout,
+  type LayoutCacheRequest,
+} from "../explore/layout-cache.js";
+import type { ExploreLayoutPayload } from "../explore/layout.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
 import {
   hasBrowseExpiryDue,
@@ -1413,7 +1419,32 @@ export class StorageHost {
     await this.syncIfNeeded(access);
     access.assertCurrent();
     const partition = partitionKey(access.scope);
-    return reconcileVaultExploreGraph(this.db, partition, opts);
+    return reconcileVaultExploreGraph(this.db, partition, {
+      ...opts,
+      layoutContext: {
+        aclHash16: exploreAclHash16(access.storeKey, access.agentId),
+        allScope: access.canReadLibrary !== true,
+      },
+    });
+  }
+
+  /**
+   * O-10 read-through layout cache. The service supplies the already
+   * ACL-filtered visible nodes/edges plus a normalized view key; a hit is an
+   * index point read, a miss computes once and stores with a 64-row LRU cap.
+   */
+  async exploreLayout(
+    access: VaultStorageAccess,
+    request: LayoutCacheRequest,
+  ): Promise<ExploreLayoutPayload> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return resolveExploreLayout(this.db, {
+      kind: "explore",
+      partition: partitionKey(access.scope),
+      request,
+    });
   }
 
   /** Read the precomputed Vault community layer; never builds the graph. */

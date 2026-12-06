@@ -309,6 +309,21 @@ export function ensureLibraryExploreGraphSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_library_explore_comm_edges_rank
       ON library_explore_community_edges_v1(score DESC, weight DESC, from_community, to_community);
+
+    -- O-10: Library layout cache; every view_key embeds the caller's aclHash.
+    CREATE TABLE IF NOT EXISTS library_explore_layout_cache_v1 (
+      view_key TEXT NOT NULL PRIMARY KEY,
+      graph_version INTEGER NOT NULL,
+      algo_version INTEGER NOT NULL DEFAULT 1,
+      width INTEGER NOT NULL DEFAULT 1000,
+      height INTEGER NOT NULL DEFAULT 1000,
+      node_count INTEGER NOT NULL,
+      positions_json TEXT NOT NULL,
+      last_used_ms INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_library_explore_layout_lru
+      ON library_explore_layout_cache_v1(last_used_ms ASC);
   `);
   addColumnIfMissing(db, "library_explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, "library_explore_graph_meta_v1", "max_df_ratio", "REAL NOT NULL DEFAULT 1.0");

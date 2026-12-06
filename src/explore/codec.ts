@@ -23,6 +23,7 @@
  */
 
 import { SAFE_OUTPUT_BUDGET, isPluginJsonValue } from "../feature-budget.js";
+import type { ExploreLayoutPayload } from "./layout.js";
 
 export type ExploreScopeValue = "all" | "vault" | "library";
 export type ExploreLevelValue = "nodes" | "clusters" | "subgraph" | "ego";
@@ -78,6 +79,7 @@ export type FullExplorePayload = {
   degraded?: boolean;
   degradedReason?: ExploreDegradedReason;
   hint?: string;
+  layout?: ExploreLayoutPayload;
 };
 
 export type CompactNodeTag = "vp" | "vc" | "vm" | "ll" | "lc";
@@ -110,6 +112,7 @@ export type CompactExplorePayload = {
   degraded?: boolean;
   degradedReason?: ExploreDegradedReason;
   hint?: string;
+  layout?: ExploreLayoutPayload;
 };
 
 export type DecodedExploreNode = FullExploreNode;
@@ -143,6 +146,7 @@ export type DecodedExploreGraphShape = {
   degraded?: boolean;
   degradedReason?: ExploreDegradedReason;
   hint?: string;
+  layout?: ExploreLayoutPayload;
 };
 
 export type DecodedExploreGraph = {
@@ -260,6 +264,39 @@ function encodeEdge(
     : [fromIdx, toIdx, score, weightTag];
 }
 
+function readLayout(value: unknown): ExploreLayoutPayload | undefined {
+  if (!isRecord(value)) return undefined;
+  const version = readFiniteNumber(value.version);
+  const algoVersion = readFiniteNumber(value.algoVersion);
+  const width = readFiniteNumber(value.width);
+  const height = readFiniteNumber(value.height);
+  if (
+    version === undefined ||
+    algoVersion === undefined ||
+    width === undefined ||
+    height === undefined ||
+    typeof value.cached !== "boolean" ||
+    !Array.isArray(value.coords)
+  ) {
+    return undefined;
+  }
+  const coords: number[] = [];
+  for (const coord of value.coords) {
+    if (typeof coord !== "number" || !Number.isFinite(coord)) {
+      return undefined;
+    }
+    coords.push(coord);
+  }
+  return {
+    version: Math.max(0, Math.floor(version)),
+    algoVersion: Math.max(1, Math.floor(algoVersion)),
+    width: Math.max(1, Math.floor(width)),
+    height: Math.max(1, Math.floor(height)),
+    cached: value.cached,
+    coords,
+  };
+}
+
 function assignMeta(
   target: Partial<DecodedExploreGraphShape> & Record<string, unknown>,
   source: Record<string, unknown>,
@@ -292,6 +329,8 @@ function assignMeta(
   }
   const hint = readString(source.hint);
   if (hint !== undefined) target.hint = hint;
+  const layout = readLayout(source.layout);
+  if (layout !== undefined) target.layout = layout;
 }
 
 function readCompactNode(tuple: unknown): DecodedExploreNode | null {
@@ -553,6 +592,7 @@ function assignMetaCopy(
     "graphModel",
     "degradedReason",
     "hint",
+    "layout",
   ] as const) {
     if (source[key] !== undefined) target[key] = source[key];
   }

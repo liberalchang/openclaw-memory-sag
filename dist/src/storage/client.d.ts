@@ -4,6 +4,7 @@ import type { LibraryClientLike } from "../stores/stores.js";
 import type { StoreChangedEvent, StoreClientLike } from "../stores/runtime.js";
 import type { AnnotateInput, AnnotateOutput, AttachFileInput, AttachInput, AttachOutput, ConnectionsQueryInput, ConversationPlanInput, ConversationPlanOutput, CorrectInput, CreateRelationshipInput, CreateRelationshipOutput, EditBodyInput, EvidenceReadInput, ExtractSectionInput, ExtractSectionOutput, FinishConversationInput, FinishConversationOutput, MergeInput, MergeOutput, PublishBatchInput, PublishBatchOutput, RecallInput, RecallOutput, ReconcileEvidenceInput, ReconcileEvidenceOutput, RecordsQueryInput, RelinkInput, RelinkOutput, RememberInput, RememberOutput, SavePageInput, ScribeStatusOutput, SourceCheckInput, SourceCheckOutput, SupersedeInput, SupersedeOutput, UnmergeInput, VaultReceipt, VaultStorageAccess, VerifyInput, VerifyOutput, WithdrawInput } from "../vault/storage.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
+import type { LayoutCacheRequest } from "../explore/layout-cache.js";
 import type { SessionActivityRow, StorageHost, VaultFtsSearchInput, VaultHydratedChunk } from "./host.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 export type StorageClientOptions = {
@@ -114,6 +115,7 @@ export declare class StorageClient implements StoreClientLike {
         limit?: number;
         maxEdges?: number;
     }): ReturnType<StorageHost["exploreOverview"]>;
+    exploreLayout(access: VaultStorageAccess, request: LayoutCacheRequest): ReturnType<StorageHost["exploreLayout"]>;
     exploreExpand(access: VaultStorageAccess, opts: {
         id: string;
         depth?: number;

@@ -40,11 +40,19 @@ import type {
   ExploreExpandedGraph,
   ExploreOverview,
 } from "./explore/store.js";
+import {
+  buildExploreLayoutViewKey,
+  exploreAclHash16,
+  type LayoutCacheRequest,
+  type LayoutViewScope,
+} from "./explore/layout-cache.js";
+import type { ExploreLayoutPayload } from "./explore/layout.js";
 import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import {
   FEATURE_BUDGET,
   SAFE_OUTPUT_BUDGET,
   admitRowsWithinBudget,
+  isPluginJsonValue,
   truncateExcerpt,
   truncateTitle,
 } from "./feature-budget.js";
@@ -680,9 +688,11 @@ export type ExploreGraphViewPayload = {
   totalRecords?: number;
   graphModel?: "page" | "document";
   excludedClaimCount?: number;
+  effectiveMinScore?: number;
   degraded?: boolean;
   degradedReason?: "budget_capped" | "graph_indexing" | "stale_cache";
   hint?: string;
+  layout?: ExploreLayoutPayload;
   [key: string]: unknown;
 };
 
@@ -2067,6 +2077,8 @@ export function createMemorySagService(
         Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(input.limit ?? 100)),
       );
       const view = input.view ?? "auto";
+      // O-10: compact callers get coordinates by default; full callers opt in.
+      const includeLayout = input.includeLayout ?? (input.format === "compact");
 
       // O-9: `format: "compact"` opts into the tuple wire form; the default
       // (`full`) path is byte-for-byte unchanged for every existing caller.
@@ -2105,27 +2117,46 @@ export function createMemorySagService(
       };
       // Full-format budget trimming stays inside `finishExplore`. Compact
       // payloads skip it entirely and are budgeted only after encoding, so the
-      // tuple form is never pre-trimmed as a full object graph.
+      // tuple form is never pre-trimmed as a full object graph. O-10 layout is
+      // attached to the final (bounded) node set, then compact-fit may drop it.
       type ExploreBudgetMode = "none" | "fit" | "admit";
-      const finishExplore = (
+      const finishExplore = async (
         payload: unknown,
         budget: ExploreBudgetMode = "none",
       ) => {
-        if (input.format === "compact" && isGraphPayload(payload)) {
+        let base: unknown = payload;
+        if (isGraphPayload(payload)) {
+          if (input.format !== "compact") {
+            if (budget === "fit") {
+              base = fitExploreToBudget(payload);
+            } else if (budget === "admit") {
+              base = admitExplorePayload(payload);
+            }
+          }
+          if (includeLayout) {
+            const withLayout = await attachLayout(base as ExploreGraphViewPayload);
+            if (input.format === "compact") {
+              // Compact is budgeted as tuples after encoding; never drop the
+              // layout by measuring the pre-encode full-object shape.
+              base = withLayout;
+            } else if (
+              withLayout.layout !== undefined &&
+              isPluginJsonValue(withLayout, {
+                maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
+                maxSerializedBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
+              })
+            ) {
+              base = withLayout;
+            }
+          }
+        }
+        if (input.format === "compact" && isGraphPayload(base)) {
           const compact = fitCompactExploreToBudget(
-            encodeCompactExplorePayload(payload),
+            encodeCompactExplorePayload(base),
           );
           return maybeProject(context, "explore", compact as ContractOutput<"explore">);
         }
-        let bounded: unknown = payload;
-        if (isGraphPayload(payload)) {
-          if (budget === "fit") {
-            bounded = fitExploreToBudget(payload);
-          } else if (budget === "admit") {
-            bounded = admitExplorePayload(payload);
-          }
-        }
-        return maybeProject(context, "explore", bounded as ContractOutput<"explore">);
+        return maybeProject(context, "explore", base as ContractOutput<"explore">);
       };
 
       const includeVault = scope !== "library";
@@ -2155,6 +2186,101 @@ export function createMemorySagService(
         if (!graphMeta) return payload;
         return { ...payload, ...graphMeta };
       };
+
+      /**
+       * O-10: ask the owning worker for the canonical layout of the final node
+       * set. The view key binds the graph version(s) so an updated graph misses
+       * automatically; the worker validates coverage and otherwise recomputes.
+       * Layout is optional — an RPC failure lets the client recompute safely.
+       */
+      async function attachLayout(
+        payload: ExploreGraphViewPayload,
+      ): Promise<ExploreGraphViewPayload> {
+        if (!includeLayout || payload.nodes.length === 0) {
+          return payload;
+        }
+        if (payload.degradedReason === "graph_indexing") {
+          return payload;
+        }
+        const level = payload.level ?? "nodes";
+        const hasVaultNodes = payload.nodes.some((node) => node.sourceKind === "vault");
+        const useLibraryTable = !hasVaultNodes && (scope === "library" || vault === null);
+        const keyScope: LayoutViewScope =
+          scope === "all" ? "all" : useLibraryTable ? "library" : "vault";
+        const aclHash16 = exploreAclHash16(access.storeKey, access.agentId);
+        const keyLimit =
+          level === "ego"
+            ? Math.max(
+                1,
+                Math.min(
+                  FEATURE_BUDGET.maxExploreEgoNodes,
+                  Math.floor(input.limit ?? FEATURE_BUDGET.maxExploreEgoNodes),
+                ),
+              )
+            : level === "subgraph"
+              ? Math.max(
+                  1,
+                  Math.min(
+                    FEATURE_BUDGET.maxExploreExpandNodes,
+                    Math.floor(input.limit ?? FEATURE_BUDGET.maxExploreExpandNodes),
+                  ),
+                )
+              : limit;
+        const viewKey = buildExploreLayoutViewKey({
+          scope: keyScope,
+          ...(keyScope !== "vault" ? { aclHash16 } : {}),
+          level,
+          offset: payload.offset,
+          limit: keyLimit,
+          minScore: payload.effectiveMinScore ?? minScore,
+          ...(payload.focusId !== undefined ? { focusId: payload.focusId } : {}),
+          ...(payload.depth !== undefined ? { depth: payload.depth } : {}),
+        });
+        let graphVersion: number;
+        let auxVersion = 0;
+        if (keyScope === "all") {
+          graphVersion = vault?.graphVersion ?? library?.graphVersion ?? 0;
+          if (vault) {
+            auxVersion = library?.graphVersion ?? 0;
+          }
+        } else if (useLibraryTable) {
+          graphVersion = library?.graphVersion ?? 0;
+        } else {
+          graphVersion = vault?.graphVersion ?? 0;
+        }
+        const request: LayoutCacheRequest = {
+          viewKey,
+          graphVersion,
+          auxVersion,
+          nodes: payload.nodes.map((node) => ({
+            id: node.id,
+            degree: Number.isFinite(node.degree) ? node.degree : 0,
+          })),
+          edges: payload.edges.map((edge) => ({
+            from: edge.from,
+            to: edge.to,
+            score: edge.score,
+          })),
+        };
+        try {
+          const layout = useLibraryTable
+            ? await libraryClient.exploreLayout(
+                {
+                  ...request,
+                  storeKey: access.storeKey,
+                  agentId: access.agentId,
+                  canReadLibrary: true,
+                },
+                access.assertCurrent,
+              )
+            : await runOnStore(access, (client, pinned) =>
+                client.exploreLayout(pinned, request),
+              );
+          return { ...payload, layout };
+        } catch {
+          return payload;
+        }
+      }
 
       if (view === "ego") {
         const claimId = input.id ?? "";

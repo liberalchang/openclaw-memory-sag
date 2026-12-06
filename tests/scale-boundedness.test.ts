@@ -22,6 +22,7 @@ import {
   encodeCompactExplorePayload,
   fitCompactExploreToBudget,
 } from "../src/explore/codec.js";
+import { computeCanonicalForceLayout } from "../src/explore/layout.js";
 import type { ExploreNodeInput } from "../src/explore/graph.js";
 import {
   queryVaultClaimEgo,
@@ -662,11 +663,17 @@ describe("O-9 compact explore service e2e", () => {
         nodes: unknown[];
         edges: unknown[];
         degraded?: boolean;
+        layout?: { version: number; algoVersion: number; cached: boolean; coords: number[] };
       };
 
       expect(compact.format).toBe("compact");
       expect(compact.nodes).toHaveLength(200);
       expect(compact.edges).toHaveLength(300);
+      // O-10/B2: compact is budgeted after encoding, so the 400 layout
+      // coordinates must survive alongside the 200/300 tuple payload.
+      expect(compact.layout).toBeDefined();
+      expect(compact.layout!.algoVersion).toBe(1);
+      expect(compact.layout!.coords).toHaveLength(400);
       expect(compact.degraded).not.toBe(true);
       expect(countJsonNodes(compact)).toBeLessThan(3200);
       expectHostBoundedOutput("o9-compact-e2e", compact, {
@@ -676,6 +683,61 @@ describe("O-9 compact explore service e2e", () => {
     },
     60_000,
   );
+});
+
+describe("O-10 compact payload with layout stays under the host budget", () => {
+  it("fits 200 nodes + 300 edges + 400 coords without degrading", () => {
+    const pad = (value: number) => String(value).padStart(3, "0");
+    const nodes = Array.from({ length: 200 }, (_, index) => ({
+      id: `layout-node-${pad(index)}`,
+      sourceKind: "vault" as const,
+      title: `Layout node ${index} bounded output`,
+      degree: (index * 7) % 9,
+      recordKind: "page" as const,
+      recordType: "concept",
+      claimCount: index % 5,
+    }));
+    const edges = Array.from({ length: 300 }, (_, index) => ({
+      from: nodes[index % nodes.length]!.id,
+      to: nodes[(index * 7 + 3) % nodes.length]!.id,
+      score: 0.25 + (index % 5) * 0.1,
+      terms: [],
+      weight: 1 + (index % 4),
+      edgeKind: "shared_claims" as const,
+    }));
+    const coords = computeCanonicalForceLayout(
+      nodes.map((node) => ({ id: node.id, degree: node.degree })),
+      edges.map((edge) => ({ from: edge.from, to: edge.to, score: edge.score })),
+    ).flatMap(([, x, y]) => [x, y]);
+    expect(coords).toHaveLength(400);
+
+    const compact = fitCompactExploreToBudget(
+      encodeCompactExplorePayload({
+        scope: "vault",
+        nodes,
+        edges,
+        total: nodes.length,
+        offset: 0,
+        nextOffset: null,
+        level: "nodes",
+        effectiveMinScore: 0.05,
+        layout: {
+          version: 1,
+          algoVersion: 1,
+          width: 1000,
+          height: 1000,
+          cached: true,
+          coords,
+        },
+      }),
+    );
+
+    expect(compact.layout).toBeDefined();
+    expect(compact.degraded).not.toBe(true);
+    expect(countJsonNodes(compact)).toBeLessThan(3800);
+    expectHostBoundedOutput("o10-compact-layout", compact, { strictNoUndefinedKeys: true });
+    expect(Check(contract.operations.explore.output, compact)).toBe(true);
+  });
 });
 
 describe("O-6/O-7 10k recent + browse boundedness", () => {

@@ -63,6 +63,8 @@ async function dispatchRpc(activeStorage, method, params) {
             return activeStorage.getExploreSummaries(args);
         case "reconcileExploreGraph":
             return activeStorage.reconcileExploreGraph(args);
+        case "exploreLayout":
+            return activeStorage.exploreLayout(args);
         case "exploreOverview":
             return activeStorage.exploreOverview(args);
         case "exploreExpand":

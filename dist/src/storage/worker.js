@@ -114,6 +114,8 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.reconcileExploreGraph(access, args.opts);
         case "exploreOverview":
             return activeHost.exploreOverview(access, args.opts);
+        case "exploreLayout":
+            return activeHost.exploreLayout(access, args.request);
         case "exploreExpand":
             return activeHost.exploreExpand(access, args.opts);
         case "exploreEdgeSummary":

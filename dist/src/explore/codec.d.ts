@@ -21,6 +21,7 @@
  *
  * `terms` is never inlined: the Control UI requests it on demand.
  */
+import type { ExploreLayoutPayload } from "./layout.js";
 export type ExploreScopeValue = "all" | "vault" | "library";
 export type ExploreLevelValue = "nodes" | "clusters" | "subgraph" | "ego";
 export type ExploreEdgeKindValue = "shared_claims" | "semantic" | "claim_entity" | "claim_relation" | "shared_pages";
@@ -70,6 +71,7 @@ export type FullExplorePayload = {
     degraded?: boolean;
     degradedReason?: ExploreDegradedReason;
     hint?: string;
+    layout?: ExploreLayoutPayload;
 };
 export type CompactNodeTag = "vp" | "vc" | "vm" | "ll" | "lc";
 export type CompactNodeTuple = [string, CompactNodeTag, string, number] | [string, CompactNodeTag, string, number, string | number];
@@ -94,6 +96,7 @@ export type CompactExplorePayload = {
     degraded?: boolean;
     degradedReason?: ExploreDegradedReason;
     hint?: string;
+    layout?: ExploreLayoutPayload;
 };
 export type DecodedExploreNode = FullExploreNode;
 export type DecodedExploreEdge = {
@@ -127,6 +130,7 @@ export type DecodedExploreGraphShape = {
     degraded?: boolean;
     degradedReason?: ExploreDegradedReason;
     hint?: string;
+    layout?: ExploreLayoutPayload;
 };
 export type DecodedExploreGraph = {
     graph: DecodedExploreGraphShape;

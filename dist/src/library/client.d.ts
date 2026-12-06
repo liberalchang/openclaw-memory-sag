@@ -4,6 +4,8 @@ import type { FtsMatchMode } from "../storage/fts-utils.js";
 import type { StoreChangedEvent } from "../stores/runtime.js";
 import type { LibraryClientLike } from "../stores/stores.js";
 import type { ExploreEdgeSummary, ExploreExpandedGraph, ExploreReconcileResult } from "./explore-store.js";
+import type { LayoutCacheRequest } from "../explore/layout-cache.js";
+import type { ExploreLayoutPayload } from "../explore/layout.js";
 import type { HydratedLibraryChunk, LibraryAttachWorkspaceInput, LibraryExploreOverview, LibraryFilesPageFilter, LibraryFilesPageResult, LibraryFileSummary, LibraryUploadChunkInput, LibraryUploadResult } from "./storage.js";
 export type LibraryClientOptions = {
     stateDir: string;
@@ -123,6 +125,11 @@ export declare class LibraryClient implements LibraryClientLike {
     reconcileExploreGraph(opts?: {
         canReadLibrary?: boolean;
     }, assertCurrent?: () => void): Promise<ExploreReconcileResult>;
+    exploreLayout(input: LayoutCacheRequest & {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }, assertCurrent?: () => void): Promise<ExploreLayoutPayload>;
     exploreOverview(opts?: {
         storeKey?: string;
         agentId?: string;

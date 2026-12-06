@@ -3,6 +3,8 @@ import type { LibraryConfig, MountedRootConfig } from "../config/schema.js";
 import type { AnchorTargetInfo } from "../evidence/anchor.js";
 import { type FtsMatchMode } from "../storage/fts-utils.js";
 import { type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreOverview, type ExploreReconcileResult } from "./explore-store.js";
+import { type LayoutCacheRequest } from "../explore/layout-cache.js";
+import type { ExploreLayoutPayload } from "../explore/layout.js";
 /** ACL-filtered Library community layer: `visibleNodeCount` counts visible members only. */
 export type LibraryExploreOverview = ExploreOverview & {
     visibleNodeCount: number;
@@ -279,6 +281,16 @@ export declare class LibraryStorage {
     reconcileExploreGraph(opts?: {
         canReadLibrary?: boolean;
     }): ExploreReconcileResult;
+    /**
+     * O-10 Library layout cache. The caller supplies only ACL-visible nodes and a
+     * view key that embeds its ACL hash; the hash is re-derived here so a forged
+     * key can never read (or overwrite) another caller's cached coordinates.
+     */
+    exploreLayout(opts: LayoutCacheRequest & {
+        storeKey?: string;
+        agentId?: string;
+        canReadLibrary?: boolean;
+    }): ExploreLayoutPayload;
     /** ACL-filtered Library community layer: invisible files never contribute members or counts. */
     exploreOverview(opts?: {
         storeKey?: string;

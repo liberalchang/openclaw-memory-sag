@@ -49,11 +49,18 @@ export type ExploreGraphStoreConfig = {
      * overview already reports `page` and previews never list claims as nodes.
      */
     detectPageModel?: (db: DatabaseSync) => boolean;
+    /** O-10 layout cache table; Library rows are ACL-keyed and never preheated. */
+    layoutCacheTable?: "explore" | "library";
 };
 export type ExploreReconcileOptions = {
     minScore?: number;
     forceFull?: boolean;
     now?: number;
+    /** O-10 preheat context supplied by the Vault host (ACL hash + all-scope alias). */
+    layoutContext?: {
+        aclHash16?: string;
+        allScope?: boolean;
+    };
 };
 export type ExploreReconcileResult = {
     graphVersion: number;

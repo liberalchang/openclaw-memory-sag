@@ -3,7 +3,17 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import controlUiPlugin from "../src/control-ui/control-ui.js";
-import { computeForceLayout } from "../src/control-ui/graph-render.js";
+import {
+  computeForceLayout,
+  mountForceGraph,
+  type GraphEdge,
+  type GraphNode,
+} from "../src/control-ui/graph-render.js";
+import { computeCanonicalForceLayout } from "../src/explore/layout.js";
+import {
+  decodeExplorePayload,
+  encodeCompactExplorePayload,
+} from "../src/explore/codec.js";
 import { enMessages } from "../src/control-ui/i18n/en.js";
 import { zhCnMessages } from "../src/control-ui/i18n/zh-CN.js";
 
@@ -1580,5 +1590,160 @@ describe("Explore LOD community layer and drill-down", () => {
       id: "claim-1",
       scope: "all",
     });
+  });
+});
+
+describe("O-10 cached layout consumption", () => {
+  const nodes: GraphNode[] = [
+    { id: "a", sourceKind: "vault", title: "Alpha", degree: 1 },
+    { id: "b", sourceKind: "vault", title: "Beta", degree: 1 },
+    { id: "c", sourceKind: "library", title: "Gamma", degree: 0 },
+  ];
+  const edges: GraphEdge[] = [{ from: "a", to: "b", score: 0.8, terms: [] }];
+
+  function mount(initialPositions?: Map<string, { x: number; y: number }>) {
+    const host = document.createElement("div");
+    const canvas = document.createElement("canvas");
+    host.append(canvas);
+    document.body.append(host);
+    return mountForceGraph(canvas, {
+      nodes,
+      edges,
+      ariaLabel: "layout test",
+      onSelectNode: () => {},
+      onSelectEdge: () => {},
+      ...(initialPositions
+        ? {
+            initialPositions,
+            layoutSize: { width: 1000, height: 1000 },
+            layoutVersion: 1,
+          }
+        : {}),
+    });
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("skips the force layout when every node has cached coordinates", () => {
+    const points = computeCanonicalForceLayout(
+      nodes.map((node) => ({ id: node.id, degree: node.degree })),
+      edges.map((edge) => ({ from: edge.from, to: edge.to, score: edge.score })),
+    );
+    const initial = new Map(points.map(([id, x, y]) => [id, { x, y }]));
+    const controller = mount(initial);
+    expect(controller.layoutStats()).toEqual({ source: "cached", computeCalls: 0 });
+    controller.resize();
+    expect(controller.layoutStats()).toEqual({ source: "cached", computeCalls: 0 });
+    for (const node of nodes) {
+      expect(controller.nodePosition(node.id)).not.toBeNull();
+    }
+    controller.destroy();
+  });
+
+  it("falls back to the client layout when cached coordinates are incomplete", () => {
+    const points = computeCanonicalForceLayout(
+      nodes.map((node) => ({ id: node.id, degree: node.degree })),
+      edges.map((edge) => ({ from: edge.from, to: edge.to, score: edge.score })),
+    );
+    const partial = new Map(
+      points
+        .filter(([id]) => id !== "c")
+        .map(([id, x, y]) => [id, { x, y }]),
+    );
+    const controller = mount(partial);
+    expect(controller.layoutStats()).toEqual({ source: "computed", computeCalls: 1 });
+    for (const node of nodes) {
+      expect(controller.nodePosition(node.id)).not.toBeNull();
+    }
+    controller.destroy();
+  });
+
+  it("falls back when a cached coordinate is not finite", () => {
+    const points = computeCanonicalForceLayout(
+      nodes.map((node) => ({ id: node.id, degree: node.degree })),
+      edges.map((edge) => ({ from: edge.from, to: edge.to, score: edge.score })),
+    );
+    const corrupt = new Map(points.map(([id, x, y]) => [id, { x, y }]));
+    corrupt.set("b", { x: Number.NaN, y: 0 });
+    const controller = mount(corrupt);
+    expect(controller.layoutStats()).toEqual({ source: "computed", computeCalls: 1 });
+    expect(controller.nodePosition("b")).not.toBeNull();
+    controller.destroy();
+  });
+});
+
+describe("O-10 real explore response with layout", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("decodes a compact response carrying layout and draws it without force iterations", async () => {
+    const layoutNodes: GraphNode[] = [
+      { id: "rec-1", sourceKind: "vault", title: "Alpha page", degree: 2 },
+      { id: "rec-2", sourceKind: "vault", title: "Beta page", degree: 2 },
+      { id: "lib-1", sourceKind: "library", title: "Manual", degree: 1 },
+    ];
+    const layoutEdges: GraphEdge[] = [
+      { from: "rec-1", to: "rec-2", score: 0.7, terms: [] },
+      { from: "rec-1", to: "lib-1", score: 0.5, terms: [] },
+    ];
+    const coords = computeCanonicalForceLayout(
+      layoutNodes.map((node) => ({ id: node.id, degree: node.degree })),
+      layoutEdges.map((edge) => ({ from: edge.from, to: edge.to, score: edge.score })),
+    ).flatMap(([, x, y]) => [x, y]);
+    // Shape returned by the real service for format:"compact".
+    const compact = encodeCompactExplorePayload({
+      scope: "vault",
+      nodes: layoutNodes,
+      edges: layoutEdges,
+      total: layoutNodes.length,
+      offset: 0,
+      nextOffset: null,
+      level: "nodes",
+      layout: {
+        version: 4,
+        algoVersion: 1,
+        width: 1000,
+        height: 1000,
+        cached: true,
+        coords,
+      },
+    });
+
+    const mock = createExploreHost({ explore: () => compact });
+    const { root } = mountExplore(mock);
+    await vi.waitFor(() => {
+      expect(root.querySelector<HTMLCanvasElement>("canvas.sag-explore-canvas")).not.toBeNull();
+    });
+
+    const decoded = decodeExplorePayload(compact);
+    expect(decoded.graph.layout).toBeDefined();
+    const positions = new Map(
+      decoded.nodes.map((node, index) => [
+        node.id,
+        {
+          x: decoded.graph.layout!.coords[index * 2]!,
+          y: decoded.graph.layout!.coords[index * 2 + 1]!,
+        },
+      ]),
+    );
+    const host = document.createElement("div");
+    const canvas = document.createElement("canvas");
+    host.append(canvas);
+    document.body.append(host);
+    const controller = mountForceGraph(canvas, {
+      nodes: decoded.nodes,
+      edges: decoded.edges,
+      initialPositions: positions,
+      layoutSize: { width: decoded.graph.layout!.width, height: decoded.graph.layout!.height },
+      layoutVersion: decoded.graph.layout!.version,
+      ariaLabel: "cache test",
+      onSelectNode: () => {},
+      onSelectEdge: () => {},
+    });
+    expect(controller.layoutStats()).toEqual({ source: "cached", computeCalls: 0 });
+    controller.destroy();
   });
 });

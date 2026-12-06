@@ -4,6 +4,8 @@
  * small interactive renderer with pan, zoom, selection and hit testing.
  */
 
+import { computeCanonicalForceLayout } from "../explore/layout.js";
+
 export type GraphNode = {
   id: string;
   sourceKind: "vault" | "library";
@@ -53,6 +55,17 @@ export type ForceGraphOptions = {
   describeNode?: (node: GraphNode) => string | null;
   /** O-5 ego centre: drawn with a double ring. */
   focusId?: string | null;
+  /** O-10 server-cached canonical coordinates keyed by node id. */
+  initialPositions?: ReadonlyMap<string, GraphPoint>;
+  /** Canonical layout canvas the coordinates were computed on. */
+  layoutSize?: { width: number; height: number };
+  /** Graph version the cached layout is bound to; changing it forces a relayout. */
+  layoutVersion?: number;
+};
+
+export type ForceGraphLayoutStats = {
+  source: "cached" | "computed";
+  computeCalls: number;
 };
 
 export type ForceGraphController = {
@@ -60,6 +73,8 @@ export type ForceGraphController = {
   resize: () => void;
   locate: (id: string) => void;
   nodePosition: (id: string) => GraphPoint | null;
+  /** O-10 diagnostics: whether the last layout used cached coordinates. */
+  layoutStats: () => ForceGraphLayoutStats;
   destroy: () => void;
 };
 
@@ -171,8 +186,10 @@ const LABEL_DEFAULT_MAX_CHARS = 18;
 const LABEL_FOCUS_MAX_CHARS = 30;
 
 /**
- * Deterministic force-directed layout. Zero or non-finite dimensions fall back to
- * a 600x400 canvas so empty/zero-size environments never throw.
+ * Deterministic force-directed layout. Delegates to the O-10 canonical layout
+ * module so the browser and the server compute identical coordinates.
+ * Zero or non-finite dimensions fall back to a 600x400 canvas so empty/zero-size
+ * environments never throw.
  */
 export function computeForceLayout(
   nodes: readonly GraphNode[],
@@ -185,98 +202,14 @@ export function computeForceLayout(
   if (nodes.length === 0) {
     return positions;
   }
-
-  const safeWidth = Number.isFinite(width) && width > 0 ? width : 600;
-  const safeHeight = Number.isFinite(height) && height > 0 ? height : 400;
-  const cx = safeWidth / 2;
-  const cy = safeHeight / 2;
-  const spread = Math.min(safeWidth, safeHeight) * 0.36;
-  const indexById = new Map(nodes.map((node, index) => [node.id, index]));
-
-  const xs = new Float64Array(nodes.length);
-  const ys = new Float64Array(nodes.length);
-  const vxs = new Float64Array(nodes.length);
-  const vys = new Float64Array(nodes.length);
-
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  nodes.forEach((node, index) => {
-    if (index === 0) {
-      xs[index] = cx;
-      ys[index] = cy;
-      return;
-    }
-    const angle = index * golden;
-    const radius = spread * Math.sqrt(index / nodes.length);
-    xs[index] = cx + Math.cos(angle) * radius;
-    ys[index] = cy + Math.sin(angle) * radius;
-  });
-
-  const links: Array<{ a: number; b: number; score: number }> = [];
-  for (const edge of edges) {
-    const a = indexById.get(edge.from);
-    const b = indexById.get(edge.to);
-    if (a === undefined || b === undefined || a === b) {
-      continue;
-    }
-    links.push({ a, b, score: Math.max(0.05, Math.min(1, edge.score)) });
+  const points = computeCanonicalForceLayout(
+    nodes.map((node) => ({ id: node.id, degree: node.degree })),
+    edges.map((edge) => ({ from: edge.from, to: edge.to, score: edge.score })),
+    { width, height, iterations },
+  );
+  for (const [id, x, y] of points) {
+    positions.set(id, { x, y });
   }
-
-  const count = nodes.length;
-  const repulsion = Math.max(900, (safeWidth * safeHeight) / Math.max(1, count * 10));
-  const desired = Math.max(70, Math.min(160, Math.min(safeWidth, safeHeight) * 0.28));
-
-  for (let step = 0; step < Math.max(1, iterations); step += 1) {
-    const cooling = 1 - step / (iterations + 1);
-
-    for (let i = 0; i < count; i += 1) {
-      for (let j = i + 1; j < count; j += 1) {
-        let dx = xs[i]! - xs[j]!;
-        let dy = ys[i]! - ys[j]!;
-        let distSq = dx * dx + dy * dy;
-        if (distSq < 1) {
-          dx = (i - j) || 1;
-          dy = 1;
-          distSq = dx * dx + dy * dy;
-        }
-        const dist = Math.sqrt(distSq);
-        const force = (repulsion / distSq) * cooling;
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-        vxs[i]! += fx;
-        vys[i]! += fy;
-        vxs[j]! -= fx;
-        vys[j]! -= fy;
-      }
-    }
-
-    for (const link of links) {
-      const dx = xs[link.b]! - xs[link.a]!;
-      const dy = ys[link.b]! - ys[link.a]!;
-      const dist = Math.max(1, Math.hypot(dx, dy));
-      const spring = (dist - desired) * 0.015 * (0.4 + link.score);
-      const fx = (dx / dist) * spring;
-      const fy = (dy / dist) * spring;
-      vxs[link.a]! += fx;
-      vys[link.a]! += fy;
-      vxs[link.b]! -= fx;
-      vys[link.b]! -= fy;
-    }
-
-    for (let i = 0; i < count; i += 1) {
-      vxs[i]! += (cx - xs[i]!) * 0.008;
-      vys[i]! += (cy - ys[i]!) * 0.008;
-      xs[i]! += Math.max(-24, Math.min(24, vxs[i]!)) * cooling;
-      ys[i]! += Math.max(-24, Math.min(24, vys[i]!)) * cooling;
-      vxs[i]! *= 0.82;
-      vys[i]! *= 0.82;
-      xs[i] = Math.max(MIN_MARGIN, Math.min(safeWidth - MIN_MARGIN, xs[i]!));
-      ys[i] = Math.max(MIN_MARGIN, Math.min(safeHeight - MIN_MARGIN, ys[i]!));
-    }
-  }
-
-  nodes.forEach((node, index) => {
-    positions.set(node.id, { x: xs[index]!, y: ys[index]! });
-  });
   return positions;
 }
 
@@ -568,6 +501,8 @@ export function mountForceGraph(
   let positions = new Map<string, GraphPoint>();
   let cssWidth = 0;
   let cssHeight = 0;
+  let layoutSource: ForceGraphLayoutStats["source"] = "computed";
+  let computeCalls = 0;
   let transform: ViewTransform = { scale: 1, tx: 0, ty: 0 };
   let destroyed = false;
   let labelColor = resolveGraphLabelColor(canvas);
@@ -610,10 +545,63 @@ export function mountForceGraph(
     }
   }
 
+  /**
+   * A cached layout is usable only when the canonical canvas is valid and every
+   * rendered node has a finite coordinate. Anything less falls back to the
+   * client-side force layout.
+   */
+  function hasCompleteCachedLayout(): boolean {
+    const initial = options.initialPositions;
+    const size = options.layoutSize;
+    if (!initial || initial.size === 0 || options.nodes.length === 0) {
+      return false;
+    }
+    if (
+      !size ||
+      !Number.isFinite(size.width) ||
+      size.width <= 0 ||
+      !Number.isFinite(size.height) ||
+      size.height <= 0
+    ) {
+      return false;
+    }
+    for (const node of options.nodes) {
+      const point = initial.get(node.id);
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** O(N) linear map from the canonical canvas to the current CSS size. */
+  function mapCachedPositions(): Map<string, GraphPoint> {
+    const initial = options.initialPositions!;
+    const size = options.layoutSize!;
+    const usableWidth = Math.max(1, cssWidth - 2 * MIN_MARGIN);
+    const usableHeight = Math.max(1, cssHeight - 2 * MIN_MARGIN);
+    const mapped = new Map<string, GraphPoint>();
+    for (const node of options.nodes) {
+      const point = initial.get(node.id)!;
+      mapped.set(node.id, {
+        x: MIN_MARGIN + (point.x / size.width) * usableWidth,
+        y: MIN_MARGIN + (point.y / size.height) * usableHeight,
+      });
+    }
+    return mapped;
+  }
+
   function relayout(width = cssWidth, height = cssHeight): void {
     cssWidth = Number.isFinite(width) && width > 0 ? width : 600;
     cssHeight = Number.isFinite(height) && height > 0 ? height : 400;
-    positions = computeForceLayout(options.nodes, options.edges, cssWidth, cssHeight);
+    if (hasCompleteCachedLayout()) {
+      positions = mapCachedPositions();
+      layoutSource = "cached";
+    } else {
+      positions = computeForceLayout(options.nodes, options.edges, cssWidth, cssHeight);
+      computeCalls += 1;
+      layoutSource = "computed";
+    }
     refreshDerived();
   }
 
@@ -1165,17 +1153,25 @@ export function mountForceGraph(
     window.addEventListener("resize", onWindowResize);
   }
 
-  layoutKey = JSON.stringify([options.nodes.map((node) => node.id), options.edges.map((edge) => [edge.from, edge.to, edge.score])]);
+  function layoutIdentity(): string {
+    return JSON.stringify([
+      options.nodes.map((node) => node.id),
+      options.edges.map((edge) => [edge.from, edge.to, edge.score]),
+      options.layoutVersion ?? 0,
+      options.initialPositions ? 1 : 0,
+      options.layoutSize?.width ?? 0,
+      options.layoutSize?.height ?? 0,
+    ]);
+  }
+
+  layoutKey = layoutIdentity();
   resize();
 
   return {
     update(next) {
       const previousKey = layoutKey;
       options = { ...options, ...next };
-      const nextKey = JSON.stringify([
-        options.nodes.map((node) => node.id),
-        options.edges.map((edge) => [edge.from, edge.to, edge.score]),
-      ]);
+      const nextKey = layoutIdentity();
       if (nextKey !== previousKey) {
         layoutKey = nextKey;
         relayout();
@@ -1203,6 +1199,9 @@ export function mountForceGraph(
     nodePosition(id) {
       const point = positions.get(id);
       return point ? toScreen(point) : null;
+    },
+    layoutStats() {
+      return { source: layoutSource, computeCalls };
     },
     destroy() {
       destroyed = true;
