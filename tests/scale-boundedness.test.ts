@@ -663,11 +663,17 @@ describe("O-9 compact explore service e2e", () => {
         nodes: unknown[];
         edges: unknown[];
         degraded?: boolean;
+        layout?: { version: number; algoVersion: number; cached: boolean; coords: number[] };
       };
 
       expect(compact.format).toBe("compact");
       expect(compact.nodes).toHaveLength(200);
       expect(compact.edges).toHaveLength(300);
+      // O-10/B2: compact is budgeted after encoding, so the 400 layout
+      // coordinates must survive alongside the 200/300 tuple payload.
+      expect(compact.layout).toBeDefined();
+      expect(compact.layout!.algoVersion).toBe(1);
+      expect(compact.layout!.coords).toHaveLength(400);
       expect(compact.degraded).not.toBe(true);
       expect(countJsonNodes(compact)).toBeLessThan(3200);
       expectHostBoundedOutput("o9-compact-e2e", compact, {

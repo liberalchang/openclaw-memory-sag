@@ -3,10 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Check } from "typebox/value";
 import { contract } from "../src/contract.js";
 import { ensureLibrarySchema } from "../src/library/schema.js";
+import { reconcileLibraryExploreGraph } from "../src/library/explore-store.js";
 import { LibraryStorage } from "../src/library/storage.js";
 import { createMemorySagService, type MemorySagService } from "../src/service.js";
 import {
@@ -32,6 +33,7 @@ import {
 } from "../src/explore/store.js";
 import { ensureStateSchema } from "../src/storage/state-schema.js";
 import { buildPageGraphFixture, seedPageGraph } from "./helpers/page-graph.js";
+import { seedExploreSummaries } from "./helpers/synthetic-scale.js";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 
@@ -250,31 +252,200 @@ describe("O-10 Vault reconcile preheat and version invalidation", () => {
   });
 });
 
-describe("O-10 layout cache LRU cap", () => {
+describe("O-10 layout cache LRU ordering", () => {
+  const nodes: CanonicalLayoutNode[] = [
+    { id: "a", degree: 1 },
+    { id: "b", degree: 1 },
+  ];
+  const edges: CanonicalLayoutEdge[] = [{ from: "a", to: "b", score: 0.9 }];
+
+  function viewKeyFor(index: number): string {
+    return buildExploreLayoutViewKey({
+      scope: "vault",
+      level: "nodes",
+      offset: index,
+      limit: 10,
+      minScore: 0.05,
+    });
+  }
+
+  function seed(db: DatabaseSync, index: number): void {
+    resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey: viewKeyFor(index), graphVersion: 1, nodes, edges },
+    });
+  }
+
+  function storedKeys(db: DatabaseSync): string[] {
+    return (
+      db
+        .prepare(
+          "SELECT view_key AS k FROM explore_layout_cache_v1 ORDER BY last_used_ms ASC, rowid ASC",
+        )
+        .all() as Array<{ k: string }>
+    ).map((row) => row.k);
+  }
+
   it(`keeps at most ${MAX_LAYOUT_CACHE_ENTRIES} rows for 80 distinct views`, () => {
     const db = new DatabaseSync(":memory:");
     cleanups.push(() => db.close());
     ensureStateSchema(db);
-    const nodes: CanonicalLayoutNode[] = [
-      { id: "a", degree: 1 },
-      { id: "b", degree: 1 },
-    ];
-    const edges: CanonicalLayoutEdge[] = [{ from: "a", to: "b", score: 0.9 }];
     for (let index = 0; index < 80; index += 1) {
-      const viewKey = buildExploreLayoutViewKey({
-        scope: "vault",
-        level: "nodes",
-        offset: index,
-        limit: 10,
-        minScore: 0.05,
-      });
-      resolveExploreLayout(db, {
-        kind: "explore",
-        partition: "private",
-        request: { viewKey, graphVersion: 1, nodes, edges },
-      });
+      seed(db, index);
     }
     expect(rowCount(db, "explore_layout_cache_v1")).toBe(MAX_LAYOUT_CACHE_ENTRIES);
+  });
+
+  it("evicts the least-recently-used row, not the slowest or fastest", () => {
+    const db = new DatabaseSync(":memory:");
+    cleanups.push(() => db.close());
+    ensureStateSchema(db);
+    let now = 1_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      for (let index = 0; index < 65; index += 1) {
+        now = 1_000 + index;
+        seed(db, index);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    const keys = storedKeys(db);
+    expect(keys).toHaveLength(MAX_LAYOUT_CACHE_ENTRIES);
+    // The first-written (oldest) view is evicted; the newest write survives.
+    expect(keys).not.toContain(viewKeyFor(0));
+    expect(keys).toContain(viewKeyFor(64));
+    expect(keys[0]).toBe(viewKeyFor(1));
+    expect(keys[keys.length - 1]).toBe(viewKeyFor(64));
+    // Stored ordering is a wall-clock timestamp, not a duration.
+    const newest = db
+      .prepare(
+        "SELECT last_used_ms AS ms FROM explore_layout_cache_v1 WHERE partition = ? AND view_key = ?",
+      )
+      .get("private", viewKeyFor(64)) as { ms: number };
+    expect(newest.ms).toBe(1_064);
+  });
+
+  it("refreshes the timestamp on a hit so a recently used row survives inserts", () => {
+    const db = new DatabaseSync(":memory:");
+    cleanups.push(() => db.close());
+    ensureStateSchema(db);
+    let now = 1_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      for (let index = 0; index < 65; index += 1) {
+        now = 1_000 + index;
+        seed(db, index);
+      }
+      // Reuse view 5 at a much later time; it must beat older rows in the LRU.
+      now = 2_000;
+      const hit = resolveExploreLayout(db, {
+        kind: "explore",
+        partition: "private",
+        request: { viewKey: viewKeyFor(5), graphVersion: 1, nodes, edges },
+      });
+      expect(hit.cached).toBe(true);
+      // A new write after the touch evicts view 1 (oldest), not view 5.
+      now = 2_001;
+      seed(db, 65);
+    } finally {
+      clock.mockRestore();
+    }
+    const keys = storedKeys(db);
+    expect(keys).toHaveLength(MAX_LAYOUT_CACHE_ENTRIES);
+    expect(keys).not.toContain(viewKeyFor(1));
+    expect(keys).toContain(viewKeyFor(5));
+    expect(keys).toContain(viewKeyFor(65));
+    const touched = db
+      .prepare(
+        "SELECT last_used_ms AS ms FROM explore_layout_cache_v1 WHERE partition = ? AND view_key = ?",
+      )
+      .get("private", viewKeyFor(5)) as { ms: number };
+    expect(touched.ms).toBe(2_000);
+  });
+});
+
+describe("O-10 cache hit validation", () => {
+  const nodes: CanonicalLayoutNode[] = [
+    { id: "a", degree: 1 },
+    { id: "b", degree: 1 },
+  ];
+  const edges: CanonicalLayoutEdge[] = [{ from: "a", to: "b", score: 0.9 }];
+  const viewKey = buildExploreLayoutViewKey({
+    scope: "vault",
+    level: "nodes",
+    offset: 0,
+    limit: 10,
+    minScore: 0.05,
+  });
+
+  function freshDb(): DatabaseSync {
+    const db = new DatabaseSync(":memory:");
+    cleanups.push(() => db.close());
+    ensureStateSchema(db);
+    return db;
+  }
+
+  it("misses when a requested node id is absent from positions_json", () => {
+    const db = freshDb();
+    resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey, graphVersion: 1, nodes, edges },
+    });
+    const replaced = resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: {
+        viewKey,
+        graphVersion: 1,
+        nodes: [nodes[0]!, { id: "c", degree: 1 }],
+        edges,
+      },
+    });
+    expect(replaced.cached).toBe(false);
+  });
+
+  it("misses when aux_version does not match", () => {
+    const db = freshDb();
+    resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey, graphVersion: 1, auxVersion: 0, nodes, edges },
+    });
+    const wrongAux = resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey, graphVersion: 1, auxVersion: 1, nodes, edges },
+    });
+    expect(wrongAux.cached).toBe(false);
+  });
+
+  it("keeps serving the old graph_version while the projection is stale", () => {
+    const db = freshDb();
+    resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey, graphVersion: 2, nodes, edges },
+    });
+    // A stale read still reports the old graph_version; the layout bound to it
+    // keeps hitting until a reconcile deletes superseded rows.
+    db.prepare(
+      "INSERT INTO explore_graph_meta_v1 (partition, graph_version) VALUES ('private', 3)",
+    ).run();
+    const stale = resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey, graphVersion: 2, nodes, edges },
+    });
+    expect(stale.cached).toBe(true);
+    const fresh = resolveExploreLayout(db, {
+      kind: "explore",
+      partition: "private",
+      request: { viewKey, graphVersion: 3, nodes, edges },
+    });
+    expect(fresh.cached).toBe(false);
   });
 });
 
@@ -547,6 +718,194 @@ describe("O-10 explore service end-to-end", () => {
         expect(stale).toBe(0);
       } finally {
         verifyDb.close();
+      }
+    },
+    60_000,
+  );
+});
+
+describe("O-10 graph_indexing omits layout", () => {
+  it(
+    "returns no layout while a >2000-record store is still indexing",
+    async () => {
+      const dir = tempDir("sag-o10-cold-");
+      const stateDir = path.join(dir, "state");
+      const workspaceDir = path.join(dir, "workspace");
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(workspaceDir, { recursive: true });
+      const service = makeService(stateDir);
+      cleanups.push(() => service.dispose());
+      const tool = toolContext(workspaceDir);
+
+      await call(
+        service,
+        "save_page",
+        { requestId: randomUUID(), type: "concept", title: "Bootstrap", body: "bootstrap" },
+        tool,
+      );
+      const status = await call(service, "status", {}, adminContext);
+      const stateDbPath = path.join(
+        stateDir,
+        "memory-sag",
+        "stores",
+        status.vaultId!,
+        "state.sqlite",
+      );
+      // Settle the sync + live-watch flush, then make the projection document
+      // model with 2001 summaries and no built graph.
+      await call(service, "recent", { limit: 1 }, adminContext);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await call(service, "recent", { limit: 1 }, adminContext);
+      const db = new DatabaseSync(stateDbPath);
+      try {
+        db.exec("DELETE FROM vault_indexed_records");
+        db.exec("DELETE FROM explore_summaries");
+        db.exec("DELETE FROM explore_graph_meta_v1");
+      } finally {
+        db.close();
+      }
+      seedExploreSummaries(
+        stateDbPath,
+        "private",
+        Array.from({ length: 2001 }, (_, index) => ({
+          id: `cold-${String(index).padStart(5, "0")}`,
+          sourceKind: "vault" as const,
+          title: `Cold record ${index}`,
+          terms: [{ term: `coldterm${index % 5}`, weight: 1 }],
+        })),
+      );
+
+      const res = await call(
+        service,
+        "explore",
+        { scope: "vault", format: "compact", limit: 200 },
+        tool,
+      );
+      expect(res.degraded).toBe(true);
+      expect(res.degradedReason).toBe("graph_indexing");
+      expect(res.layout).toBeUndefined();
+      expect(Check(contract.operations.explore.output, res)).toBe(true);
+    },
+    60_000,
+  );
+});
+
+describe("O-10 service-level Library ACL isolation", () => {
+  function seedLibrary(stateDbDir: string): string {
+    const libraryRoot = path.join(stateDbDir, "memory-sag", "library");
+    mkdirSync(libraryRoot, { recursive: true });
+    const dbPath = path.join(libraryRoot, "library.sqlite");
+    const db = new DatabaseSync(dbPath);
+    try {
+      ensureLibrarySchema(db);
+      const insFile = db.prepare(
+        `INSERT OR REPLACE INTO library_files
+          (file_id, origin, root_id, rel_path, abs_path, filename, media_type, format,
+           size_bytes, mtime_ms, sha256, stores_json, agents_json, parse_status, dirty,
+           updated_ms, recent_at)
+         VALUES (?, 'upload', '', ?, ?, ?, 'text/plain', 'text', 10, ?, ?, '[]', ?, 'ready', 0, ?, ?)`,
+      );
+      const insSummary = db.prepare(
+        `INSERT OR REPLACE INTO library_explore_summaries
+          (file_id, title, summary_json, source_hash, updated_ms)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      const hash = "b".repeat(64);
+      const rows = [
+        { id: "visible-1", agents: ["agent-1"], terms: ["shared", "alpha"] },
+        { id: "visible-2", agents: ["agent-1"], terms: ["shared", "beta"] },
+        { id: "hidden-1", agents: ["agent-2"], terms: ["other", "gamma"] },
+        { id: "hidden-2", agents: ["agent-2"], terms: ["other", "delta"] },
+      ];
+      for (const row of rows) {
+        insFile.run(
+          row.id,
+          `${row.id}.txt`,
+          `/uploads/${row.id}.txt`,
+          `${row.id}.txt`,
+          1_760_000_000_000,
+          hash,
+          JSON.stringify(row.agents),
+          1_760_000_000_000,
+          "2026-12-05T12:00:00.000Z",
+        );
+        insSummary.run(
+          row.id,
+          `File ${row.id}`,
+          JSON.stringify(row.terms.map((term) => ({ term, weight: 1 }))),
+          hash,
+          1_760_000_000_000,
+        );
+      }
+      reconcileLibraryExploreGraph(db);
+    } finally {
+      db.close();
+    }
+    return dbPath;
+  }
+
+  it(
+    "keeps a visible caller's coordinates stable when hidden files change",
+    async () => {
+      const dir = tempDir("sag-o10-acl-e2e-");
+      const stateDir = path.join(dir, "state");
+      const workspaceDir = path.join(dir, "workspace");
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(workspaceDir, { recursive: true });
+      const libraryDbPath = seedLibrary(stateDir);
+      const service = makeService(stateDir);
+      cleanups.push(() => service.dispose());
+
+      const agentOne = toolContext(workspaceDir);
+      agentOne.tool!.agentId = "agent-1";
+      agentOne.tool!.sessionKey = "priv:agent-1";
+      const agentTwo = toolContext(workspaceDir);
+      agentTwo.tool!.agentId = "agent-2";
+      agentTwo.tool!.sessionKey = "priv:agent-2";
+
+      const request = { scope: "library" as const, format: "compact" as const, limit: 200 };
+      const first = await call(service, "explore", request, agentOne);
+      expect(first.nodes.length).toBe(2);
+      expect(first.layout.coords).toHaveLength(4);
+
+      // Change only the hidden files and rebuild the Library graph.
+      const db = new DatabaseSync(libraryDbPath);
+      try {
+        db.prepare(
+          "UPDATE library_explore_summaries SET summary_json = ? WHERE file_id = ?",
+        ).run(JSON.stringify([{ term: "mutated", weight: 1 }]), "hidden-1");
+        reconcileLibraryExploreGraph(db);
+      } finally {
+        db.close();
+      }
+
+      const second = await call(service, "explore", request, agentOne);
+      expect(second.nodes.length).toBe(2);
+      expect(second.layout.coords).toEqual(first.layout.coords);
+
+      const other = await call(service, "explore", request, agentTwo);
+      expect(other.nodes.map((node: unknown[]) => node[0]).sort()).toEqual([
+        "hidden-1",
+        "hidden-2",
+      ]);
+      expect(other.layout.coords).not.toEqual(first.layout.coords);
+
+      const keysDb = new DatabaseSync(libraryDbPath);
+      try {
+        const keys = (
+          keysDb
+            .prepare("SELECT view_key AS k FROM library_explore_layout_cache_v1 ORDER BY view_key")
+            .all() as Array<{ k: string }>
+        ).map((row) => row.k);
+        // Each caller's visible subgraph is cached under its own ACL hash.
+        expect(keys.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(keys).size).toBe(keys.length);
+        for (const key of keys) {
+          expect(key.startsWith("l:")).toBe(true);
+          expect(key).toMatch(/^l:[0-9a-f]{16}:/);
+        }
+      } finally {
+        keysDb.close();
       }
     },
     60_000,
