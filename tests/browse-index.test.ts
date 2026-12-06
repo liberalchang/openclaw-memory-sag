@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import {
   type MemorySagService,
 } from "../src/service.js";
 import {
+  hasBrowseExpiryDue,
   listEvidenceAnchorsByRecordIds,
   queryVaultBrowseRecords,
   syncVaultBrowseIndex,
@@ -219,6 +220,74 @@ describe("Vault browse projection backfill and batched anchors", () => {
     }
   }, 30_000);
 
+  it("backfills a non-null valid_from_ms for a legacy claim on upgrade", async () => {
+    const dir = tempDir();
+    const storeDir = path.join(dir, "store");
+    const stateDbPath = path.join(storeDir, "state.sqlite");
+    const vaultDir = path.join(storeDir, "vault");
+    mkdirSync(storeDir, { recursive: true });
+    mkdirSync(vaultDir, { recursive: true });
+
+    const sha = writeArtifact(vaultDir);
+    const validFrom = "2020-01-01T00:00:00.000Z";
+    writeRecordFile(
+      vaultDir,
+      "claims/c-legacy.md",
+      claimFrontmatter("c-legacy", { sha, validFrom }),
+      "legacy claim body",
+    );
+    const parsed = parseMarkdownRecord(
+      readFileSync(path.join(vaultDir, PARTITION, "claims/c-legacy.md"), "utf8"),
+      "claims/c-legacy.md",
+    );
+
+    // Legacy v2 store: the FTS diff is empty, so only the independent browse sync can
+    // materialize the projection row (and therefore its temporal columns).
+    const legacy = openVerifiedDatabase(stateDbPath);
+    ensureDatabaseSchema(legacy, STATE_SCHEMA);
+    legacy
+      .prepare(
+        `INSERT INTO vault_indexed_records (
+          partition, record_id, path, kind, record_type, lifecycle, source_hash, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        PARTITION,
+        parsed.id,
+        parsed.path,
+        parsed.kind,
+        parsed.type,
+        parsed.lifecycle,
+        parsed.hash,
+        parsed.metadata.updated_at,
+      );
+    legacy.close();
+
+    const host = new StorageHost({
+      storeKey: "default",
+      vaultId: "default-1",
+      storeDir,
+      stateDbPath,
+      vaultDir,
+    });
+    try {
+      const access = privateAccess();
+      await host.syncIndex(access);
+      const rows = host.db
+        .prepare("SELECT * FROM vault_browse_index_v1 WHERE partition = ?")
+        .all(PARTITION) as Array<Record<string, unknown>>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.record_id).toBe("c-legacy");
+      expect(rows[0]!.valid_from_ms).toBe(Date.parse(validFrom));
+      // A past valid_from is inside the window at sync time, so the record is active-eligible.
+      expect(rows[0]!.eligible_active).toBe(1);
+      expect(rows[0]!.valid_until_ms).toBeNull();
+      expect(rows[0]!.expires_at_ms).toBeNull();
+    } finally {
+      await host.close();
+    }
+  }, 30_000);
+
   it("returns no rows for an empty recordIds batch and never issues a query", () => {
     let prepared = false;
     const fakeDb = {
@@ -345,6 +414,200 @@ describe("Vault browse projection backfill and batched anchors", () => {
 });
 
 // ===========================================================================
+// Freshness triggers: partition dir stamp, temporal expiry, valid_from activation
+// ===========================================================================
+
+describe("browse projection freshness triggers", () => {
+  it("reflects externally written and deleted files through the partition directory stamp", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-05T00:00:00.000Z"));
+      const dir = tempDir();
+      const storeDir = path.join(dir, "store");
+      const stateDbPath = path.join(storeDir, "state.sqlite");
+      const vaultDir = path.join(storeDir, "vault");
+      mkdirSync(storeDir, { recursive: true });
+      mkdirSync(vaultDir, { recursive: true });
+      const sha = writeArtifact(vaultDir);
+      writeRecordFile(
+        vaultDir,
+        "claims/c-one.md",
+        claimFrontmatter("c-one", { sha, tags: ["alpha"] }),
+        "one body",
+      );
+
+      const host = new StorageHost({
+        storeKey: "default",
+        vaultId: "default-1",
+        storeDir,
+        stateDbPath,
+        vaultDir,
+      });
+      try {
+        const access = privateAccess();
+        await host.syncIndex(access);
+        expect((await host.browseRecords(access, { offset: 0, limit: 50 })).total).toBe(1);
+
+        // No host.syncIndex: only the changed partition directory stamp can pull the new
+        // file into the projection. Timers are faked so the 150ms live-watch debounce cannot
+        // be what marks the partition dirty.
+        writeRecordFile(
+          vaultDir,
+          "claims/c-two.md",
+          claimFrontmatter("c-two", { sha, tags: ["beta"] }),
+          "two body",
+        );
+        const afterAdd = await host.browseRecords(access, { offset: 0, limit: 50 });
+        expect(afterAdd.total).toBe(2);
+        expect(afterAdd.records.map((r) => r.id).sort()).toEqual(["c-one", "c-two"]);
+
+        unlinkSync(path.join(vaultDir, PARTITION, "claims/c-one.md"));
+        const afterDelete = await host.browseRecords(access, { offset: 0, limit: 50 });
+        expect(afterDelete.total).toBe(1);
+        expect(afterDelete.records.map((r) => r.id)).toEqual(["c-two"]);
+      } finally {
+        await host.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
+  it("recomputes the projection when an active record expires, pruning dependents", async () => {
+    const t0 = new Date("2026-12-05T00:00:00.000Z").getTime();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(t0);
+      const dir = tempDir();
+      const storeDir = path.join(dir, "store");
+      const stateDbPath = path.join(storeDir, "state.sqlite");
+      const vaultDir = path.join(storeDir, "vault");
+      mkdirSync(storeDir, { recursive: true });
+      mkdirSync(vaultDir, { recursive: true });
+      const sha = writeArtifact(vaultDir);
+      const expiresAt = new Date(t0 + 60_000).toISOString();
+      writeRecordFile(
+        vaultDir,
+        "claims/c-target.md",
+        claimFrontmatter("c-target", { sha, tags: ["alpha"], expiresAt }),
+        "target body",
+      );
+      writeRecordFile(
+        vaultDir,
+        "claims/c-dep.md",
+        claimFrontmatter("c-dep", { sha, tags: ["alpha"], dependencies: ["c-target"] }),
+        "dependent body",
+      );
+
+      const host = new StorageHost({
+        storeKey: "default",
+        vaultId: "default-1",
+        storeDir,
+        stateDbPath,
+        vaultDir,
+      });
+      try {
+        const access = privateAccess();
+        await host.syncIndex(access);
+        expect((await host.browseRecords(access, { offset: 0, limit: 50 })).total).toBe(2);
+
+        vi.setSystemTime(t0 + 120_000);
+        // `c-target`'s expiry alone is hidden by the pool temporal filter; `c-dep` only
+        // disappears after `hasBrowseExpiryDue` forces the rebuild + transitive pruning.
+        const after = await host.browseRecords(access, { offset: 0, limit: 50 });
+        expect(after.total).toBe(0);
+        expect(after.records).toHaveLength(0);
+        const recent = await host.listRecentRecords(access, { offset: 0, limit: 50 });
+        expect(recent.total).toBe(0);
+        expect(recent.items).toHaveLength(0);
+      } finally {
+        await host.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
+  it("activates a future valid_from record once its window opens instead of returning total 0", async () => {
+    const t0 = new Date("2026-12-05T00:00:00.000Z").getTime();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(t0);
+      const dir = tempDir();
+      const storeDir = path.join(dir, "store");
+      const stateDbPath = path.join(storeDir, "state.sqlite");
+      const vaultDir = path.join(storeDir, "vault");
+      mkdirSync(storeDir, { recursive: true });
+      mkdirSync(vaultDir, { recursive: true });
+      const sha = writeArtifact(vaultDir);
+      const validFrom = new Date(t0 + 60_000).toISOString();
+      writeRecordFile(
+        vaultDir,
+        "claims/c-future.md",
+        claimFrontmatter("c-future", { sha, tags: ["alpha"], validFrom }),
+        "future body",
+      );
+
+      const host = new StorageHost({
+        storeKey: "default",
+        vaultId: "default-1",
+        storeDir,
+        stateDbPath,
+        vaultDir,
+      });
+      try {
+        const access = privateAccess();
+        await host.syncIndex(access);
+        // Before valid_from the record is historical-eligible only (`eligible_active = 0`).
+        expect((await host.browseRecords(access, { offset: 0, limit: 50 })).total).toBe(0);
+        expect((await host.listRecentRecords(access, { offset: 0, limit: 50 })).total).toBe(0);
+
+        vi.setSystemTime(t0 + 120_000);
+        // B1: without the `valid_from_ms` activation branch the projection never resyncs and
+        // both surfaces stay at total 0 forever.
+        const after = await host.browseRecords(access, { offset: 0, limit: 50 });
+        expect(after.total).toBe(1);
+        expect(after.records.map((r) => r.id)).toEqual(["c-future"]);
+        const recent = await host.listRecentRecords(access, { offset: 0, limit: 50 });
+        expect(recent.total).toBe(1);
+        expect(recent.items.map((item) => item.id)).toEqual(["c-future"]);
+      } finally {
+        await host.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
+  it("keeps hasBrowseExpiryDue bounded on a 10k-row projection", () => {
+    const dir = tempDir();
+    const stateDbPath = path.join(dir, "state.sqlite");
+    const records = buildSyntheticLoadedRecords(10_000);
+    seedVaultBrowseProjection(stateDbPath, PARTITION, records);
+
+    const db = openVerifiedDatabase(stateDbPath);
+    try {
+      ensureStateSchema(db);
+      const now = Date.now();
+      const iterations = 200;
+      const start = performance.now();
+      for (let i = 0; i < iterations; i += 1) {
+        expect(hasBrowseExpiryDue(db, PARTITION, now)).toBe(false);
+      }
+      const elapsedMs = performance.now() - start;
+      console.log(
+        `hasBrowseExpiryDue@10k x${iterations}: ${elapsedMs.toFixed(2)}ms ` +
+          `(${(elapsedMs / iterations).toFixed(3)}ms/call)`,
+      );
+      // Guards the hot path: a full 10k scan per read would blow well past this.
+      expect(elapsedMs / iterations).toBeLessThan(5);
+    } finally {
+      db.close();
+    }
+  }, 60_000);
+});
+
+// ===========================================================================
 // O-7: SQL Browse parity with VaultStorage.records, 1200-row boundary, anchors
 // ===========================================================================
 
@@ -391,6 +654,8 @@ function claimFrontmatter(
     lifecycle?: string;
     supersededBy?: string;
     expiresAt?: string;
+    validFrom?: string;
+    dependencies?: string[];
     tags?: string[];
     aliases?: string[];
     sha: string;
@@ -403,6 +668,10 @@ function claimFrontmatter(
     `assertion_origin: ${options.origin ?? "source"}`,
     "attribution: synthetic",
     ...(options.supersededBy ? [`superseded_by: ${options.supersededBy}`] : []),
+    ...(options.validFrom ? [`valid_from: "${options.validFrom}"`] : []),
+    ...(options.dependencies?.length
+      ? ["dependencies:", ...options.dependencies.map((d) => `  - ${d}`)]
+      : []),
     ...(options.expiresAt ? [`expires_at: "${options.expiresAt}"`] : []),
     ...(options.tags?.length ? ["tags:", ...options.tags.map((t) => `  - ${t}`)] : []),
     ...(options.aliases?.length ? ["aliases:", ...options.aliases.map((a) => `  - ${a}`)] : []),
@@ -443,6 +712,15 @@ async function buildMixedVault(): Promise<{
     [
       ...commonFrontmatter("p-concept", "page", "Concept Beta"),
       "type: concept",
+      "merged_from:",
+      "  - id: p-merged",
+      "    request_id: 123e4567-e89b-12d3-a456-426614174000",
+      '    at: "2026-12-05T00:00:00.000Z"',
+      "    added:",
+      "      aliases: []",
+      "      tags: []",
+      "      fields: []",
+      "      evidence: []",
       "tags:",
       "  - alpha",
       "  - beta",
@@ -494,6 +772,16 @@ async function buildMixedVault(): Promise<{
       sha,
     }),
     "decisionbody",
+  );
+  writeRecordFile(
+    vaultDir,
+    "claims/c-valid.md",
+    claimFrontmatter("c-valid", {
+      tags: ["gamma"],
+      validFrom: "2020-01-01T00:00:00.000Z",
+      sha,
+    }),
+    "validbody",
   );
   writeRecordFile(
     vaultDir,
@@ -568,7 +856,11 @@ describe("browse projection parity with VaultStorage.records", () => {
       ];
 
       for (const query of queries) {
-        const input = { ...query, offset: (query.offset as number) ?? 0, limit: 1000 };
+        const input = {
+          ...query,
+          offset: (query.offset as number) ?? 0,
+          limit: (query.limit as number) ?? 1000,
+        };
         const vaultRes = await host.vault.records(access, input);
         const browseRes = await host.browseRecords(access, input);
         const expected = buildRecordsListOutput(vaultRes.records, [], {
@@ -584,6 +876,13 @@ describe("browse projection parity with VaultStorage.records", () => {
           issues: browseRes.issues,
         });
         expect(actual, JSON.stringify(query)).toEqual(expected);
+        if (query.limit === 2) {
+          // The `{ offset: 1, limit: 2 }` matrix entry must actually truncate the page and
+          // surface a non-null continuation, not be overridden to `limit: 1000`.
+          expect(actual.records).toHaveLength(2);
+          expect(actual.offset).toBe(1);
+          expect(actual.nextOffset).toBe(3);
+        }
       }
     } finally {
       await host.close();
@@ -596,7 +895,7 @@ describe("browse projection parity with VaultStorage.records", () => {
       const all = await host.browseRecords(access, { offset: 0, limit: 1000 });
       // page `atom` → annotation; person → entity; media → media; concept pages → concept;
       // claims → annotation; relationships → concept.
-      expect(all.facets.primitives.annotation).toBe(4);
+      expect(all.facets.primitives.annotation).toBe(5);
       expect(all.facets.primitives.entity).toBe(1);
       expect(all.facets.primitives.media).toBe(1);
       expect(all.facets.primitives.concept).toBe(2);
@@ -609,7 +908,7 @@ describe("browse projection parity with VaultStorage.records", () => {
         offset: 0,
         limit: 1000,
       });
-      expect(annotations.total).toBe(4);
+      expect(annotations.total).toBe(5);
       expect(
         annotations.records.every((r) => r.kind === "claim" || r.type === "atom"),
       ).toBe(true);
@@ -622,6 +921,32 @@ describe("browse projection parity with VaultStorage.records", () => {
       // `person` maps to entity; every other page/claim maps elsewhere.
       expect(entities.total).toBe(1);
       expect(entities.records[0]!.id).toBe("p-person");
+    } finally {
+      await host.close();
+    }
+  }, 60_000);
+
+  it("round-trips merged_from and a passed valid_from through the browse projection", async () => {
+    const { host, access } = await buildMixedVault();
+    try {
+      const res = await host.browseRecords(access, { offset: 0, limit: 1000 });
+      // `c-valid` carries a past `valid_from`, so it stays in the active pool and the parity
+      // matrix above exercises the non-null `valid_from_ms` temporal path.
+      expect(res.records.some((r) => r.id === "c-valid")).toBe(true);
+
+      const conceptPage = res.records.find((r) => r.id === "p-concept");
+      expect(conceptPage).toBeDefined();
+      expect(conceptPage!.metadata.merged_from).toEqual([
+        expect.objectContaining({ id: "p-merged" }),
+      ]);
+
+      const output = buildRecordsListOutput([conceptPage!], [], {
+        total: 1,
+        offset: 0,
+        facets: { kinds: {}, origins: {} },
+        issues: [],
+      });
+      expect(output.records[0]!.mergedFrom).toEqual(["p-merged"]);
     } finally {
       await host.close();
     }

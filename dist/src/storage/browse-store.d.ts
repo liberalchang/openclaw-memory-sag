@@ -30,9 +30,15 @@ export type BrowseIndexSyncParams = {
  */
 export declare function syncVaultBrowseIndex(db: DatabaseSync, partition: string, params: BrowseIndexSyncParams): void;
 /**
- * Return true when the browse projection holds an active-eligible record whose temporal
- * window has since closed, meaning `computeEligibleVaultRecords(..., false)` must be
- * recomputed to apply transitive dependency pruning.
+ * Return true when the browse projection may newly admit or prune records as of `nowMs`:
+ * an active-eligible record's temporal window has closed, or a future-effective active record
+ * has reached its `valid_from_ms` since the last sync. In either case
+ * `computeEligibleVaultRecords(..., false)` must be recomputed to apply transitive dependency
+ * pruning.
+ *
+ * The `valid_from_ms` branch is gated on `valid_from_ms > synced_ms` so a record that stays
+ * ineligible after activation (for example, because its dependency is still missing) does not
+ * force a projection rebuild on every read.
  */
 export declare function hasBrowseExpiryDue(db: DatabaseSync, partition: string, nowMs: number): boolean;
 export type VaultRecentRow = {

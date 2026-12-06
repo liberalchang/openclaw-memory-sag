@@ -180,8 +180,9 @@ function buildBrowseIndexRow(record: LoadedRecord, eligibleActive: number): Brow
     path: record.path,
     assertionOrigin: metadata.assertion_origin ?? "",
     claimKind: metadata.claim_kind ?? "",
-    updatedAt: metadata.updated_at,
-    recordedAt: metadata.recorded_at,
+    // Legacy/migrated rows may lack timestamps; the projection columns are STRICT NOT NULL TEXT.
+    updatedAt: typeof metadata.updated_at === "string" ? metadata.updated_at : "",
+    recordedAt: typeof metadata.recorded_at === "string" ? metadata.recorded_at : "",
     occurredAt: metadata.occurred_at ?? "",
     dueAt: metadata.due_at ?? "",
     validFromMs: parseMs(metadata.valid_from),
@@ -349,22 +350,56 @@ export function syncVaultBrowseIndex(
 }
 
 /**
- * Return true when the browse projection holds an active-eligible record whose temporal
- * window has since closed, meaning `computeEligibleVaultRecords(..., false)` must be
- * recomputed to apply transitive dependency pruning.
+ * Return true when the browse projection may newly admit or prune records as of `nowMs`:
+ * an active-eligible record's temporal window has closed, or a future-effective active record
+ * has reached its `valid_from_ms` since the last sync. In either case
+ * `computeEligibleVaultRecords(..., false)` must be recomputed to apply transitive dependency
+ * pruning.
+ *
+ * The `valid_from_ms` branch is gated on `valid_from_ms > synced_ms` so a record that stays
+ * ineligible after activation (for example, because its dependency is still missing) does not
+ * force a projection rebuild on every read.
  */
 export function hasBrowseExpiryDue(db: DatabaseSync, partition: string, nowMs: number): boolean {
-  const row = db
+  // Each predicate hits its own partial index (see `ensureBrowseIndexSchema`).
+  const validUntilDue = db
     .prepare(
       `SELECT 1 AS due
        FROM vault_browse_index_v1
        WHERE partition = ? AND eligible_active = 1
-         AND ((valid_until_ms IS NOT NULL AND valid_until_ms <= ?)
-           OR (expires_at_ms IS NOT NULL AND expires_at_ms <= ?))
+         AND valid_until_ms IS NOT NULL AND valid_until_ms <= ?
        LIMIT 1`,
     )
-    .get(partition, nowMs, nowMs) as { due?: number } | undefined;
-  return row?.due === 1;
+    .get(partition, nowMs) as { due?: number } | undefined;
+  if (validUntilDue?.due === 1) {
+    return true;
+  }
+  const expiresDue = db
+    .prepare(
+      `SELECT 1 AS due
+       FROM vault_browse_index_v1
+       WHERE partition = ? AND eligible_active = 1
+         AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?
+       LIMIT 1`,
+    )
+    .get(partition, nowMs) as { due?: number } | undefined;
+  if (expiresDue?.due === 1) {
+    return true;
+  }
+  const activation = db
+    .prepare(
+      `SELECT 1 AS due
+       FROM vault_browse_index_v1 b
+       LEFT JOIN vault_browse_meta_v1 m ON m.partition = b.partition
+       WHERE b.partition = ? AND b.eligible_active = 0 AND b.lifecycle = 'active'
+         AND b.valid_from_ms IS NOT NULL AND b.valid_from_ms <= ?
+         AND b.valid_from_ms > COALESCE(m.synced_ms, 0)
+         AND (b.valid_until_ms IS NULL OR b.valid_until_ms > ?)
+         AND (b.expires_at_ms IS NULL OR b.expires_at_ms > ?)
+       LIMIT 1`,
+    )
+    .get(partition, nowMs, nowMs, nowMs) as { due?: number } | undefined;
+  return activation?.due === 1;
 }
 
 // ===========================================================================
@@ -451,7 +486,7 @@ export function queryVaultRecentRecords(
     : 0;
 
   const beforeAt = input.beforeAt;
-  if (!beforeAt) {
+  if (beforeAt === undefined) {
     const rows = db
       .prepare(
         `SELECT ${RECENT_COLUMNS} FROM vault_browse_index_v1 b

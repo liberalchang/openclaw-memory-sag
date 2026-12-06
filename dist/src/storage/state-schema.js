@@ -452,6 +452,19 @@ export function ensureBrowseIndexSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_vault_browse_all_recent
       ON vault_browse_index_v1(partition, updated_at DESC, record_id ASC);
 
+    -- Partial indexes backing the hasBrowseExpiryDue hot-path probe.
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_due_valid_until
+      ON vault_browse_index_v1(partition, valid_until_ms)
+      WHERE eligible_active = 1 AND valid_until_ms IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_due_expires_at
+      ON vault_browse_index_v1(partition, expires_at_ms)
+      WHERE eligible_active = 1 AND expires_at_ms IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_vault_browse_activation
+      ON vault_browse_index_v1(partition, valid_from_ms)
+      WHERE eligible_active = 0 AND lifecycle = 'active' AND valid_from_ms IS NOT NULL;
+
     CREATE TABLE IF NOT EXISTS vault_browse_tags_v1 (
       partition TEXT NOT NULL,
       tag TEXT NOT NULL,
