@@ -12,9 +12,19 @@ export type GraphNode = {
   nodeKind?: "node" | "cluster";
   memberCount?: number;
   topTerms?: string[];
+  recordKind?: "page" | "claim" | "library" | "cluster";
+  recordType?: string;
+  claimCount?: number;
 };
 
 export type GraphSharedTerm = { term: string; score: number };
+
+export type GraphEdgeKind =
+  | "shared_claims"
+  | "semantic"
+  | "claim_entity"
+  | "claim_relation"
+  | "shared_pages";
 
 export type GraphEdge = {
   from: string;
@@ -22,6 +32,8 @@ export type GraphEdge = {
   score: number;
   terms: GraphSharedTerm[];
   weight?: number;
+  edgeKind?: GraphEdgeKind;
+  relation?: string;
 };
 
 export type GraphPoint = { x: number; y: number };
@@ -37,6 +49,8 @@ export type ForceGraphOptions = {
   onActivateNode?: (id: string) => void;
   /** Localised source-kind label for the hover tooltip. Falls back to the raw kind. */
   kindLabel?: (kind: GraphNode["sourceKind"]) => string;
+  /** O-4 rich tooltip line (record type + claim count); falls back to `kindLabel`. */
+  describeNode?: (node: GraphNode) => string | null;
 };
 
 export type ForceGraphController = {
@@ -95,6 +109,35 @@ const NODE_COLORS = {
   vault: "#2563eb",
   library: "#15803d",
 } as const;
+
+/** O-4 page colours by ontology record type (light/dark-safe, colour-blind distinct). */
+const PAGE_TYPE_COLORS: Record<string, string> = {
+  person: "#2563eb",
+  company: "#2563eb",
+  project: "#7c3aed",
+  decision: "#0891b2",
+  concept: "#0891b2",
+  note: "#0891b2",
+};
+
+const CLAIM_COLOR = "#d97706";
+
+/** Canvas fill colour for one node, keeping clusters/Library at their legacy colours. */
+export function graphNodeColor(node: GraphNode): string {
+  if (node.recordKind === "claim") {
+    return CLAIM_COLOR;
+  }
+  if (node.sourceKind === "library") {
+    return NODE_COLORS.library;
+  }
+  if (node.nodeKind === "cluster") {
+    return NODE_COLORS.vault;
+  }
+  if (node.recordKind === "page") {
+    return PAGE_TYPE_COLORS[node.recordType ?? ""] ?? NODE_COLORS.vault;
+  }
+  return NODE_COLORS[node.sourceKind] ?? NODE_COLORS.vault;
+}
 
 const MIN_MARGIN = 24;
 
@@ -646,7 +689,10 @@ export function mountForceGraph(
       return;
     }
     tooltipTitle.textContent = node.title;
-    tooltipKind.textContent = options.kindLabel?.(node.sourceKind) ?? node.sourceKind;
+    tooltipKind.textContent =
+      options.describeNode?.(node) ??
+      options.kindLabel?.(node.sourceKind) ??
+      node.sourceKind;
     tip.hidden = false;
   }
 
@@ -740,15 +786,55 @@ export function mountForceGraph(
       const incident = hovered
         ? edge.from === hovered || edge.to === hovered
         : !selected || edge.from === selected || edge.to === selected;
+      const shared = edge.edgeKind === "shared_claims";
       context.beginPath();
       context.moveTo(a.x, a.y);
       context.lineTo(b.x, b.y);
-      context.strokeStyle = incident ? "rgba(100, 116, 139, 0.75)" : "rgba(148, 163, 184, 0.16)";
-      const weightBoost =
-        edge.weight && edge.weight > 1 ? Math.min(3, Math.log2(edge.weight) * 0.5) : 0;
-      context.lineWidth =
-        (1 + Math.max(0, Math.min(1, edge.score)) * 3 + weightBoost) * (incident ? 1 : 0.7);
+      context.setLineDash?.(shared ? [] : [4, 3]);
+      context.globalAlpha = incident ? 1 : shared ? 0.5 : 0.32;
+      context.strokeStyle = shared
+        ? incident
+          ? "rgba(37, 99, 235, 0.9)"
+          : "rgba(37, 99, 235, 0.35)"
+        : incident
+          ? "rgba(100, 116, 139, 0.75)"
+          : "rgba(148, 163, 184, 0.16)";
+      context.lineWidth = shared
+        ? (1 + Math.min(5, Math.log2((edge.weight ?? 1) + 1) * 1.2)) * (incident ? 1 : 0.7)
+        : (1 + Math.max(0, Math.min(1, edge.score)) * 3) * (incident ? 1 : 0.7);
       context.stroke();
+      context.globalAlpha = 1;
+      context.setLineDash?.([]);
+    }
+
+    // O-4: when zoomed in, label shared-claim edges with their exact weight.
+    if (transform.scale >= 0.9) {
+      context.font = `${Math.max(8, Math.min(11, 9 * transform.scale))}px ${LABEL_FONT_FAMILY}`;
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      for (const edge of options.edges) {
+        if (edge.edgeKind !== "shared_claims" || !edge.weight || edge.weight < 1) {
+          continue;
+        }
+        const from = positions.get(edge.from);
+        const to = positions.get(edge.to);
+        if (!from || !to) {
+          continue;
+        }
+        const a = toScreen(from);
+        const b = toScreen(to);
+        const midX = (a.x + b.x) / 2;
+        const midY = (a.y + b.y) / 2;
+        const label = String(edge.weight);
+        const width = context.measureText(label).width + 8;
+        const height = 14;
+        context.globalAlpha = 0.92;
+        context.fillStyle = "#2563eb";
+        context.fillRect?.(midX - width / 2, midY - height / 2, width, height);
+        context.fillStyle = "#ffffff";
+        context.fillText(label, midX, midY);
+      }
+      context.globalAlpha = 1;
     }
 
     for (const node of options.nodes) {
@@ -779,7 +865,7 @@ export function mountForceGraph(
       context.globalAlpha = alpha;
       context.beginPath();
       context.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
-      context.fillStyle = NODE_COLORS[node.sourceKind] ?? NODE_COLORS.vault;
+      context.fillStyle = graphNodeColor(node);
       context.fill();
       context.lineWidth = isSelected || isHovered ? 3 : 1;
       context.strokeStyle = isSelected || isHovered ? labelColor : "rgba(255, 255, 255, 0.85)";

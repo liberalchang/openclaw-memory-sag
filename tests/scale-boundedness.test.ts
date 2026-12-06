@@ -20,9 +20,12 @@ import {
 import { fitExploreToBudget } from "../src/explore/budget.js";
 import {
   queryVaultExploreExpand,
+  queryVaultExploreNodesPage,
   queryVaultExploreOverview,
   reconcileVaultExploreGraph,
 } from "../src/explore/store.js";
+import { syncVaultPageClaimGraphLinks } from "../src/storage/fts-sync.js";
+import { buildPageGraphFixture, seedPageGraph } from "./helpers/page-graph.js";
 import {
   buildExploreClusterPayload,
   buildExploreSubgraphPayload,
@@ -388,6 +391,51 @@ describe("Explore LOD boundedness at 1000/5000/10000", () => {
       120_000,
     );
   }
+});
+
+describe("O-4 page graph boundedness", () => {
+  it(
+    "serves a bounded page-only node layer at 300 pages / 2000 claims",
+    () => {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const fixture = buildPageGraphFixture(300, 2000);
+        seedPageGraph(db, "private", fixture);
+        syncVaultPageClaimGraphLinks(db, "private", [
+          ...fixture.pages,
+          ...fixture.claims,
+        ]);
+        reconcileVaultExploreGraph(db, "private");
+        const overview = queryVaultExploreOverview(db, "private");
+        expect(overview.graphModel).toBe("page");
+        expect(overview.excludedClaimCount).toBe(2000);
+
+        const page = queryVaultExploreNodesPage(db, "private", {
+          offset: 0,
+          limit: FEATURE_BUDGET.maxExploreNodes,
+          minScore: 0.05,
+        });
+        expect(page.total).toBe(300);
+        expect(page.nodes).toHaveLength(FEATURE_BUDGET.maxExploreNodes);
+        expect(page.nodes.every((node) => node.recordKind === "page")).toBe(true);
+        const payload = fitExploreToBudget({
+          scope: "vault" as const,
+          nodes: page.nodes,
+          edges: page.edges,
+          total: page.total,
+          offset: 0,
+          nextOffset: FEATURE_BUDGET.maxExploreNodes,
+        });
+        expectHostBoundedOutput("explore-page-nodes@300", payload, {
+          strictNoUndefinedKeys: true,
+        });
+        expect(payload.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreNodes);
+      } finally {
+        db.close();
+      }
+    },
+    60_000,
+  );
 });
 
 describe("real service e2e at 1000 records", () => {

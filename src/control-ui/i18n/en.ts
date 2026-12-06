@@ -287,6 +287,27 @@ export const enMessages = {
       focusTopNeighbors: "Focus top 5",
       memberCount: "{count} records",
       clusterEdgeHint: "Expand a cluster first to inspect concrete record evidence.",
+      pageMeta: "{type} · {claims} claims",
+      claimCountChip: "{count} claims",
+      openPage: "Open page details",
+      viewSharedClaims: "View shared claims",
+      sharedClaimsHeading: "Shared claims ({count})",
+      sharedClaimsSummary: "Showing {shown} of {total} shared claims.",
+      noSharedClaims: "No shared claims found.",
+      openClaimRecord: "Open record",
+      excludedClaimsEmpty:
+        "{count} claims are not yet merged into knowledge pages. Browse claims or open one to see its local neighbourhood.",
+      excludedClaimsHint:
+        "The graph plots {pages} pages; {claims} claims are evidence and are not shown as nodes.",
+      pageTypes: {
+        concept: "Concept",
+        person: "Person",
+        company: "Company",
+        project: "Project",
+        decision: "Decision",
+        note: "Note",
+        other: "Page",
+      },
       degradedTitle: "Graph index notice",
       degradedReasons: {
         graph_indexing:

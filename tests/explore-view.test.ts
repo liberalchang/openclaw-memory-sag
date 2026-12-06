@@ -394,6 +394,90 @@ describe("Explore Control UI page", () => {
     expect(root.querySelector<HTMLElement>(".sag-explore-drawer")?.hidden).toBe(true);
   });
 
+  it("renders page metadata, the excluded-claim hint, and a shared-claim drawer", async () => {
+    const mock = createExploreHost({
+      explore: (payload: ExplorePayload) => ({
+        scope: payload.scope ?? "all",
+        nodes: [
+          {
+            id: "page-1",
+            sourceKind: "vault" as const,
+            title: "AGV Project",
+            degree: 1,
+            recordKind: "page" as const,
+            recordType: "project",
+            claimCount: 12,
+          },
+          {
+            id: "page-2",
+            sourceKind: "vault" as const,
+            title: "Safety Concept",
+            degree: 1,
+            recordKind: "page" as const,
+            recordType: "concept",
+            claimCount: 4,
+          },
+        ],
+        edges: [
+          {
+            from: "page-1",
+            to: "page-2",
+            score: 0.6,
+            terms: [],
+            weight: 3,
+            edgeKind: "shared_claims" as const,
+          },
+        ],
+        total: 2,
+        offset: 0,
+        nextOffset: null,
+        level: "nodes" as const,
+        graphModel: "page" as const,
+        excludedClaimCount: 5,
+      }),
+      explore_evidence: () => ({
+        term: "",
+        from: [],
+        to: [],
+        edgeKind: "shared_claims" as const,
+        sharedClaims: [
+          {
+            id: "claim-1",
+            title: "Claim One",
+            claimKind: "fact",
+            excerpt: "Evidence excerpt",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        ],
+        totalSharedClaims: 1,
+      }),
+    });
+    const { root } = mountExplore(mock);
+
+    await vi.waitFor(() => {
+      expect(root.querySelector("[data-action='explore-mode-list']")).not.toBeNull();
+    });
+    expect(root.querySelector(".sag-explore-claims-hint")?.textContent).toContain("5");
+    root.querySelector<HTMLButtonElement>("[data-action='explore-mode-list']")!.click();
+    root.querySelector<HTMLButtonElement>("[data-node-id='page-1']")!.click();
+    expect(root.querySelector("[data-action='explore-open-record']")).not.toBeNull();
+
+    root
+      .querySelector<HTMLButtonElement>("[data-action='explore-edge-evidence']")!
+      .click();
+    await vi.waitFor(() => {
+      expect(root.querySelector(".sag-explore-claim-title")?.textContent).toContain(
+        "Claim One",
+      );
+      expect(
+        root.querySelector("[data-action='explore-open-claim-record']"),
+      ).not.toBeNull();
+    });
+    expect(root.querySelector(".sag-explore-claims")?.textContent).toContain(
+      "Evidence excerpt",
+    );
+  });
+
   it("renders a localized empty state when no associations exist", async () => {
     const mock = createExploreHost({
       explore: () => ({ scope: "all", nodes: [], edges: [], total: 0, offset: 0, nextOffset: null }),
