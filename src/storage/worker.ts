@@ -213,7 +213,13 @@ async function dispatchRpc(
       return activeHost.exploreNodesPage(
         access!,
         args.opts as
-          | { offset?: number; limit?: number; minScore?: number; maxEdges?: number }
+          | {
+              offset?: number;
+              limit?: number;
+              minScore?: number;
+              maxEdges?: number;
+              liveMinScore?: number;
+            }
           | undefined,
       );
     case "exploreSharedClaims":

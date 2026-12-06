@@ -787,10 +787,13 @@ export function mountForceGraph(
         ? edge.from === hovered || edge.to === hovered
         : !selected || edge.from === selected || edge.to === selected;
       const shared = edge.edgeKind === "shared_claims";
+      // Cluster-level coarse edges carry no edgeKind; only semantic fallback
+      // edges are drawn dashed.
+      const semantic = edge.edgeKind === "semantic";
       context.beginPath();
       context.moveTo(a.x, a.y);
       context.lineTo(b.x, b.y);
-      context.setLineDash?.(shared ? [] : [4, 3]);
+      context.setLineDash?.(semantic ? [4, 3] : []);
       context.globalAlpha = incident ? 1 : shared ? 0.5 : 0.32;
       context.strokeStyle = shared
         ? incident
@@ -807,13 +810,21 @@ export function mountForceGraph(
       context.setLineDash?.([]);
     }
 
-    // O-4: when zoomed in, label shared-claim edges with their exact weight.
-    if (transform.scale >= 0.9) {
+    // O-4: label shared-claim edges with their exact weight when zoomed in, and
+    // always for the hovered node's own shared-claim edges.
+    if (transform.scale >= 0.9 || hoveredId !== null) {
       context.font = `${Math.max(8, Math.min(11, 9 * transform.scale))}px ${LABEL_FONT_FAMILY}`;
       context.textAlign = "center";
       context.textBaseline = "middle";
       for (const edge of options.edges) {
         if (edge.edgeKind !== "shared_claims" || !edge.weight || edge.weight < 1) {
+          continue;
+        }
+        if (
+          transform.scale < 0.9 &&
+          edge.from !== hoveredId &&
+          edge.to !== hoveredId
+        ) {
           continue;
         }
         const from = positions.get(edge.from);

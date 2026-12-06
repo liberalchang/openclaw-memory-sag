@@ -1451,7 +1451,13 @@ export class StorageHost {
   /** Paginate the precomputed Vault page graph (O-4 node layer). */
   async exploreNodesPage(
     access: VaultStorageAccess,
-    opts?: { offset?: number; limit?: number; minScore?: number; maxEdges?: number },
+    opts?: {
+      offset?: number;
+      limit?: number;
+      minScore?: number;
+      maxEdges?: number;
+      liveMinScore?: number;
+    },
   ): Promise<ExploreNodesPage> {
     access.assertCurrent();
     await this.syncIfNeeded(access);

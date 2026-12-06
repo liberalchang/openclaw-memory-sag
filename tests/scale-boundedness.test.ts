@@ -420,7 +420,15 @@ describe("O-4 page graph boundedness", () => {
         expect(page.nodes.every((node) => node.recordKind === "page")).toBe(true);
         const payload = fitExploreToBudget({
           scope: "vault" as const,
-          nodes: page.nodes,
+          nodes: page.nodes.map((node) => ({
+            id: node.id,
+            sourceKind: "vault" as const,
+            title: node.title,
+            degree: node.degree,
+            recordKind: "page" as const,
+            recordType: node.recordType,
+            claimCount: node.claimCount,
+          })),
           edges: page.edges,
           total: page.total,
           offset: 0,
@@ -429,6 +437,7 @@ describe("O-4 page graph boundedness", () => {
         expectHostBoundedOutput("explore-page-nodes@300", payload, {
           strictNoUndefinedKeys: true,
         });
+        expect(Check(contract.operations.explore.output, payload)).toBe(true);
         expect(payload.nodes.length).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreNodes);
       } finally {
         db.close();

@@ -408,7 +408,13 @@ export class StorageClient implements StoreClientLike {
 
   exploreNodesPage(
     access: VaultStorageAccess,
-    opts?: { offset?: number; limit?: number; minScore?: number; maxEdges?: number },
+    opts?: {
+      offset?: number;
+      limit?: number;
+      minScore?: number;
+      maxEdges?: number;
+      liveMinScore?: number;
+    },
   ): ReturnType<StorageHost["exploreNodesPage"]> {
     return this.callWithAccess("exploreNodesPage", access, { opts });
   }

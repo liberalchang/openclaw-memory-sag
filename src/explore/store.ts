@@ -762,6 +762,8 @@ function toInputs(
 /** A single claim attached to more than 50 pages is truncated deterministically. */
 const SHARED_CLAIM_MAX_PAGES = 50;
 const PAGE_EDGE_TOP_K = 5;
+/** Small-store node layer may rescore live for an explicit sub-adaptive threshold. */
+const PAGE_LIVE_MIN_SCORE_MAX_NODES = 64;
 
 function round4(value: number): number {
   return Math.round(value * 10000) / 10000;
@@ -847,19 +849,18 @@ function buildPageEdges(
     for (const entry of pickedShared) {
       kept.add(entry.key);
     }
-    if (pickedShared.length >= PAGE_EDGE_TOP_K) continue;
-    let filled = pickedShared.length;
+    const remaining = PAGE_EDGE_TOP_K - pickedShared.length;
+    if (remaining <= 0) continue;
     const semantic = [...(semanticIncident.get(input.id) ?? [])].sort(
       (a, b) =>
         b.score - a.score ||
         compareText(a.from === input.id ? a.to : a.from, b.from === input.id ? b.to : b.from),
     );
-    for (const edge of semantic) {
-      if (filled >= PAGE_EDGE_TOP_K) break;
-      const key = `${edge.from}|${edge.to}`;
-      if (kept.has(key)) continue;
-      kept.add(key);
-      filled += 1;
+    // Each node selects its own fallback slice. Previously a semantic edge that
+    // an earlier node had already kept was skipped without counting toward the
+    // budget, so later nodes over-picked extra fallback edges.
+    for (const edge of semantic.slice(0, remaining)) {
+      kept.add(`${edge.from}|${edge.to}`);
     }
   }
 
@@ -883,8 +884,33 @@ function buildPageEdges(
       edges.push({ ...edge, edgeKind: "semantic", weight: 1 });
     }
   }
-  edges.sort((a, b) => compareText(a.from, b.from) || compareText(a.to, b.to));
-  return edges;
+  // Per-node selections may still overlap: a neighbour can keep a shared or
+  // semantic edge that this node did not select itself. Rank deterministically
+  // (shared before semantic, then weight/score) and enforce Top-K per endpoint.
+  edges.sort((a, b) => {
+    const aShared = a.edgeKind === "shared_claims" ? 0 : 1;
+    const bShared = b.edgeKind === "shared_claims" ? 0 : 1;
+    if (aShared !== bShared) return aShared - bShared;
+    if (aShared === 0) {
+      const byWeight = (b.weight ?? 0) - (a.weight ?? 0);
+      if (byWeight !== 0) return byWeight;
+    } else {
+      const byScore = b.score - a.score;
+      if (byScore !== 0) return byScore;
+    }
+    return compareText(a.from, b.from) || compareText(a.to, b.to);
+  });
+  const degree = new Map<string, number>();
+  const capped: ExploreEdge[] = [];
+  for (const edge of edges) {
+    if ((degree.get(edge.from) ?? 0) >= PAGE_EDGE_TOP_K) continue;
+    if ((degree.get(edge.to) ?? 0) >= PAGE_EDGE_TOP_K) continue;
+    degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
+    degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
+    capped.push(edge);
+  }
+  capped.sort((a, b) => compareText(a.from, b.from) || compareText(a.to, b.to));
+  return capped;
 }
 
 function fullReconcile(
@@ -900,11 +926,11 @@ function fullReconcile(
 ): ExploreReconcileResult {
   const inputs = toInputs(cfg, rows);
   const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
-  // Page-model semantic edges are stored down to 0 so an explicit
-  // `minScore: 0` query can still see weak/degenerate-IDF pairs; the adaptive
-  // threshold stays the default filter at query time (`effectiveMinScore`).
+  // Persist at the precomputed threshold: a query-time `minScore` must never
+  // change the stored edge set, communities, degrees or `meta.min_score`.
+  // Explicit lower thresholds are served live by `queryExploreNodesPage`.
   const edges = pageData
-    ? buildPageEdges(inputs, pageData.links, 0, maxDfRatio)
+    ? buildPageEdges(inputs, pageData.links, minScore, maxDfRatio)
     : buildExploreGraph(inputs, { minScore, maxDfRatio }).edges;
   const derived = buildDerived(cfg, inputs, edges);
   const version = (previous?.graph_version ?? 0) + 1;
@@ -1238,8 +1264,14 @@ export function queryExploreOverview(
   const meta = readMeta(db, cfg);
   const count = summaryCount(db, cfg);
   const version = meta?.graph_version ?? 0;
-  const dirty = meta === null || meta.dirty === 1;
-  const pageModel = cfg.detectPageModel?.(db) === true || meta?.graph_model === "page";
+  // An old v2 store keeps `graph_model = 'document'` after migration; detecting
+  // a page-capable store must force one rebuild even when the data fingerprint
+  // is unchanged and no page/claim links exist yet.
+  const wantsPageModel = cfg.detectPageModel?.(db) === true;
+  const storedPageModel = meta?.graph_model === "page";
+  const modelUpgradeNeeded =
+    wantsPageModel && meta !== null && version > 0 && !storedPageModel;
+  const dirty = meta === null || meta.dirty === 1 || modelUpgradeNeeded;
 
   if (version === 0 && count > COLD_START_SUMMARY_LIMIT) {
     return {
@@ -1257,7 +1289,7 @@ export function queryExploreOverview(
       degraded: true,
       degradedReason: "graph_indexing",
       hint: GRAPH_INDEXING_HINT,
-      graphModel: pageModel ? "page" : "document",
+      graphModel: wantsPageModel ? "page" : "document",
       excludedClaimCount: meta?.excluded_claim_count ?? 0,
     };
   }
@@ -1343,7 +1375,7 @@ export function queryExploreOverview(
     needsReconcile: dirty,
     coldStart: false,
     stale,
-    graphModel: pageModel ? "page" : "document",
+    graphModel: version > 0 ? (storedPageModel ? "page" : "document") : wantsPageModel ? "page" : "document",
     excludedClaimCount: meta?.excluded_claim_count ?? 0,
   };
   if (stale) {
@@ -1592,6 +1624,11 @@ export type ExploreNodesPageOptions = {
   limit?: number;
   minScore?: number;
   maxEdges?: number;
+  /**
+   * O-4: serve an explicit threshold below the persisted adaptive threshold by
+   * recomputing page edges live for a small page set. Never writes the tables.
+   */
+  liveMinScore?: number;
 };
 
 /**
@@ -1614,6 +1651,67 @@ export function queryExploreNodesPage(
           .prepare(`SELECT COUNT(*) AS count FROM ${cfg.tables.members} WHERE partition = ?`)
           .get(cfg.partition)
   ) as { count: number };
+
+  // The persisted projection is built at the adaptive threshold. When a caller
+  // explicitly asks for a lower threshold on a small page set, score the pages
+  // live (≤64 pages, sub-millisecond) so weak edges are visible without
+  // polluting communities, degrees or `meta.min_score`.
+  const liveMinScore =
+    options.liveMinScore !== undefined && Number.isFinite(options.liveMinScore)
+      ? Math.max(0, Math.min(1, options.liveMinScore))
+      : undefined;
+  if (
+    liveMinScore !== undefined &&
+    cfg.loadPageGraph !== undefined &&
+    total.count <= PAGE_LIVE_MIN_SCORE_MAX_NODES &&
+    maxEdges > 0
+  ) {
+    const meta = readMeta(db, cfg);
+    if (liveMinScore < (meta?.min_score ?? 0) - 1e-9) {
+      const pageData = cfg.loadPageGraph(db);
+      if (pageData && pageData.pages.length > 0) {
+        const inputs = toInputs(cfg, pageData.pages);
+        const liveEdges = buildPageEdges(
+          inputs,
+          pageData.links,
+          liveMinScore,
+          resolveExploreMaxDfRatio(inputs.length),
+        );
+        const pageById = new Map(pageData.pages.map((page) => [page.sourceId, page]));
+        const degreeById = degreeByNode(liveEdges);
+        const allNodes: ExplorePageNodeRow[] = inputs.map((input) => {
+          const page = pageById.get(input.id);
+          return {
+            id: input.id,
+            title: input.title,
+            degree: degreeById.get(input.id) ?? 0,
+            recordKind: "page",
+            recordType: page?.recordType ?? "",
+            claimCount: page?.claimCount ?? 0,
+          };
+        });
+        allNodes.sort((a, b) => b.degree - a.degree || compareText(a.id, b.id));
+        const nodes = allNodes.slice(offset, offset + limit);
+        const liveIds = new Set(nodes.map((node) => node.id));
+        const edges = liveEdges
+          .filter(
+            (edge) =>
+              liveIds.has(edge.from) &&
+              liveIds.has(edge.to) &&
+              edge.score >= liveMinScore,
+          )
+          .sort(
+            (a, b) =>
+              b.score - a.score ||
+              (b.weight ?? 0) - (a.weight ?? 0) ||
+              compareText(a.from, b.from) ||
+              compareText(a.to, b.to),
+          )
+          .slice(0, maxEdges);
+        return { nodes, edges, total: allNodes.length };
+      }
+    }
+  }
 
   const columns = memberColumns(cfg);
   const rows = (
@@ -1757,7 +1855,8 @@ export function vaultExploreStoreConfig(partition: string): ExploreGraphStoreCon
              WHERE partition = ?
              GROUP BY page_id
            ) l ON l.page_id = s.source_id
-           WHERE s.partition = ? AND r.kind = 'page' AND r.lifecycle = 'active'`,
+           WHERE s.partition = ? AND r.kind = 'page' AND r.lifecycle = 'active'
+           ORDER BY s.source_id ASC`,
         )
         .all(partition, partition) as Array<{
         source_id: string;
@@ -1771,7 +1870,8 @@ export function vaultExploreStoreConfig(partition: string): ExploreGraphStoreCon
       const linkRows = db
         .prepare(
           `SELECT DISTINCT page_id, claim_id FROM vault_page_claim_links_v1
-           WHERE partition = ?`,
+           WHERE partition = ?
+           ORDER BY page_id ASC, claim_id ASC`,
         )
         .all(partition) as Array<{ page_id: string; claim_id: string }>;
       const excludedClaimCount = (

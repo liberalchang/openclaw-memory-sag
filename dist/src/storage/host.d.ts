@@ -326,6 +326,7 @@ export declare class StorageHost {
         limit?: number;
         minScore?: number;
         maxEdges?: number;
+        liveMinScore?: number;
     }): Promise<ExploreNodesPage>;
     /** Shared active claims between two Vault pages, for the O-4 evidence drawer. */
     exploreSharedClaims(access: VaultStorageAccess, fromId: string, toId: string, limit?: number): Promise<ExploreSharedClaimsResult>;

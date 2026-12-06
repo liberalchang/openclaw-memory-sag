@@ -171,6 +171,11 @@ export type ExploreNodesPageOptions = {
     limit?: number;
     minScore?: number;
     maxEdges?: number;
+    /**
+     * O-4: serve an explicit threshold below the persisted adaptive threshold by
+     * recomputing page edges live for a small page set. Never writes the tables.
+     */
+    liveMinScore?: number;
 };
 /**
  * O-4 node layer: paginate the precomputed page graph directly so small stores

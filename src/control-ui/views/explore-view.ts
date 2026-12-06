@@ -484,7 +484,7 @@ export async function renderExploreView(
       el(
         "p",
         t("sag.explore.excludedClaimsHint", {
-          pages: String(nodes.length),
+          pages: String(graphRes.totalRecords ?? nodes.length),
           claims: String(excludedClaimCount),
         }),
         "sag-muted sag-explore-claims-hint",
@@ -625,9 +625,31 @@ export async function renderExploreView(
           count: String(total),
         });
         drawer.setAttribute("aria-label", heading.textContent);
-        body.replaceChildren(
+        const sections: HTMLElement[] = [
           buildSharedClaimsList(ui, evidence.sharedClaims ?? [], total),
-        );
+        ];
+        if (evidence.term && evidence.from.length + evidence.to.length > 0) {
+          sections.push(
+            el(
+              "p",
+              t("sag.explore.evidenceHeading", { term: evidence.term }),
+              "sag-eyebrow",
+            ),
+          );
+          const columns = el("div", undefined, "sag-explore-evidence-cols");
+          columns.append(
+            buildEvidenceColumn(
+              t("sag.explore.evidenceFrom", { title: fromNode?.title ?? fromId }),
+              evidence.from,
+            ),
+            buildEvidenceColumn(
+              t("sag.explore.evidenceTo", { title: toNode?.title ?? toId }),
+              evidence.to,
+            ),
+          );
+          sections.push(columns);
+        }
+        body.replaceChildren(...sections);
         return;
       }
       heading.textContent = t("sag.explore.evidenceHeading", { term: evidence.term });
@@ -917,6 +939,15 @@ export async function renderExploreView(
       const termsCell = el("td");
       for (const term of edge.terms.slice(0, 4)) {
         termsCell.append(chip(term.term));
+      }
+      if (edge.edgeKind === "shared_claims" && edge.terms.length === 0) {
+        termsCell.append(
+          chip(
+            t("sag.explore.claimCountChip", {
+              count: String(edge.weight ?? 1),
+            }),
+          ),
+        );
       }
       const fromNode = nodeById.get(edge.from);
       const toNode = nodeById.get(edge.to);
