@@ -120,6 +120,8 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.exploreEdgeSummary(access, args.fromId, args.toId);
         case "exploreNodesPage":
             return activeHost.exploreNodesPage(access, args.opts);
+        case "exploreClaimEgo":
+            return activeHost.exploreClaimEgo(access, args.opts);
         case "exploreSharedClaims":
             return activeHost.exploreSharedClaims(access, args.fromId, args.toId, args.limit);
         case "exploreSnippets":

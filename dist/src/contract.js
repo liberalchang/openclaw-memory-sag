@@ -1787,8 +1787,10 @@ export const contract = defineContract({
                     Type.Literal("auto"),
                     Type.Literal("clusters"),
                     Type.Literal("nodes"),
+                    Type.Literal("ego"),
                 ])),
                 depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
+                fromPageId: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
             }, { additionalProperties: false }),
             output: Type.Union([
                 Type.Object({
@@ -1802,9 +1804,11 @@ export const contract = defineContract({
                         Type.Literal("nodes"),
                         Type.Literal("clusters"),
                         Type.Literal("subgraph"),
+                        Type.Literal("ego"),
                     ])),
                     focusId: Type.Optional(Type.String()),
                     depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
+                    returnPageId: Type.Optional(Type.String({ maxLength: 200 })),
                     graphVersion: Type.Optional(Type.Integer({ minimum: 0 })),
                     totalRecords: Type.Optional(Type.Integer({ minimum: 0 })),
                     effectiveMinScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),

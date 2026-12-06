@@ -419,6 +419,13 @@ export class StorageClient implements StoreClientLike {
     return this.callWithAccess("exploreNodesPage", access, { opts });
   }
 
+  exploreClaimEgo(
+    access: VaultStorageAccess,
+    opts: { claimId: string; limit?: number; fromPageId?: string },
+  ): ReturnType<StorageHost["exploreClaimEgo"]> {
+    return this.callWithAccess("exploreClaimEgo", access, { opts });
+  }
+
   exploreSharedClaims(
     access: VaultStorageAccess,
     fromId: string,

@@ -4,7 +4,7 @@ import { type HostLookup } from "./client/network-policy.js";
 import { type MemorySagConfig } from "./config/schema.js";
 import type { ContractOutput, FullOutputContract } from "./contract.js";
 import { type ExploreSharedTerm } from "./explore/graph.js";
-import type { ExploreExpandedGraph, ExploreOverview } from "./explore/store.js";
+import type { ExploreClaimEgoGraph, ExploreExpandedGraph, ExploreOverview } from "./explore/store.js";
 import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import { LibraryClient } from "./library/client.js";
 import type { LibraryExploreOverview } from "./library/storage.js";
@@ -161,9 +161,10 @@ export type ExploreGraphViewPayload = {
     total: number;
     offset: number;
     nextOffset: number | null;
-    level?: "nodes" | "clusters" | "subgraph";
+    level?: "nodes" | "clusters" | "subgraph" | "ego";
     focusId?: string;
     depth?: number;
+    returnPageId?: string;
     graphVersion?: number;
     totalRecords?: number;
     graphModel?: "page" | "document";
@@ -174,6 +175,8 @@ export type ExploreGraphViewPayload = {
     [key: string]: unknown;
 };
 export declare function emptyExploreGraph(scope: ExploreScopeValue): ExploreGraphViewPayload;
+/** Map a stored O-5 ego graph into the bounded `explore` output contract. */
+export declare function buildExploreClaimEgoPayload(scope: ExploreScopeValue, claimId: string, ego: ExploreClaimEgoGraph): ExploreGraphViewPayload;
 /**
  * Merge Vault/Library community layers into one bounded `level: "clusters"`
  * payload. Both sources share a hard 200-node / 300-edge ceiling; a two-source

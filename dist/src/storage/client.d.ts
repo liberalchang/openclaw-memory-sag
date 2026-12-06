@@ -128,6 +128,11 @@ export declare class StorageClient implements StoreClientLike {
         maxEdges?: number;
         liveMinScore?: number;
     }): ReturnType<StorageHost["exploreNodesPage"]>;
+    exploreClaimEgo(access: VaultStorageAccess, opts: {
+        claimId: string;
+        limit?: number;
+        fromPageId?: string;
+    }): ReturnType<StorageHost["exploreClaimEgo"]>;
     exploreSharedClaims(access: VaultStorageAccess, fromId: string, toId: string, limit?: number): ReturnType<StorageHost["exploreSharedClaims"]>;
     exploreSnippets(access: VaultStorageAccess, sourceId: string, term: string, limit?: number): ReturnType<StorageHost["exploreSnippets"]>;
     listReadableTargets(access: VaultStorageAccess): ReturnType<StorageHost["listReadableTargets"]>;

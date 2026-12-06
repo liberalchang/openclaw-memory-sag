@@ -178,6 +178,9 @@ export class StorageClient {
     exploreNodesPage(access, opts) {
         return this.callWithAccess("exploreNodesPage", access, { opts });
     }
+    exploreClaimEgo(access, opts) {
+        return this.callWithAccess("exploreClaimEgo", access, { opts });
+    }
     exploreSharedClaims(access, fromId, toId, limit) {
         return this.callWithAccess("exploreSharedClaims", access, { fromId, toId, limit });
     }

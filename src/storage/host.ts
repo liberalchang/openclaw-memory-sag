@@ -67,12 +67,14 @@ import {
   type WithdrawInput,
 } from "../vault/storage.js";
 import {
+  queryVaultClaimEgo,
   queryVaultExploreEdge,
   queryVaultExploreExpand,
   queryVaultExploreNodesPage,
   queryVaultExploreOverview,
   queryVaultPageSharedClaims,
   reconcileVaultExploreGraph,
+  type ExploreClaimEgoGraph,
   type ExploreEdgeSummary,
   type ExploreExpandedGraph,
   type ExploreNodesPage,
@@ -1463,6 +1465,17 @@ export class StorageHost {
     await this.syncIfNeeded(access);
     access.assertCurrent();
     return queryVaultExploreNodesPage(this.db, partitionKey(access.scope), opts);
+  }
+
+  /** O-5 one-hop ego graph around an active claim. */
+  async exploreClaimEgo(
+    access: VaultStorageAccess,
+    opts: { claimId: string; limit?: number; fromPageId?: string },
+  ): Promise<ExploreClaimEgoGraph> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return queryVaultClaimEgo(this.db, partitionKey(access.scope), opts);
   }
 
   /** Shared active claims between two Vault pages, for the O-4 evidence drawer. */
