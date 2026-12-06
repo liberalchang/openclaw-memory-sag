@@ -234,6 +234,10 @@ describe("O-4 page-level graph", () => {
           );
         }
 
+        // Real UI order: the graph query persists the shared-claims edge with
+        // `terms: []` before the evidence drawer is opened.
+        await service.handlers.explore({ scope: "vault" }, ctx);
+
         const evidence = await service.handlers.explore_evidence(
           { fromId: pageA.id!, toId: pageB.id! },
           ctx,
@@ -254,6 +258,15 @@ describe("O-4 page-level graph", () => {
         expectHostBoundedOutput("explore_evidence shared claims", evidence, {
           strictNoUndefinedKeys: true,
         });
+
+        const explicitTerm = evidence.terms![0]!.term;
+        const explicit = await service.handlers.explore_evidence(
+          { fromId: pageA.id!, toId: pageB.id!, term: explicitTerm },
+          ctx,
+        );
+        expect(explicit.term).toBe(explicitTerm);
+        expect(explicit.sharedClaims).toHaveLength(FEATURE_BUDGET.maxExploreSharedClaims);
+        expect(Check(contract.operations.explore_evidence.output, explicit)).toBe(true);
       } finally {
         await service.dispose();
         rmSync(dir, { recursive: true, force: true });
@@ -772,5 +785,144 @@ describe("O-4 page-level graph", () => {
       }
     },
     60_000,
+  );
+
+  it(
+    "terminates scope=all node pagination past the 200-page Vault sample",
+    async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sag-o4-paging-"));
+      const stateDir = path.join(dir, "state");
+      const libraryDir = path.join(stateDir, "memory-sag", "library");
+      mkdirSync(libraryDir, { recursive: true });
+      seedLibraryDb(
+        path.join(libraryDir, "library.sqlite"),
+        buildSyntheticLibraryRows(3),
+        [
+          {
+            id: "lib-000000",
+            sourceKind: "library",
+            title: "forklift-manual.pdf",
+            terms: [{ term: "bulkterm0", weight: 1 }],
+          },
+          {
+            id: "lib-000001",
+            sourceKind: "library",
+            title: "agv-guide.pdf",
+            terms: [{ term: "bulkterm1", weight: 1 }],
+          },
+          {
+            id: "lib-000002",
+            sourceKind: "library",
+            title: "safety-brief.pdf",
+            terms: [{ term: "bulkterm2", weight: 1 }],
+          },
+        ],
+      );
+      const service = createMemorySagService({
+        id: "memory-sag",
+        pluginConfig: {
+          operatorRead: true,
+          writesEnabled: true,
+          scoring: { provider: "bm25-only" },
+        },
+        runtime: { stateDir },
+      } as never);
+      const ctx = {
+        source: "tool",
+        toolCallId: "tc-o4-paging",
+        tool: {
+          agentId: "main",
+          sessionKey: "priv:main",
+          sandboxed: false,
+          memoryAudience: { kind: "owner-private", sessionKey: "priv:main" },
+        },
+      } as never;
+      try {
+        await service.handlers.save_page(
+          {
+            requestId: "req-o4-paging-seed",
+            type: "concept",
+            title: "Bulk Seed Page",
+            body: "bulkterm0 seed",
+          },
+          ctx,
+        );
+        const status = await service.handlers.status({}, ctx);
+        const vaultDir = path.join(
+          stateDir,
+          "memory-sag",
+          "stores",
+          status.vaultId as string,
+          "vault",
+        );
+        const pagesDir = path.join(vaultDir, "private", "wiki", "concepts");
+        mkdirSync(pagesDir, { recursive: true });
+        for (let index = 0; index < 250; index += 1) {
+          const id = `page-bulk-${String(index).padStart(3, "0")}`;
+          writeFileSync(
+            path.join(pagesDir, `${id}.md`),
+            [
+              "---",
+              "format: memory-sag-record-v1",
+              `id: ${id}`,
+              "revision: 1",
+              "kind: page",
+              `title: "Bulk Page ${index}"`,
+              "scope:",
+              "  visibility: private",
+              'recorded_at: "2026-12-01T00:00:00.000Z"',
+              'updated_at: "2026-12-01T00:00:00.000Z"',
+              "lifecycle: active",
+              "type: concept",
+              "---",
+              `bulkterm${index % 5} page body ${index}`,
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+        }
+
+        const first = await service.handlers.explore(
+          { scope: "all", view: "nodes", limit: 100, offset: 0 },
+          ctx,
+        );
+        const perPage = first.nodes.length;
+        expect(perPage).toBe(100);
+        // The page layer samples at most 200 Vault pages; `total` must be the
+        // merged sample length, not the unsampled Vault summary count.
+        expect(first.total).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreNodes + 3);
+
+        const seen = new Set<string>();
+        let offset = 0;
+        let terminated = false;
+        for (let step = 0; step < 8; step += 1) {
+          const result = await service.handlers.explore(
+            { scope: "all", view: "nodes", limit: 100, offset },
+            ctx,
+          );
+          for (const node of result.nodes) {
+            seen.add(node.id);
+          }
+          if (result.nodes.length === 0) {
+            expect(result.nextOffset).toBeNull();
+            terminated = true;
+            break;
+          }
+          if (result.nextOffset === null) {
+            terminated = true;
+            break;
+          }
+          expect(result.nextOffset).toBeGreaterThan(offset);
+          offset = result.nextOffset;
+        }
+        expect(terminated).toBe(true);
+        expect(seen.size).toBeGreaterThan(0);
+        expect(seen.size).toBeLessThanOrEqual(FEATURE_BUDGET.maxExploreNodes + 3);
+      } finally {
+        await service.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
   );
 });

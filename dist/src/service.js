@@ -1739,16 +1739,24 @@ export function createMemorySagService(api, events, options) {
                         maxEdges: FEATURE_BUDGET.maxExploreEdges,
                         ...(liveMinScore !== undefined ? { liveMinScore } : {}),
                     }));
+                    const vaultNodeIds = page.nodes.map((node) => node.id);
                     const vaultRows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, {
                         recordKind: "page",
-                        ...(explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : {}),
+                        ids: vaultNodeIds,
                     }));
-                    const vaultInputs = vaultRows.map((row) => ({
-                        id: row.sourceId,
-                        sourceKind: "vault",
-                        title: row.title,
-                        terms: row.terms,
-                    }));
+                    const vaultRowById = new Map(vaultRows.map((row) => [row.sourceId, row]));
+                    const vaultInputs = [];
+                    for (const id of vaultNodeIds) {
+                        const row = vaultRowById.get(id);
+                        if (!row)
+                            continue;
+                        vaultInputs.push({
+                            id: row.sourceId,
+                            sourceKind: "vault",
+                            title: row.title,
+                            terms: row.terms,
+                        });
+                    }
                     const libraryInputs = [];
                     if (includeLibrary && library && libraryVisibleCount > 0) {
                         const rows = await libraryClient.getExploreSummaries({
@@ -1775,6 +1783,8 @@ export function createMemorySagService(api, events, options) {
                     for (const input of libraryInputs) {
                         libraryDegree.set(input.id, 0);
                     }
+                    const vaultIdSet = new Set(vaultNodeIds);
+                    const vaultCrossDegree = new Map();
                     for (const edge of crossEdges) {
                         if (libraryDegree.has(edge.from)) {
                             libraryDegree.set(edge.from, (libraryDegree.get(edge.from) ?? 0) + 1);
@@ -1782,12 +1792,18 @@ export function createMemorySagService(api, events, options) {
                         if (libraryDegree.has(edge.to)) {
                             libraryDegree.set(edge.to, (libraryDegree.get(edge.to) ?? 0) + 1);
                         }
+                        if (vaultIdSet.has(edge.from)) {
+                            vaultCrossDegree.set(edge.from, (vaultCrossDegree.get(edge.from) ?? 0) + 1);
+                        }
+                        if (vaultIdSet.has(edge.to)) {
+                            vaultCrossDegree.set(edge.to, (vaultCrossDegree.get(edge.to) ?? 0) + 1);
+                        }
                     }
                     const vaultNodes = page.nodes.map((node) => ({
                         id: node.id,
                         sourceKind: "vault",
                         title: truncateTitle(node.title),
-                        degree: node.degree,
+                        degree: node.degree + (vaultCrossDegree.get(node.id) ?? 0),
                         recordKind: "page",
                         recordType: node.recordType.slice(0, 64),
                         claimCount: node.claimCount,
@@ -1799,7 +1815,7 @@ export function createMemorySagService(api, events, options) {
                         degree: libraryDegree.get(input.id) ?? 0,
                     }));
                     const allNodes = [...vaultNodes, ...libraryNodes].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
-                    const total = page.total + libraryNodes.length;
+                    const total = allNodes.length;
                     const pageNodes = truncateExploreTitles(allNodes.slice(offset, offset + limit));
                     const pageIds = new Set(pageNodes.map((node) => node.id));
                     const edgeByKey = new Map();
@@ -1828,7 +1844,9 @@ export function createMemorySagService(api, events, options) {
                                 : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
                             total,
                             offset,
-                            nextOffset: offset + rows.length < total ? offset + rows.length : null,
+                            nextOffset: rows.length > 0 && offset + rows.length < total
+                                ? offset + rows.length
+                                : null,
                         };
                     }, {
                         maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
@@ -1838,14 +1856,9 @@ export function createMemorySagService(api, events, options) {
                 }
                 const nodes = [];
                 if (includeVault && vault && vaultVisibleCount > 0) {
-                    const vaultSummaryOpts = pageModel
-                        ? {
-                            recordKind: "page",
-                            ...(explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : {}),
-                        }
-                        : explicitSample
-                            ? { limit: FEATURE_BUDGET.maxExploreNodes }
-                            : undefined;
+                    const vaultSummaryOpts = explicitSample
+                        ? { limit: FEATURE_BUDGET.maxExploreNodes }
+                        : undefined;
                     const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, vaultSummaryOpts));
                     for (const summary of rows) {
                         nodes.push({
@@ -1888,7 +1901,9 @@ export function createMemorySagService(api, events, options) {
                             : edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)),
                         total,
                         offset,
-                        nextOffset: offset + rows.length < total ? offset + rows.length : null,
+                        nextOffset: rows.length > 0 && offset + rows.length < total
+                            ? offset + rows.length
+                            : null,
                     };
                 }, {
                     maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
@@ -2007,13 +2022,18 @@ export function createMemorySagService(api, events, options) {
                     }, access.assertCurrent);
                 }
             }
-            if (!edge) {
+            // A persisted shared-claims edge intentionally stores no terms. Recompute
+            // the pair's shared terms so the shared claim list and snippet evidence can
+            // be returned together, and so an explicit `term` can still be validated.
+            if (!edge || edge.terms.length === 0) {
                 const pair = buildExploreGraph([fromEntry.node, toEntry.node], { minScore: 0 });
                 const found = pair.edges.find((candidate) => (candidate.from === input.fromId && candidate.to === input.toId) ||
                     (candidate.from === input.toId && candidate.to === input.fromId));
-                edge = found
-                    ? { fromId: found.from, toId: found.to, score: found.score, terms: found.terms }
-                    : null;
+                if (found) {
+                    edge = edge
+                        ? { ...edge, terms: found.terms }
+                        : { fromId: found.from, toId: found.to, score: found.score, terms: found.terms };
+                }
             }
             if (!edge) {
                 if (sharedClaims.length > 0) {
