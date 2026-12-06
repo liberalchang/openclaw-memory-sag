@@ -33,7 +33,7 @@ import { reportScribeSkillProblems, scribeSkillCheckAnswer, } from "./scribes/sk
 import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import { Stores } from "./stores/stores.js";
-import { projectLeanToolResult } from "./tool-results.js";
+import { projectLeanToolResult, stripUndefined } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
 import { bundledOntologyView } from "./ontology/view.js";
 import { toRememberInput } from "./vault/structured-ops.js";
@@ -1013,7 +1013,7 @@ export function createMemorySagService(api, events, options) {
         if (context.source === "tool") {
             return projectLeanToolResult(opName, full);
         }
-        return full;
+        return stripUndefined(full);
     };
     const handlers = {
         // =========================================================================

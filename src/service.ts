@@ -86,7 +86,7 @@ import { StorageClient } from "./storage/client.js";
 import { AUTHORITY_REVOKED, AuthorityRevokedError } from "./stores/protocol.js";
 import type { StoreRuntime } from "./stores/runtime.js";
 import { Stores, type StoresChangedEvent } from "./stores/stores.js";
-import { projectLeanToolResult } from "./tool-results.js";
+import { projectLeanToolResult, stripUndefined } from "./tool-results.js";
 import { extractBodyLinkTargets } from "./vault/lifecycle.js";
 import type { ScanIssue } from "./vault/scanner.js";
 import { bundledOntologyView } from "./ontology/view.js";
@@ -1428,7 +1428,7 @@ export function createMemorySagService(
     if (context.source === "tool") {
       return projectLeanToolResult(opName, full);
     }
-    return full;
+    return stripUndefined(full);
   };
 
   const handlers: FeatureHandlers<FullOutputContract> = {

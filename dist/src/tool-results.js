@@ -315,9 +315,30 @@ const projectors = {
  * stripping verbose UI-only trace/byte/raw fields while preserving every contract-required
  * field, citations, anchor warnings, receipts and Scorer degradation notices.
  */
+/**
+ * Host JSON validation rejects \`undefined\` anywhere in a feature output, and hand-written
+ * projectors keep regressing by writing optional keys unconditionally. Normalise once at the
+ * boundary instead of relying on every projector to remember conditional spreads.
+ */
+export function stripUndefined(value) {
+    if (Array.isArray(value)) {
+        return value.map((item) => stripUndefined(item));
+    }
+    if (value && typeof value === "object") {
+        const out = {};
+        for (const [key, item] of Object.entries(value)) {
+            if (item === undefined) {
+                continue;
+            }
+            out[key] = stripUndefined(item);
+        }
+        return out;
+    }
+    return value;
+}
 export function projectLeanToolResult(operation, fullResult) {
     const projector = projectors[operation];
-    return projector ? projector(fullResult) : fullResult;
+    return stripUndefined(projector ? projector(fullResult) : fullResult);
 }
 export const leanToolResults = {
     project: projectLeanToolResult,
