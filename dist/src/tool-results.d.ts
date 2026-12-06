@@ -10,6 +10,8 @@ import type { ContractOperationName, ContractOutput } from "./contract.js";
  * boundary instead of relying on every projector to remember conditional spreads.
  */
 export declare function stripUndefined<T>(value: T): T;
+/** Final JSON-safe normalisation: drops undefined, bigint and prototypes the host rejects. */
+export declare function toHostJson<T>(value: T): T;
 export declare function projectLeanToolResult<K extends ContractOperationName>(operation: K, fullResult: ContractOutput<K>): ContractOutput<K>;
 export declare const leanToolResults: {
     readonly project: typeof projectLeanToolResult;

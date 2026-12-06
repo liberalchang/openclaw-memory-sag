@@ -363,7 +363,13 @@ const projectors: Projectors = {
  */
 export function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
-    return value.map((item) => stripUndefined(item)) as T;
+    return value.flatMap((item) => {
+      const next = stripUndefined(item);
+      return next === undefined ? [] : [next];
+    }) as T;
+  }
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return null as T;
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -376,6 +382,19 @@ export function stripUndefined<T>(value: T): T {
     return out as T;
   }
   return value;
+}
+
+/** Final JSON-safe normalisation: drops undefined, bigint and prototypes the host rejects. */
+export function toHostJson<T>(value: T): T {
+  try {
+    return JSON.parse(
+      JSON.stringify(value, (_key, item) =>
+        typeof item === "bigint" ? item.toString() : item,
+      ),
+    ) as T;
+  } catch {
+    return value;
+  }
 }
 
 export function projectLeanToolResult<K extends ContractOperationName>(
