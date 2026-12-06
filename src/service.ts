@@ -25,6 +25,7 @@ import { buildCrossSourceCommunityEdges } from "./explore/community.js";
 import { capExploreEdges, fitExploreToBudget, truncateExploreTitles } from "./explore/budget.js";
 import {
   buildExploreGraph,
+  resolveAdaptiveMinScore,
   type ExploreNodeInput,
   type ExploreSharedTerm,
 } from "./explore/graph.js";
@@ -675,6 +676,13 @@ export function emptyExploreGraph(scope: ExploreScopeValue): ExploreGraphViewPay
   return { scope, nodes: [], edges: [], total: 0, offset: 0, nextOffset: null };
 }
 
+function withEffectiveMinScore<T extends object>(
+  payload: T,
+  minScore: number,
+): T & { effectiveMinScore: number } {
+  return { ...payload, effectiveMinScore: minScore };
+}
+
 function exploreVisibleRecordCount(overview: ExploreOverview | LibraryExploreOverview): number {
   return "visibleNodeCount" in overview ? overview.visibleNodeCount : overview.summaryCount;
 }
@@ -1204,9 +1212,7 @@ export function createMemorySagService(
                 writesEnabled: true,
               });
               await runOnStore(backgroundAccess, (client, pinned) =>
-                client.reconcileExploreGraph(pinned, {
-                  minScore: EXPLORE_RECONCILE_MIN_SCORE,
-                }),
+                client.reconcileExploreGraph(pinned),
               );
             } catch {
               // Nightly maintenance retries any partition that could not warm here.
@@ -1249,7 +1255,7 @@ export function createMemorySagService(
       vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
       if (shouldSyncReconcile(vault)) {
         await runOnStore(access, (client, pinned) =>
-          client.reconcileExploreGraph(pinned, { minScore: EXPLORE_RECONCILE_MIN_SCORE }),
+          client.reconcileExploreGraph(pinned),
         );
         vault = await runOnStore(access, (client, pinned) => client.exploreOverview(pinned));
       }
@@ -1998,7 +2004,6 @@ export function createMemorySagService(
         1,
         Math.min(FEATURE_BUDGET.maxExploreNodes, Math.floor(input.limit ?? 100)),
       );
-      const minScore = Math.max(0, Math.min(1, input.minScore ?? 0.05));
       const view = input.view ?? "auto";
 
       const includeVault = scope !== "library";
@@ -2012,6 +2017,10 @@ export function createMemorySagService(
       const vaultVisibleCount = vault?.summaryCount ?? 0;
       const libraryVisibleCount = library?.visibleNodeCount ?? 0;
       const visibleCount = vaultVisibleCount + libraryVisibleCount;
+      const minScore =
+        input.minScore !== undefined && Number.isFinite(input.minScore)
+          ? Math.max(0, Math.min(1, input.minScore))
+          : resolveAdaptiveMinScore(visibleCount);
 
       if (input.id) {
         const id = input.id;
@@ -2111,23 +2120,33 @@ export function createMemorySagService(
         }
 
         if (!expanded) {
-          return maybeProject(context, "explore", {
-            ...emptyExploreGraph(scope),
-            level: "subgraph",
-            focusId: id,
-            depth,
-          });
+          return maybeProject(
+            context,
+            "explore",
+            withEffectiveMinScore(
+              {
+                ...emptyExploreGraph(scope),
+                level: "subgraph" as const,
+                focusId: id,
+                depth,
+              },
+              minScore,
+            ),
+          );
         }
         return maybeProject(
           context,
           "explore",
-          fitExploreToBudget(
-            buildExploreSubgraphPayload(
-              scope,
-              expanded.sourceKind,
-              expanded.graph,
-              minScore,
+          withEffectiveMinScore(
+            fitExploreToBudget(
+              buildExploreSubgraphPayload(
+                scope,
+                expanded.sourceKind,
+                expanded.graph,
+                minScore,
+              ),
             ),
+            minScore,
           ),
         );
       }
@@ -2177,20 +2196,23 @@ export function createMemorySagService(
         return maybeProject(
           context,
           "explore",
-          fitExploreToBudget({
-            scope,
-            nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
-            edges: [],
-            total: visibleCount,
-            offset: 0,
-            nextOffset: null,
-            level: "nodes",
-            degraded: true,
-            degradedReason: "graph_indexing" as const,
-            hint:
-              coldSource.hint ??
-              "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
-          }),
+          withEffectiveMinScore(
+            fitExploreToBudget({
+              scope,
+              nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
+              edges: [],
+              total: visibleCount,
+              offset: 0,
+              nextOffset: null,
+              level: "nodes",
+              degraded: true,
+              degradedReason: "graph_indexing" as const,
+              hint:
+                coldSource.hint ??
+                "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
+            }),
+            minScore,
+          ),
         );
       }
 
@@ -2266,7 +2288,11 @@ export function createMemorySagService(
             maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
           },
         );
-        return maybeProject(context, "explore", admitted.payload);
+        return maybeProject(
+          context,
+          "explore",
+          withEffectiveMinScore(admitted.payload, minScore),
+        );
       }
 
       const clusterSources: ExploreClusterSource[] = [];
@@ -2277,18 +2303,25 @@ export function createMemorySagService(
         clusterSources.push({ sourceKind: "library", overview: library });
       }
       if (clusterSources.length === 0) {
-        return maybeProject(context, "explore", emptyExploreGraph(scope));
+        return maybeProject(
+          context,
+          "explore",
+          withEffectiveMinScore(emptyExploreGraph(scope), minScore),
+        );
       }
       return maybeProject(
         context,
         "explore",
-        fitExploreToBudget(
-          buildExploreClusterPayload(scope, clusterSources, {
-            offset,
-            limit,
-            maxEdges: FEATURE_BUDGET.maxExploreEdges,
-            minScore,
-          }),
+        withEffectiveMinScore(
+          fitExploreToBudget(
+            buildExploreClusterPayload(scope, clusterSources, {
+              offset,
+              limit,
+              maxEdges: FEATURE_BUDGET.maxExploreEdges,
+              minScore,
+            }),
+          ),
+          minScore,
         ),
       );
     },

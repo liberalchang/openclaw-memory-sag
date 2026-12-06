@@ -238,6 +238,8 @@ export const zhCnMessages: DeepString<SagMessages> = {
       },
       stats: "节点 {nodes} · 边 {edges}",
       minScore: "最低相似度",
+      autoScore: "自动（{score}）",
+      resetAuto: "重置为自动",
       refresh: "刷新",
       graphLabel: "关联图谱：{nodes} 个节点、{edges} 条边。可切换到列表视图进行键盘操作。",
       legendVault: "记忆",

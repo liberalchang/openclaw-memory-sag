@@ -821,9 +821,9 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/bba22fe9c6196bf95fe6bcd1aa358ac3dc67427bd770f12deeda278b97ada16b/index.js",
+    "entry": "dist/control-ui/790f77dff7a01d5604ecb656927a55e6761823a8901f49fd9ba2c1e2a2b8d0cf/index.js",
     "styles": [
-      "dist/control-ui/bba22fe9c6196bf95fe6bcd1aa358ac3dc67427bd770f12deeda278b97ada16b/index.css"
+      "dist/control-ui/790f77dff7a01d5604ecb656927a55e6761823a8901f49fd9ba2c1e2a2b8d0cf/index.css"
     ]
   }
 }

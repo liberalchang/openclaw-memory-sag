@@ -4,13 +4,66 @@
  * Computes document vectors with `w = weight * idf`, L2-normalises them, builds
  * an inverted index truncated to the strongest 101 postings per term, then
  * derives undirected cosine edges while keeping only each node's Top-5 edges.
+ * High-DF terms are pruned before vectors (see `docs/explore-scoring-defaults.md`).
  * No I/O, no LLM, no persistence.
  */
 export const EXPLORE_MAX_NEIGHBORS = 5;
 export const EXPLORE_MAX_TERMS = 16;
 export const EXPLORE_POSTING_LIMIT = 101;
 export const EXPLORE_CANDIDATE_LIMIT = 100;
+/**
+ * Historical baseline (`N <= 100`) and the floor of the scale-adaptive
+ * threshold; derivation and bands: `docs/explore-scoring-defaults.md`.
+ */
 export const EXPLORE_DEFAULT_MIN_SCORE = 0.05;
+export const EXPLORE_ADAPTIVE_ANCHOR_DOCS = 100;
+export const EXPLORE_ADAPTIVE_SLOPE = 0.08;
+export const EXPLORE_ADAPTIVE_MAX_MIN_SCORE = 0.28;
+/**
+ * Scale-adaptive default edge threshold. The 0.05 baseline, the 0.08 logarithmic
+ * slope and the 0.28 ceiling are derived and justified in
+ * `docs/explore-scoring-defaults.md`.
+ */
+export function resolveAdaptiveMinScore(docCount) {
+    if (!Number.isFinite(docCount) || docCount <= EXPLORE_ADAPTIVE_ANCHOR_DOCS) {
+        return EXPLORE_DEFAULT_MIN_SCORE;
+    }
+    const raw = EXPLORE_DEFAULT_MIN_SCORE +
+        EXPLORE_ADAPTIVE_SLOPE * Math.log10(docCount / EXPLORE_ADAPTIVE_ANCHOR_DOCS);
+    return Math.min(EXPLORE_ADAPTIVE_MAX_MIN_SCORE, Math.round(raw * 100) / 100);
+}
+/**
+ * Scale-adaptive document-frequency pruning ratio. The bands and their sources
+ * are documented in `docs/explore-scoring-defaults.md`; `N < 20` keeps pruning
+ * off so tiny corpora and the 0.2.11 baselines are unchanged.
+ */
+export function resolveExploreMaxDfRatio(docCount) {
+    if (!Number.isFinite(docCount) || docCount < 20) {
+        return 1;
+    }
+    if (docCount < 200) {
+        return 0.5;
+    }
+    if (docCount < 2000) {
+        return 0.3;
+    }
+    return 0.15;
+}
+/** Count the documents in which each term occurs (first occurrence per doc). */
+export function collectDocumentFrequency(inputs) {
+    const documentFrequency = new Map();
+    for (const input of inputs) {
+        const seen = new Set();
+        for (const term of input.terms) {
+            if (!term.term || !finitePositive(term.weight) || seen.has(term.term)) {
+                continue;
+            }
+            seen.add(term.term);
+            documentFrequency.set(term.term, (documentFrequency.get(term.term) ?? 0) + 1);
+        }
+    }
+    return documentFrequency;
+}
 function compareIds(a, b) {
     return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -40,24 +93,25 @@ export function buildExploreGraph(inputs, options = {}) {
     if (docCount === 0) {
         return { nodes: [], edges: [], neighborsById: new Map() };
     }
-    const documentFrequency = new Map();
-    for (const input of inputs) {
-        const seen = new Set();
-        for (const term of input.terms) {
-            if (!term.term || !finitePositive(term.weight) || seen.has(term.term)) {
-                continue;
-            }
-            seen.add(term.term);
-            documentFrequency.set(term.term, (documentFrequency.get(term.term) ?? 0) + 1);
-        }
-    }
+    const corpusDocCount = Number.isFinite(options.corpusDocCount) && options.corpusDocCount > 0
+        ? Math.floor(options.corpusDocCount)
+        : docCount;
+    const maxDfRatio = Number.isFinite(options.maxDfRatio)
+        ? Math.max(0, Math.min(1, options.maxDfRatio))
+        : resolveExploreMaxDfRatio(corpusDocCount);
+    const documentFrequency = collectDocumentFrequency(inputs);
+    const corpusDocumentFrequency = options.corpusDocumentFrequency;
+    const frequencyOf = (term) => corpusDocumentFrequency?.get(term) ?? documentFrequency.get(term) ?? 0;
+    const isPruned = (term) => frequencyOf(term) / corpusDocCount > maxDfRatio;
+    // Drop high-DF generic terms before vectors are built so they cannot dilute
+    // L2 norms or crowd the truncated posting lists.
     const docs = inputs.map((input) => {
         const weights = new Map();
         for (const term of input.terms) {
-            if (!term.term || !finitePositive(term.weight)) {
+            if (!term.term || !finitePositive(term.weight) || isPruned(term.term)) {
                 continue;
             }
-            const idf = inverseDocumentFrequency(documentFrequency.get(term.term) ?? 0, docCount);
+            const idf = inverseDocumentFrequency(frequencyOf(term.term), corpusDocCount);
             weights.set(term.term, (weights.get(term.term) ?? 0) + term.weight * idf);
         }
         let sumSquares = 0;

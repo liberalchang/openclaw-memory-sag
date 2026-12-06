@@ -229,6 +229,8 @@ export declare function selectMessages(locale: string): {
             };
             readonly stats: string;
             readonly minScore: string;
+            readonly autoScore: string;
+            readonly resetAuto: string;
             readonly refresh: string;
             readonly graphLabel: string;
             readonly legendVault: string;

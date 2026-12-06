@@ -1779,6 +1779,7 @@ export const contract = defineContract({
                     depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
                     graphVersion: Type.Optional(Type.Integer({ minimum: 0 })),
                     totalRecords: Type.Optional(Type.Integer({ minimum: 0 })),
+                    effectiveMinScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
                     degraded: Type.Optional(Type.Boolean()),
                     degradedReason: Type.Optional(Type.Union([
                         Type.Literal("budget_capped"),

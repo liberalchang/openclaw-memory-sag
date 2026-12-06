@@ -181,7 +181,9 @@ describe("Explore pure TF-IDF graph", () => {
       );
     }
 
-    const graph = buildExploreGraph(nodes, { minScore: 0 });
+    // DF pruning is disabled here so the 105-doc corpus still exercises the
+    // 101-posting truncation this test isolates.
+    const graph = buildExploreGraph(nodes, { minScore: 0, maxDfRatio: 1 });
     expect(graph.edges.length).toBeGreaterThan(0);
     const touched = new Set<string>();
     for (const edge of graph.edges) {
@@ -836,6 +838,7 @@ describe("sag_explore ACL and storeless behaviour", () => {
         total: 0,
         offset: 0,
         nextOffset: null,
+        effectiveMinScore: 0.05,
       });
       expect((await service.handlers.explore({ scope: "vault" }, privToolCtx)).nodes).toEqual([]);
 
