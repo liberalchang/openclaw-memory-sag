@@ -19,7 +19,13 @@ export const LIBRARY_EXPLORE_TABLES = {
 const COLD_START_SUMMARY_LIMIT = 2000;
 const STALE_CACHE_SYNC_LIMIT = 500;
 const MAX_INCREMENTAL_RUNS = 10;
-const MIN_SCORE_HYSTERESIS = 0.02;
+/**
+ * Adaptive-threshold hysteresis in integer hundredths. Raw float subtraction of
+ * 0.02 steps is unreliable (`0.09 - 0.07 === 0.01999999999999999`), which would
+ * wrongly keep a stale threshold on a real band crossing, so scores are rounded
+ * to cents before comparison.
+ */
+const MIN_SCORE_HYSTERESIS_CENTS = 2;
 const GRAPH_INDEXING_HINT = "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。";
 function compareText(a, b) {
     return a < b ? -1 : a > b ? 1 : 0;
@@ -321,9 +327,17 @@ function incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, 
     // Build a focused subgraph over the changed nodes plus every node sharing a term
     // with them, then keep only edges incident to the changed nodes. IDF and DF
     // pruning use the full corpus so incremental scores match a full rebuild.
+    // Terms the builder prunes cannot produce edges, so they are skipped here too.
+    const corpusDocCount = Math.max(1, inputs.length);
+    const isUsableTerm = (term) => Boolean(term.term) &&
+        Number.isFinite(term.weight) &&
+        term.weight > 0 &&
+        (corpusDocumentFrequency.get(term.term) ?? 0) / corpusDocCount <= maxDfRatio;
     const termIndex = new Map();
     for (const input of inputs) {
         for (const term of input.terms) {
+            if (!isUsableTerm(term))
+                continue;
             const ids = termIndex.get(term.term) ?? new Set();
             ids.add(input.id);
             termIndex.set(term.term, ids);
@@ -335,6 +349,8 @@ function incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, 
         if (!input)
             continue;
         for (const term of input.terms) {
+            if (!isUsableTerm(term))
+                continue;
             for (const neighbor of termIndex.get(term.term) ?? []) {
                 candidates.add(neighbor);
             }
@@ -392,15 +408,26 @@ function incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, 
         summaryCount: rows.length,
     };
 }
-/** Adaptive default with a hysteresis band so small growth does not rebuild. */
-function resolveReconcileMinScore(explicit, docCount, previous) {
+function scoreCents(score) {
+    return Math.round(score * 100);
+}
+/**
+ * Adaptive default with a hysteresis band so small growth does not rebuild.
+ * A `graph_version = 0` row is the cold-start placeholder written by
+ * `markExploreDirty`; its column defaults (`min_score = 0.05`) are not a
+ * previous decision, so the adaptive target must win on the first build.
+ */
+function resolveReconcileMinScore(explicit, docCount, previous, forceFull) {
     if (explicit !== undefined && Number.isFinite(explicit)) {
         return explicit;
     }
     const target = resolveAdaptiveMinScore(docCount);
-    if (previous !== null &&
+    if (!forceFull &&
+        previous !== null &&
+        previous.graph_version > 0 &&
         Number.isFinite(previous.min_score) &&
-        Math.abs(previous.min_score - target) < MIN_SCORE_HYSTERESIS) {
+        Math.abs(scoreCents(previous.min_score) - scoreCents(target)) <
+            MIN_SCORE_HYSTERESIS_CENTS) {
         return previous.min_score;
     }
     return target;
@@ -412,7 +439,7 @@ export function reconcileExploreGraph(db, cfg, options = {}) {
     const rows = cfg.loadSummaries(db);
     const fingerprint = computeFingerprint(rows);
     const previous = readMeta(db, cfg);
-    const minScore = resolveReconcileMinScore(options.minScore, rows.length, previous);
+    const minScore = resolveReconcileMinScore(options.minScore, rows.length, previous, forceFull);
     const maxDfRatio = resolveExploreMaxDfRatio(rows.length);
     const minScoreMatches = previous !== null && Math.abs(previous.min_score - minScore) < 1e-9;
     const maxDfRatioMatches = previous !== null && Math.abs(previous.max_df_ratio - maxDfRatio) < 1e-9;

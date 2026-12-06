@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   buildExploreGraph,
   collectDocumentFrequency,
@@ -8,7 +8,7 @@ import {
   type ExploreGraphResult,
   type ExploreNodeInput,
 } from "../src/explore/graph.js";
-import { reconcileVaultExploreGraph } from "../src/explore/store.js";
+import { markVaultExploreDirty, reconcileVaultExploreGraph } from "../src/explore/store.js";
 import { ensureStateSchema } from "../src/storage/state-schema.js";
 import { mulberry32 } from "./helpers/synthetic-scale.js";
 
@@ -111,6 +111,27 @@ function sampleNodes(ids: ReadonlyArray<string>, count: number, seed: number): s
   return picked;
 }
 
+/** Scan every retained edge, not just the sampled incident set, for generic terms. */
+function collectGenericLeaks(graph: ExploreGraphResult, corpus: Corpus): string[] {
+  const leaks = graph.edges.flatMap((edge) =>
+    edge.terms
+      .filter((term) => corpus.genericTerms.has(term.term))
+      .map((term) => term.term),
+  );
+  return [...new Set(leaks)];
+}
+
+/** Fraction of the seed bridge pairs that survived as edges. */
+function bridgeRecall(graph: ExploreGraphResult, corpus: Corpus): number {
+  if (corpus.bridgeDocPairs.size === 0) return 1;
+  const edgePairs = new Set(graph.edges.map((edge) => pairKey(edge.from, edge.to)));
+  let recovered = 0;
+  for (const key of corpus.bridgeDocPairs) {
+    if (edgePairs.has(key)) recovered += 1;
+  }
+  return recovered / corpus.bridgeDocPairs.size;
+}
+
 function evaluateGraph(
   graph: ExploreGraphResult,
   corpus: Corpus,
@@ -119,6 +140,7 @@ function evaluateGraph(
   nonIsolatedRatio: number;
   averageDegree: number;
   genericLeaks: string[];
+  bridgeRecall: number;
 } {
   const nonIsolated = graph.nodes.filter((node) => node.degree > 0).map((node) => node.id);
   const sampled = new Set(sampleNodes(nonIsolated, SAMPLE_SIZE, SAMPLE_SEED));
@@ -126,16 +148,14 @@ function evaluateGraph(
     (edge) => sampled.has(edge.from) || sampled.has(edge.to),
   );
   const meaningful = incident.filter((edge) => isMeaningful(corpus, edge.from, edge.to));
-  const genericLeaks = incident.flatMap((edge) =>
-    edge.terms.filter((term) => corpus.genericTerms.has(term.term)).map((term) => term.term),
-  );
   const averageDegree =
     graph.nodes.reduce((sum, node) => sum + node.degree, 0) / Math.max(1, graph.nodes.length);
   return {
     precision: incident.length === 0 ? 0 : meaningful.length / incident.length,
     nonIsolatedRatio: nonIsolated.length / Math.max(1, graph.nodes.length),
     averageDegree,
-    genericLeaks: [...new Set(genericLeaks)],
+    genericLeaks: collectGenericLeaks(graph, corpus),
+    bridgeRecall: bridgeRecall(graph, corpus),
   };
 }
 
@@ -347,14 +367,83 @@ describe("O-8 reconcile hysteresis", () => {
       db.close();
     }
   });
+
+  // Float subtraction makes 0.09 - 0.07 land at 0.01999999999999999, which the
+  // old `< 0.02` check treated as inside the band and skipped the rebuild.
+  it("crosses the band at 0.07 -> 0.09", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const termsFor = (index: number) => [
+        { term: `topic${index % 10}`, weight: 1 },
+        { term: `solo${index}`, weight: 1 },
+      ];
+      seedSummaries(db, makeInputs(160, termsFor));
+      expect(reconcileVaultExploreGraph(db, PARTITION).mode).toBe("full");
+      expect(readMeta(db).min_score).toBeCloseTo(0.07, 10);
+
+      seedSummaries(db, makeInputs(316, termsFor));
+      const grown = reconcileVaultExploreGraph(db, PARTITION);
+      expect(grown.mode).toBe("full");
+      expect(readMeta(db).min_score).toBeCloseTo(0.09, 10);
+    } finally {
+      db.close();
+    }
+  });
+
+  // 0.21 - 0.19 is also 0.01999999999999999; the graph must not stay on 0.19.
+  it("crosses the band at 0.19 -> 0.21", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      seedSummaries(db, makeInputs(10_000, (index) => [{ term: `solo${index}`, weight: 1 }]));
+      expect(reconcileVaultExploreGraph(db, PARTITION).mode).toBe("full");
+      db.prepare(`UPDATE explore_graph_meta_v1 SET min_score = 0.19 WHERE partition = ?`).run(
+        PARTITION,
+      );
+
+      const regrown = reconcileVaultExploreGraph(db, PARTITION);
+      expect(regrown.mode).toBe("full");
+      expect(readMeta(db).min_score).toBeCloseTo(0.21, 10);
+    } finally {
+      db.close();
+    }
+  });
+
+  // The real write path stamps a graph_version = 0 placeholder with default
+  // min_score 0.05 before the first reconcile; it must not win the hysteresis.
+  it("ignores the cold-start dirty placeholder when picking the adaptive target", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const termsFor = (index: number) => [
+        { term: `topic${index % 10}`, weight: 1 },
+        { term: `solo${index}`, weight: 1 },
+      ];
+      seedSummaries(db, makeInputs(150, termsFor));
+      markVaultExploreDirty(db, PARTITION);
+
+      const first = reconcileVaultExploreGraph(db, PARTITION);
+      expect(first.mode).toBe("full");
+      expect(readMeta(db).min_score).toBeCloseTo(0.06, 10);
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("O-8 10,000-record edge quality", () => {
-  const corpus = buildNoisyCorpus();
-  const docCount = corpus.inputs.length;
-  const control = buildExploreGraph(corpus.inputs, { minScore: 0.05, maxDfRatio: 1 });
-  const experiment = buildExploreGraph(corpus.inputs, {
-    minScore: resolveAdaptiveMinScore(docCount),
+  let corpus!: Corpus;
+  let docCount = 0;
+  let control!: ExploreGraphResult;
+  let experiment!: ExploreGraphResult;
+  let ablated!: ExploreGraphResult;
+
+  beforeAll(() => {
+    corpus = buildNoisyCorpus();
+    docCount = corpus.inputs.length;
+    control = buildExploreGraph(corpus.inputs, { minScore: 0.05, maxDfRatio: 1 });
+    experiment = buildExploreGraph(corpus.inputs, {
+      minScore: resolveAdaptiveMinScore(docCount),
+    });
+    ablated = buildExploreGraph(corpus.inputs, { minScore: 0.21, maxDfRatio: 1 });
   });
 
   it("uses the 0.21 / 0.15 defaults at 10,000 records", () => {
@@ -370,6 +459,12 @@ describe("O-8 10,000-record edge quality", () => {
     expect(metrics.nonIsolatedRatio).toBeGreaterThanOrEqual(0.75);
     expect(metrics.averageDegree).toBeGreaterThanOrEqual(1.5);
     expect(metrics.averageDegree).toBeLessThanOrEqual(6);
+    expect(metrics.bridgeRecall).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it("scans every retained edge for leaks, not just the sample", () => {
+    expect(experiment.edges.length).toBeGreaterThan(1_000);
+    expect(collectGenericLeaks(ablated, corpus).length).toBeGreaterThan(0);
   });
 
   it("shows the pre-O-8 baseline is measurably noisier", () => {

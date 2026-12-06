@@ -4,12 +4,17 @@
  * Computes document vectors with `w = weight * idf`, L2-normalises them, builds
  * an inverted index truncated to the strongest 101 postings per term, then
  * derives undirected cosine edges while keeping only each node's Top-5 edges.
+ * High-DF terms are pruned before vectors (see `docs/explore-scoring-defaults.md`).
  * No I/O, no LLM, no persistence.
  */
 export const EXPLORE_MAX_NEIGHBORS = 5;
 export const EXPLORE_MAX_TERMS = 16;
 export const EXPLORE_POSTING_LIMIT = 101;
 export const EXPLORE_CANDIDATE_LIMIT = 100;
+/**
+ * Historical baseline (`N <= 100`) and the floor of the scale-adaptive
+ * threshold; derivation and bands: `docs/explore-scoring-defaults.md`.
+ */
 export const EXPLORE_DEFAULT_MIN_SCORE = 0.05;
 export const EXPLORE_ADAPTIVE_ANCHOR_DOCS = 100;
 export const EXPLORE_ADAPTIVE_SLOPE = 0.08;

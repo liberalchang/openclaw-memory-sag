@@ -84,6 +84,11 @@ function truncate(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+/** Escape pipes so content cannot break out of a Markdown table cell. */
+function cell(text: string): string {
+  return text.replace(/\|/g, "\\|");
+}
+
 function sharedTerms(termsJson: string): string {
   try {
     const parsed = JSON.parse(termsJson) as unknown;
@@ -193,10 +198,10 @@ function main(): void {
       seen.add(key);
       index += 1;
       rows.push(
-        `| ${index} | ${titleFor(edge.from_id)} | ${titleFor(edge.to_id)} | ` +
-          `${edge.edge_kind ?? "semantic"} | ${edge.score.toFixed(4)} | ` +
-          `${sharedTerms(edge.terms_json) || "—"} | ${summaryFor(edge.from_id) || "—"} | ` +
-          `${summaryFor(edge.to_id) || "—"} |  |  |`,
+        `| ${index} | ${cell(titleFor(edge.from_id))} | ${cell(titleFor(edge.to_id))} | ` +
+          `${cell(edge.edge_kind ?? "semantic")} | ${edge.score.toFixed(4)} | ` +
+          `${cell(sharedTerms(edge.terms_json)) || "—"} | ${cell(summaryFor(edge.from_id)) || "—"} | ` +
+          `${cell(summaryFor(edge.to_id)) || "—"} |  |  |`,
       );
     }
 

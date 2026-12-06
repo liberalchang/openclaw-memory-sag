@@ -289,8 +289,13 @@ export async function renderExploreView(
   }
   scopeGroup.append(scopeSegmented);
 
+  const reportedMinScore = graphRes.effectiveMinScore;
+  if (typeof reportedMinScore === "number") {
+    s.exploreEffectiveMinScore = reportedMinScore;
+  }
   const effectiveMinScore =
-    graphRes.effectiveMinScore ??
+    reportedMinScore ??
+    s.exploreEffectiveMinScore ??
     resolveAdaptiveMinScore(graphRes.totalRecords ?? nodes.length);
   const manualMinScore = s.exploreMinScore;
   const sliderScore = manualMinScore ?? effectiveMinScore;
