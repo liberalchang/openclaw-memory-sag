@@ -672,6 +672,29 @@ const ExploreSourceKindSchema = Type.Union([
     Type.Literal("vault"),
     Type.Literal("library"),
 ]);
+/** O-4 / O-5 record kinds. O-4 populates `page`; the rest are forward-compatible. */
+const ExploreRecordKindSchema = Type.Union([
+    Type.Literal("page"),
+    Type.Literal("claim"),
+    Type.Literal("library"),
+    Type.Literal("cluster"),
+]);
+/** O-4 uses `shared_claims` / `semantic`; the remaining literals are O-5-forward-compatible. */
+const ExploreEdgeKindSchema = Type.Union([
+    Type.Literal("shared_claims"),
+    Type.Literal("semantic"),
+    Type.Literal("claim_entity"),
+    Type.Literal("claim_relation"),
+    Type.Literal("shared_pages"),
+]);
+const ExploreSharedClaimItemSchema = Type.Object({
+    id: Type.String(),
+    title: Type.String({ maxLength: FEATURE_BUDGET.titleMaxChars }),
+    claimKind: Type.Optional(Type.String({ maxLength: 64 })),
+    assertionOrigin: Type.Optional(Type.String({ maxLength: 64 })),
+    excerpt: Type.Optional(Type.String({ maxLength: FEATURE_BUDGET.excerptMaxChars })),
+    updatedAt: Type.Optional(Type.String({ maxLength: 64 })),
+}, { additionalProperties: false });
 const ExploreSharedTermSchema = Type.Object({
     term: Type.String(),
     score: Type.Number(),
@@ -685,6 +708,9 @@ const ExploreGraphNodeSchema = Type.Object({
     memberCount: Type.Optional(Type.Integer({ minimum: 1 })),
     communityId: Type.Optional(Type.String()),
     topTerms: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),
+    recordKind: Type.Optional(ExploreRecordKindSchema),
+    recordType: Type.Optional(Type.String({ maxLength: 64 })),
+    claimCount: Type.Optional(Type.Integer({ minimum: 0 })),
 }, { additionalProperties: false });
 const ExploreEdgeSchema = Type.Object({
     from: Type.String(),
@@ -692,6 +718,8 @@ const ExploreEdgeSchema = Type.Object({
     score: Type.Number(),
     terms: Type.Array(ExploreSharedTermSchema, { maxItems: 16 }),
     weight: Type.Optional(Type.Integer({ minimum: 1 })),
+    edgeKind: Type.Optional(ExploreEdgeKindSchema),
+    relation: Type.Optional(Type.String({ maxLength: 64 })),
 }, { additionalProperties: false });
 const ExploreNodeRefSchema = Type.Object({
     id: Type.String(),
@@ -1780,6 +1808,8 @@ export const contract = defineContract({
                     graphVersion: Type.Optional(Type.Integer({ minimum: 0 })),
                     totalRecords: Type.Optional(Type.Integer({ minimum: 0 })),
                     effectiveMinScore: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+                    graphModel: Type.Optional(Type.Union([Type.Literal("page"), Type.Literal("document")])),
+                    excludedClaimCount: Type.Optional(Type.Integer({ minimum: 0 })),
                     degraded: Type.Optional(Type.Boolean()),
                     degradedReason: Type.Optional(Type.Union([
                         Type.Literal("budget_capped"),
@@ -1814,6 +1844,12 @@ export const contract = defineContract({
                 term: Type.String(),
                 from: Type.Array(ExploreEvidenceSnippetSchema, { maxItems: 10 }),
                 to: Type.Array(ExploreEvidenceSnippetSchema, { maxItems: 10 }),
+                edgeKind: Type.Optional(ExploreEdgeKindSchema),
+                terms: Type.Optional(Type.Array(ExploreSharedTermSchema, { maxItems: 16 })),
+                sharedClaims: Type.Optional(Type.Array(ExploreSharedClaimItemSchema, {
+                    maxItems: FEATURE_BUDGET.maxExploreSharedClaims,
+                })),
+                totalSharedClaims: Type.Optional(Type.Integer({ minimum: 0 })),
             }, { additionalProperties: false }),
         },
         ontology: {

@@ -526,6 +526,12 @@ export function buildExploreClusterPayload(scope, sources, options) {
         level: "clusters",
         graphVersion: Math.max(0, ...sources.map((source) => source.overview.graphVersion)),
         totalRecords: sources.reduce((count, source) => count + exploreVisibleRecordCount(source.overview), 0),
+        ...(vault
+            ? {
+                graphModel: vault.overview.graphModel ?? "document",
+                excludedClaimCount: vault.overview.excludedClaimCount ?? 0,
+            }
+            : {}),
     };
     if (degradedSource) {
         payload.degraded = true;
@@ -545,6 +551,9 @@ export function buildExploreSubgraphPayload(scope, sourceKind, expanded, minScor
             sourceKind,
             title: truncateTitle(node.title),
             degree: node.degree,
+            ...(node.recordKind ? { recordKind: node.recordKind } : {}),
+            ...(node.recordType ? { recordType: node.recordType } : {}),
+            ...(node.claimCount !== undefined ? { claimCount: node.claimCount } : {}),
         })),
         edges: expanded.edges
             .filter((edge) => Number.isFinite(edge.score) && edge.score >= threshold)
@@ -553,6 +562,8 @@ export function buildExploreSubgraphPayload(scope, sourceKind, expanded, minScor
             to: edge.to,
             score: edge.score,
             terms: edge.terms,
+            ...(edge.edgeKind ? { edgeKind: edge.edgeKind } : {}),
+            ...(edge.weight !== undefined ? { weight: edge.weight } : {}),
         })),
         total: expanded.nodes.length,
         offset: 0,
@@ -1527,6 +1538,17 @@ export function createMemorySagService(api, events, options) {
             const minScore = input.minScore !== undefined && Number.isFinite(input.minScore)
                 ? Math.max(0, Math.min(1, input.minScore))
                 : resolveAdaptiveMinScore(visibleCount);
+            const graphMeta = vault !== null
+                ? {
+                    graphModel: vault.graphModel ?? "document",
+                    excludedClaimCount: vault.excludedClaimCount ?? 0,
+                }
+                : null;
+            const withGraphMeta = (payload) => {
+                if (!graphMeta)
+                    return payload;
+                return { ...payload, ...graphMeta };
+            };
             if (input.id) {
                 const id = input.id;
                 const isCluster = id.startsWith("cluster:");
@@ -1599,14 +1621,14 @@ export function createMemorySagService(api, events, options) {
                     });
                 }
                 if (!expanded) {
-                    return maybeProject(context, "explore", withEffectiveMinScore({
+                    return maybeProject(context, "explore", withEffectiveMinScore(withGraphMeta({
                         ...emptyExploreGraph(scope),
                         level: "subgraph",
                         focusId: id,
                         depth,
-                    }, minScore));
+                    }), minScore));
                 }
-                return maybeProject(context, "explore", withEffectiveMinScore(fitExploreToBudget(buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph, minScore)), minScore));
+                return maybeProject(context, "explore", withEffectiveMinScore(fitExploreToBudget(withGraphMeta(buildExploreSubgraphPayload(scope, expanded.sourceKind, expanded.graph, minScore))), minScore));
             }
             const coldSource = [vault, library].find((overview) => overview?.coldStart === true);
             if (coldSource) {
@@ -1614,6 +1636,7 @@ export function createMemorySagService(api, events, options) {
                 if (vault?.coldStart) {
                     const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, {
                         limit: FEATURE_BUDGET.maxExploreNodes,
+                        ...(vault.graphModel === "page" ? { recordKind: "page" } : {}),
                     }));
                     for (const row of rows) {
                         nodes.push({
@@ -1640,7 +1663,7 @@ export function createMemorySagService(api, events, options) {
                         });
                     }
                 }
-                return maybeProject(context, "explore", withEffectiveMinScore(fitExploreToBudget({
+                return maybeProject(context, "explore", withEffectiveMinScore(fitExploreToBudget(withGraphMeta({
                     scope,
                     nodes: nodes.slice(0, FEATURE_BUDGET.maxExploreNodes),
                     edges: [],
@@ -1652,15 +1675,62 @@ export function createMemorySagService(api, events, options) {
                     degradedReason: "graph_indexing",
                     hint: coldSource.hint ??
                         "图谱社区索引正在后台构建，请稍后刷新或运行维护任务。",
-                }), minScore));
+                })), minScore));
             }
             const useNodeLayer = view === "nodes" ||
                 (view !== "clusters" && visibleCount <= FEATURE_BUDGET.exploreLodThreshold);
             if (useNodeLayer) {
                 const explicitSample = view === "nodes" && visibleCount > FEATURE_BUDGET.exploreLodThreshold;
+                const pageModel = includeVault && vault !== null && vault.graphModel === "page";
+                const hasLibraryNodes = includeLibrary && library !== null && libraryVisibleCount > 0;
+                // O-4: a Vault-only node layer reads the precomputed page graph directly,
+                // so active claims can never leak into the small-store path.
+                if (pageModel && !hasLibraryNodes) {
+                    const page = await runOnStore(access, (client, pinned) => client.exploreNodesPage(pinned, {
+                        offset,
+                        limit,
+                        minScore,
+                        maxEdges: FEATURE_BUDGET.maxExploreEdges,
+                    }));
+                    const pageNodes = page.nodes.map((node) => ({
+                        id: node.id,
+                        sourceKind: "vault",
+                        title: truncateTitle(node.title),
+                        degree: node.degree,
+                        recordKind: "page",
+                        recordType: node.recordType,
+                        claimCount: node.claimCount,
+                    }));
+                    const payload = {
+                        scope,
+                        nodes: pageNodes,
+                        edges: page.edges.map((edge) => ({
+                            from: edge.from,
+                            to: edge.to,
+                            score: edge.score,
+                            terms: edge.terms,
+                            ...(edge.edgeKind ? { edgeKind: edge.edgeKind } : {}),
+                            ...(edge.weight !== undefined ? { weight: edge.weight } : {}),
+                        })),
+                        total: page.total,
+                        offset,
+                        nextOffset: offset + pageNodes.length < page.total
+                            ? offset + pageNodes.length
+                            : null,
+                    };
+                    return maybeProject(context, "explore", withEffectiveMinScore(fitExploreToBudget(withGraphMeta(payload)), minScore));
+                }
                 const nodes = [];
                 if (includeVault && vault && vaultVisibleCount > 0) {
-                    const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : undefined));
+                    const vaultSummaryOpts = pageModel
+                        ? {
+                            recordKind: "page",
+                            ...(explicitSample ? { limit: FEATURE_BUDGET.maxExploreNodes } : {}),
+                        }
+                        : explicitSample
+                            ? { limit: FEATURE_BUDGET.maxExploreNodes }
+                            : undefined;
+                    const rows = await runOnStore(access, (client, pinned) => client.getExploreSummaries(pinned, vaultSummaryOpts));
                     for (const summary of rows) {
                         nodes.push({
                             id: summary.sourceId,
@@ -1708,7 +1778,7 @@ export function createMemorySagService(api, events, options) {
                     maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
                     maxBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,
                 });
-                return maybeProject(context, "explore", withEffectiveMinScore(admitted.payload, minScore));
+                return maybeProject(context, "explore", withEffectiveMinScore(withGraphMeta(admitted.payload), minScore));
             }
             const clusterSources = [];
             if (includeVault && vault) {
@@ -1718,7 +1788,7 @@ export function createMemorySagService(api, events, options) {
                 clusterSources.push({ sourceKind: "library", overview: library });
             }
             if (clusterSources.length === 0) {
-                return maybeProject(context, "explore", withEffectiveMinScore(emptyExploreGraph(scope), minScore));
+                return maybeProject(context, "explore", withEffectiveMinScore(withGraphMeta(emptyExploreGraph(scope)), minScore));
             }
             return maybeProject(context, "explore", withEffectiveMinScore(fitExploreToBudget(buildExploreClusterPayload(scope, clusterSources, {
                 offset,
@@ -1781,6 +1851,32 @@ export function createMemorySagService(api, events, options) {
             }
             const fromEntry = byId.get(input.fromId);
             const toEntry = byId.get(input.toId);
+            // O-4: two Vault pages may share explicit claims rather than terms. The link
+            // tables answer this without loading the graph or scanning the Vault.
+            if (fromEntry.sourceKind === "vault" &&
+                toEntry.sourceKind === "vault" &&
+                vaultAvailable) {
+                const shared = await runOnStore(access, (client, pinned) => client.exploreSharedClaims(pinned, input.fromId, input.toId, FEATURE_BUDGET.maxExploreSharedClaims));
+                if (shared.total > 0) {
+                    return {
+                        term: "",
+                        from: [],
+                        to: [],
+                        edgeKind: "shared_claims",
+                        sharedClaims: shared.claims.map((claim) => ({
+                            id: claim.id,
+                            title: truncateTitle(claim.title),
+                            ...(claim.claimKind ? { claimKind: claim.claimKind.slice(0, 64) } : {}),
+                            ...(claim.assertionOrigin
+                                ? { assertionOrigin: claim.assertionOrigin.slice(0, 64) }
+                                : {}),
+                            ...(claim.excerpt ? { excerpt: truncateExcerpt(claim.excerpt) } : {}),
+                            ...(claim.updatedAt ? { updatedAt: claim.updatedAt.slice(0, 64) } : {}),
+                        })),
+                        totalSharedClaims: shared.total,
+                    };
+                }
+            }
             // Point-read the precomputed edge when both ends share a source; cross-source
             // pairs are scored on just those two summaries (O(1)), never the whole graph.
             let edge = null;
@@ -1832,7 +1928,13 @@ export function createMemorySagService(api, events, options) {
                 fetchSnippets(fromEntry),
                 fetchSnippets(toEntry),
             ]);
-            return { term, from, to };
+            return {
+                term,
+                from,
+                to,
+                edgeKind: edge.edgeKind ?? "semantic",
+                terms: edge.terms.slice(0, 16),
+            };
         },
         async ontology(input, context) {
             const access = await resolveContextAccess(context, { write: false });

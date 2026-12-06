@@ -30,6 +30,7 @@ export const FEATURE_BUDGET = {
   maxExploreCoarseEdgeTerms: 2,
   maxExploreExpandEdgeTerms: 4,
   maxExploreNeighborTerms: 16,
+  maxExploreSharedClaims: 30,
 
   // Text truncation
   titleMaxChars: 120,

@@ -23,6 +23,7 @@ export declare const FEATURE_BUDGET: {
     readonly maxExploreCoarseEdgeTerms: 2;
     readonly maxExploreExpandEdgeTerms: 4;
     readonly maxExploreNeighborTerms: 16;
+    readonly maxExploreSharedClaims: 30;
     readonly titleMaxChars: 120;
     readonly excerptMaxChars: 240;
     readonly anchorQuoteMaxChars: 240;
