@@ -1602,9 +1602,12 @@ export function createMemorySagService(api, events, options) {
                     }
                     if (includeLayout) {
                         const withLayout = await attachLayout(base);
-                        // Never let an optional layout push an otherwise-bounded payload
-                        // over the host budget; fall back to no layout instead.
-                        if (withLayout.layout !== undefined &&
+                        if (input.format === "compact") {
+                            // Compact is budgeted as tuples after encoding; never drop the
+                            // layout by measuring the pre-encode full-object shape.
+                            base = withLayout;
+                        }
+                        else if (withLayout.layout !== undefined &&
                             isPluginJsonValue(withLayout, {
                                 maxNodes: SAFE_OUTPUT_BUDGET.maxJsonNodes,
                                 maxSerializedBytes: SAFE_OUTPUT_BUDGET.maxSerializedBytes,

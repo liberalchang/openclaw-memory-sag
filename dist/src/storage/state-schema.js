@@ -596,12 +596,12 @@ export function ensureExploreGraphSchema(db) {
       height INTEGER NOT NULL DEFAULT 1000,
       node_count INTEGER NOT NULL,
       positions_json TEXT NOT NULL,
-      computed_ms INTEGER NOT NULL,
+      last_used_ms INTEGER NOT NULL,
       PRIMARY KEY (partition, view_key)
     ) STRICT;
 
     CREATE INDEX IF NOT EXISTS idx_explore_layout_lru
-      ON explore_layout_cache_v1(partition, computed_ms ASC);
+      ON explore_layout_cache_v1(partition, last_used_ms ASC);
   `);
     // Migrate the O-5 reverse index from the first delivery so Tier 2 relations
     // are answered by a covering index. Inspect the index columns rather than the

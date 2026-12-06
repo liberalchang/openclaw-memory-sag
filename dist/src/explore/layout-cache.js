@@ -122,6 +122,8 @@ function tryReadCachedLayout(db, kind, partition, request) {
         }
         coords.push(point.x, point.y);
     }
+    // A hit is a use: refresh the monotonic timestamp the LRU is ordered by.
+    touchRow(db, kind, partition, request.viewKey, Date.now());
     return {
         version: request.graphVersion,
         algoVersion: LAYOUT_ALGO_VERSION,
@@ -131,13 +133,13 @@ function tryReadCachedLayout(db, kind, partition, request) {
         coords,
     };
 }
-function writeRow(db, kind, partition, request, positions, computedMs) {
+function writeRow(db, kind, partition, request, positions, lastUsedMs) {
     const table = TABLE_NAMES[kind];
     const positionsJson = JSON.stringify(positions);
     const auxVersion = request.auxVersion ?? 0;
     if (partition === null) {
         db.prepare(`INSERT INTO ${table}
-         (view_key, graph_version, algo_version, width, height, node_count, positions_json, computed_ms)
+         (view_key, graph_version, algo_version, width, height, node_count, positions_json, last_used_ms)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(view_key) DO UPDATE SET
          graph_version = excluded.graph_version,
@@ -146,12 +148,12 @@ function writeRow(db, kind, partition, request, positions, computedMs) {
          height = excluded.height,
          node_count = excluded.node_count,
          positions_json = excluded.positions_json,
-         computed_ms = excluded.computed_ms`).run(request.viewKey, request.graphVersion, LAYOUT_ALGO_VERSION, CANONICAL_LAYOUT_WIDTH, CANONICAL_LAYOUT_HEIGHT, request.nodes.length, positionsJson, computedMs);
+         last_used_ms = excluded.last_used_ms`).run(request.viewKey, request.graphVersion, LAYOUT_ALGO_VERSION, CANONICAL_LAYOUT_WIDTH, CANONICAL_LAYOUT_HEIGHT, request.nodes.length, positionsJson, lastUsedMs);
     }
     else {
         db.prepare(`INSERT INTO ${table}
          (partition, view_key, graph_version, aux_version, algo_version, width, height,
-          node_count, positions_json, computed_ms)
+          node_count, positions_json, last_used_ms)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(partition, view_key) DO UPDATE SET
          graph_version = excluded.graph_version,
@@ -161,7 +163,17 @@ function writeRow(db, kind, partition, request, positions, computedMs) {
          height = excluded.height,
          node_count = excluded.node_count,
          positions_json = excluded.positions_json,
-         computed_ms = excluded.computed_ms`).run(partition, request.viewKey, request.graphVersion, auxVersion, LAYOUT_ALGO_VERSION, CANONICAL_LAYOUT_WIDTH, CANONICAL_LAYOUT_HEIGHT, request.nodes.length, positionsJson, computedMs);
+         last_used_ms = excluded.last_used_ms`).run(partition, request.viewKey, request.graphVersion, auxVersion, LAYOUT_ALGO_VERSION, CANONICAL_LAYOUT_WIDTH, CANONICAL_LAYOUT_HEIGHT, request.nodes.length, positionsJson, lastUsedMs);
+    }
+}
+/** Refresh a cache row's monotonic last-used timestamp so LRU sees the read. */
+function touchRow(db, kind, partition, viewKey, lastUsedMs) {
+    const table = TABLE_NAMES[kind];
+    if (partition === null) {
+        db.prepare(`UPDATE ${table} SET last_used_ms = ? WHERE view_key = ?`).run(lastUsedMs, viewKey);
+    }
+    else {
+        db.prepare(`UPDATE ${table} SET last_used_ms = ? WHERE partition = ? AND view_key = ?`).run(lastUsedMs, partition, viewKey);
     }
 }
 function evictOldest(db, kind, partition) {
@@ -170,7 +182,7 @@ function evictOldest(db, kind, partition) {
         db.prepare(`DELETE FROM ${table}
        WHERE rowid NOT IN (
          SELECT rowid FROM ${table}
-         ORDER BY computed_ms DESC, rowid DESC
+         ORDER BY last_used_ms DESC, rowid DESC
          LIMIT ?
        )`).run(MAX_LAYOUT_CACHE_ENTRIES);
     }
@@ -179,7 +191,7 @@ function evictOldest(db, kind, partition) {
        WHERE partition = ? AND rowid NOT IN (
          SELECT rowid FROM ${table}
          WHERE partition = ?
-         ORDER BY computed_ms DESC, rowid DESC
+         ORDER BY last_used_ms DESC, rowid DESC
          LIMIT ?
        )`).run(partition, partition, MAX_LAYOUT_CACHE_ENTRIES);
     }
@@ -205,13 +217,13 @@ export function resolveExploreLayout(db, params) {
             coords: [],
         };
     }
-    const started = Date.now();
     const points = computeCanonicalForceLayout(request.nodes, request.edges, {
         width: CANONICAL_LAYOUT_WIDTH,
         height: CANONICAL_LAYOUT_HEIGHT,
     });
-    const computedMs = Math.max(0, Date.now() - started);
-    writeRow(db, kind, partition, request, points, computedMs);
+    // Store a monotonic last-used timestamp, not the layout duration; the LRU
+    // keeps the most recently written or read rows and evicts the oldest.
+    writeRow(db, kind, partition, request, points, Date.now());
     evictOldest(db, kind, partition);
     const coords = [];
     for (const node of request.nodes) {

@@ -319,11 +319,11 @@ export function ensureLibraryExploreGraphSchema(db: DatabaseSync): void {
       height INTEGER NOT NULL DEFAULT 1000,
       node_count INTEGER NOT NULL,
       positions_json TEXT NOT NULL,
-      computed_ms INTEGER NOT NULL
+      last_used_ms INTEGER NOT NULL
     ) STRICT;
 
     CREATE INDEX IF NOT EXISTS idx_library_explore_layout_lru
-      ON library_explore_layout_cache_v1(computed_ms ASC);
+      ON library_explore_layout_cache_v1(last_used_ms ASC);
   `);
   addColumnIfMissing(db, "library_explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, "library_explore_graph_meta_v1", "max_df_ratio", "REAL NOT NULL DEFAULT 1.0");

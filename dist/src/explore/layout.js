@@ -10,7 +10,7 @@ export const CANONICAL_LAYOUT_WIDTH = 1000;
 export const CANONICAL_LAYOUT_HEIGHT = 1000;
 /** Bump when the algorithm changes so every stored layout row is invalidated. */
 export const LAYOUT_ALGO_VERSION = 1;
-/** Per-partition / per-library cap; the oldest `computed_ms` rows are evicted. */
+/** Per-partition / per-library cap; the least-recently-used rows are evicted. */
 export const MAX_LAYOUT_CACHE_ENTRIES = 64;
 export const MIN_LAYOUT_MARGIN = 24;
 function safeDimension(value, fallback) {
