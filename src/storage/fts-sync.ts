@@ -235,6 +235,72 @@ async function prepareRecordIndex(
   };
 }
 
+type PageClaimLinkRow = {
+  pageId: string;
+  claimId: string;
+  role: "entity" | "owner" | "source_page";
+};
+
+/**
+ * Derive the active page -> active claim links that back the O-4 page graph.
+ * Link roles mirror `VaultStorage.connections()`: claim `entities`, `owner`, and
+ * `source_page`. Returns whether the stored rows changed; callers mark Explore dirty.
+ */
+export function syncVaultPageClaimGraphLinks(
+  db: DatabaseSync,
+  partition: string,
+  activeRecords: readonly LoadedRecord[],
+): boolean {
+  const activePageIds = new Set(
+    activeRecords
+      .filter((record) => record.kind === "page" && record.lifecycle === "active")
+      .map((record) => record.id),
+  );
+
+  const desired = new Map<string, PageClaimLinkRow>();
+  const addLink = (
+    pageId: string | undefined,
+    claimId: string,
+    role: PageClaimLinkRow["role"],
+  ): void => {
+    if (!pageId || !activePageIds.has(pageId)) return;
+    desired.set(`${pageId}\u0000${claimId}\u0000${role}`, { pageId, claimId, role });
+  };
+  for (const record of activeRecords) {
+    if (record.kind !== "claim" || record.lifecycle !== "active") continue;
+    for (const entityId of record.metadata.entities ?? []) {
+      addLink(entityId, record.id, "entity");
+    }
+    addLink(record.metadata.owner, record.id, "owner");
+    addLink(record.metadata.source_page, record.id, "source_page");
+  }
+
+  const existingRows = db
+    .prepare(
+      "SELECT page_id, claim_id, link_role FROM vault_page_claim_links_v1 WHERE partition = ?",
+    )
+    .all(partition) as Array<{ page_id: string; claim_id: string; link_role: string }>;
+  const unchanged =
+    existingRows.length === desired.size &&
+    existingRows.every((row) =>
+      desired.has(`${row.page_id}\u0000${row.claim_id}\u0000${row.link_role}`),
+    );
+
+  if (unchanged) {
+    return false;
+  }
+
+  db.prepare("DELETE FROM vault_page_claim_links_v1 WHERE partition = ?").run(partition);
+  const insert = db.prepare(
+    `INSERT INTO vault_page_claim_links_v1 (partition, page_id, claim_id, link_role)
+     VALUES (?, ?, ?, ?)`,
+  );
+  for (const link of desired.values()) {
+    insert.run(partition, link.pageId, link.claimId, link.role);
+  }
+  return true;
+}
+
 /**
  * Incrementally sync a Vault partition's Contentless FTS5 (`chunk_fts_vault_<hash>`),
  * `history_fts_<hash>`, `partition_term_df`, `retrieval_vocabulary`, `explore_summaries`,
@@ -505,6 +571,12 @@ export async function syncVaultPartitionIndex(params: {
       activeEligibleIds,
       scanIssues: params.scanIssues ?? [],
     });
+
+    // Independent of `ftsChanged`: old v2 stores may already have every indexed row
+    // while this O-4 projection is still empty.
+    if (syncVaultPageClaimGraphLinks(db, partition, activeRecords)) {
+      markVaultExploreDirty(db, partition);
+    }
   });
 
   return { indexedRecords: preparedActive.length, removedRecords: toRemove.length };

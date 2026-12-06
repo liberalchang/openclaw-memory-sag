@@ -33,6 +33,10 @@ export type ExploreEdge = {
     to: string;
     score: number;
     terms: ExploreSharedTerm[];
+    /** O-4: `shared_claims` evidence edge or `semantic` fallback (default). */
+    edgeKind?: "shared_claims" | "semantic";
+    /** O-4: exact shared-claim count for `shared_claims`; 1 otherwise. */
+    weight?: number;
 };
 export type ExploreNeighbor = {
     id: string;

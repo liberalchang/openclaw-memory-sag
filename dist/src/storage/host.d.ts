@@ -4,7 +4,7 @@ import { buildExploreSummary } from "../text/tokenizer.js";
 import type { ChronicleOutput, DayQueryInput, TimelineQueryInput } from "../chronicle/contract-types.js";
 import { type LoadedRecord } from "../vault/model.js";
 import { VaultStorage, type AttachFileInput, type AttachInput, type AnnotateInput, type AnnotateOutput, type ConnectionsQueryInput, type ConversationPlanInput, type ConversationPlanOutput, type CorrectInput, type CreateRelationshipInput, type CreateRelationshipOutput, type EditBodyInput, type EvidenceReadInput, type ExtractSectionInput, type ExtractSectionOutput, type FinishConversationInput, type FinishConversationOutput, type MergeInput, type MergeOutput, type PublishBatchInput, type PublishBatchOutput, type RecallInput, type RecallOutput, type ReconcileEvidenceInput, type ReconcileEvidenceOutput, type RecordsQueryInput, type RelinkInput, type RelinkOutput, type RememberInput, type SavePageInput, type ScribeStatusOutput, type SourceCheckInput, type SourceCheckOutput, type SupersedeInput, type SupersedeOutput, type UnmergeInput, type VaultStorageAccess, type VerifyInput, type VerifyOutput, type WithdrawInput } from "../vault/storage.js";
-import { type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreOverview, type ExploreReconcileResult } from "../explore/store.js";
+import { type ExploreEdgeSummary, type ExploreExpandedGraph, type ExploreNodesPage, type ExploreOverview, type ExploreReconcileResult, type ExploreSharedClaimsResult } from "../explore/store.js";
 import { type VaultBrowseQueryInput, type VaultBrowseQueryResult, type VaultRecentQueryInput, type VaultRecentQueryResult } from "./browse-store.js";
 import type { OntologyViewInput, OntologyViewOutput } from "../ontology/view.js";
 import { type FtsMatchMode } from "./fts-utils.js";
@@ -292,6 +292,7 @@ export declare class StorageHost {
     getExploreSummaries(access: VaultStorageAccess, opts?: {
         ids?: string[];
         limit?: number;
+        recordKind?: "page";
     }): Promise<Array<{
         sourceId: string;
         title: string;
@@ -319,6 +320,15 @@ export declare class StorageHost {
     }): Promise<ExploreExpandedGraph>;
     /** Point-read one precomputed Vault edge. */
     exploreEdgeSummary(access: VaultStorageAccess, fromId: string, toId: string): Promise<ExploreEdgeSummary | null>;
+    /** Paginate the precomputed Vault page graph (O-4 node layer). */
+    exploreNodesPage(access: VaultStorageAccess, opts?: {
+        offset?: number;
+        limit?: number;
+        minScore?: number;
+        maxEdges?: number;
+    }): Promise<ExploreNodesPage>;
+    /** Shared active claims between two Vault pages, for the O-4 evidence drawer. */
+    exploreSharedClaims(access: VaultStorageAccess, fromId: string, toId: string, limit?: number): Promise<ExploreSharedClaimsResult>;
     /**
      * Read-only co-occurrence evidence: return up to `limit` chunks of one
      * partition-scoped source whose body/heading/title match `term`.

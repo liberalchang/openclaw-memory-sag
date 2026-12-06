@@ -69,12 +69,16 @@ import {
 import {
   queryVaultExploreEdge,
   queryVaultExploreExpand,
+  queryVaultExploreNodesPage,
   queryVaultExploreOverview,
+  queryVaultPageSharedClaims,
   reconcileVaultExploreGraph,
   type ExploreEdgeSummary,
   type ExploreExpandedGraph,
+  type ExploreNodesPage,
   type ExploreOverview,
   type ExploreReconcileResult,
+  type ExploreSharedClaimsResult,
 } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
 import {
@@ -1340,17 +1344,27 @@ export class StorageHost {
   /** Return Explore summaries for records in the authorized partition (all, by id, or Top-N). */
   async getExploreSummaries(
     access: VaultStorageAccess,
-    opts?: { ids?: string[]; limit?: number },
+    opts?: { ids?: string[]; limit?: number; recordKind?: "page" },
   ): Promise<Array<{ sourceId: string; title: string; terms: Array<{ term: string; weight: number }> }>> {
     access.assertCurrent();
     await this.syncIfNeeded(access);
     const partition = partitionKey(access.scope);
     const ids = opts?.ids?.filter((id) => typeof id === "string" && id.length > 0);
+    const pageJoin =
+      opts?.recordKind === "page"
+        ? `JOIN vault_indexed_records r
+             ON r.partition = explore_summaries.partition
+            AND r.record_id = explore_summaries.source_id
+            AND r.kind = 'page'
+            AND r.lifecycle = 'active'`
+        : "";
     const rows = ids && ids.length > 0
       ? (this.db
           .prepare(
             `SELECT source_id, title, summary_json FROM explore_summaries
-             WHERE partition = ? AND source_id IN (${ids.map(() => "?").join(",")})`,
+             ${pageJoin}
+             WHERE explore_summaries.partition = ?
+               AND source_id IN (${ids.map(() => "?").join(",")})`,
           )
           .all(partition, ...ids) as Array<{
           source_id: string;
@@ -1361,7 +1375,9 @@ export class StorageHost {
         ? (this.db
             .prepare(
               `SELECT source_id, title, summary_json FROM explore_summaries
-               WHERE partition = ? ORDER BY updated_ms DESC, source_id ASC LIMIT ?`,
+               ${pageJoin}
+               WHERE explore_summaries.partition = ?
+               ORDER BY updated_ms DESC, source_id ASC LIMIT ?`,
             )
             .all(partition, Math.max(0, Math.min(2000, Math.floor(opts.limit)))) as Array<{
             source_id: string;
@@ -1370,7 +1386,9 @@ export class StorageHost {
           }>)
         : (this.db
             .prepare(
-              "SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?",
+              `SELECT source_id, title, summary_json FROM explore_summaries
+               ${pageJoin}
+               WHERE explore_summaries.partition = ?`,
             )
             .all(partition) as Array<{
             source_id: string;
@@ -1428,6 +1446,36 @@ export class StorageHost {
     await this.syncIfNeeded(access);
     access.assertCurrent();
     return queryVaultExploreEdge(this.db, partitionKey(access.scope), fromId, toId);
+  }
+
+  /** Paginate the precomputed Vault page graph (O-4 node layer). */
+  async exploreNodesPage(
+    access: VaultStorageAccess,
+    opts?: { offset?: number; limit?: number; minScore?: number; maxEdges?: number },
+  ): Promise<ExploreNodesPage> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return queryVaultExploreNodesPage(this.db, partitionKey(access.scope), opts);
+  }
+
+  /** Shared active claims between two Vault pages, for the O-4 evidence drawer. */
+  async exploreSharedClaims(
+    access: VaultStorageAccess,
+    fromId: string,
+    toId: string,
+    limit = 30,
+  ): Promise<ExploreSharedClaimsResult> {
+    access.assertCurrent();
+    await this.syncIfNeeded(access);
+    access.assertCurrent();
+    return queryVaultPageSharedClaims(
+      this.db,
+      partitionKey(access.scope),
+      fromId,
+      toId,
+      limit,
+    );
   }
 
   /**
