@@ -104,6 +104,7 @@ export declare class StorageClient implements StoreClientLike {
     getExploreSummaries(access: VaultStorageAccess, opts?: {
         ids?: string[];
         limit?: number;
+        recordKind?: "page";
     }): ReturnType<StorageHost["getExploreSummaries"]>;
     reconcileExploreGraph(access: VaultStorageAccess, opts?: {
         minScore?: number;
@@ -120,6 +121,14 @@ export declare class StorageClient implements StoreClientLike {
         maxEdges?: number;
     }): ReturnType<StorageHost["exploreExpand"]>;
     exploreEdgeSummary(access: VaultStorageAccess, fromId: string, toId: string): ReturnType<StorageHost["exploreEdgeSummary"]>;
+    exploreNodesPage(access: VaultStorageAccess, opts?: {
+        offset?: number;
+        limit?: number;
+        minScore?: number;
+        maxEdges?: number;
+        liveMinScore?: number;
+    }): ReturnType<StorageHost["exploreNodesPage"]>;
+    exploreSharedClaims(access: VaultStorageAccess, fromId: string, toId: string, limit?: number): ReturnType<StorageHost["exploreSharedClaims"]>;
     exploreSnippets(access: VaultStorageAccess, sourceId: string, term: string, limit?: number): ReturnType<StorageHost["exploreSnippets"]>;
     listReadableTargets(access: VaultStorageAccess): ReturnType<StorageHost["listReadableTargets"]>;
     listEvidenceAnchors(access: VaultStorageAccess, opts?: {

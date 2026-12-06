@@ -281,6 +281,25 @@ export declare function selectMessages(locale: string): {
             readonly focusTopNeighbors: string;
             readonly memberCount: string;
             readonly clusterEdgeHint: string;
+            readonly pageMeta: string;
+            readonly claimCountChip: string;
+            readonly openPage: string;
+            readonly viewSharedClaims: string;
+            readonly sharedClaimsHeading: string;
+            readonly sharedClaimsSummary: string;
+            readonly noSharedClaims: string;
+            readonly openClaimRecord: string;
+            readonly excludedClaimsEmpty: string;
+            readonly excludedClaimsHint: string;
+            readonly pageTypes: {
+                readonly concept: string;
+                readonly person: string;
+                readonly company: string;
+                readonly project: string;
+                readonly decision: string;
+                readonly note: string;
+                readonly other: string;
+            };
             readonly degradedTitle: string;
             readonly degradedReasons: {
                 readonly graph_indexing: string;

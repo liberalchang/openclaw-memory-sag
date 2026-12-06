@@ -279,6 +279,25 @@ export declare const enMessages: {
             readonly focusTopNeighbors: "Focus top 5";
             readonly memberCount: "{count} records";
             readonly clusterEdgeHint: "Expand a cluster first to inspect concrete record evidence.";
+            readonly pageMeta: "{type} · {claims} claims";
+            readonly claimCountChip: "{count} claims";
+            readonly openPage: "Open page details";
+            readonly viewSharedClaims: "View shared claims";
+            readonly sharedClaimsHeading: "Shared claims ({count})";
+            readonly sharedClaimsSummary: "Showing {shown} of {total} shared claims.";
+            readonly noSharedClaims: "No shared claims found.";
+            readonly openClaimRecord: "Open record";
+            readonly excludedClaimsEmpty: "{count} claims are not yet merged into knowledge pages. Browse claims or open one to see its local neighbourhood.";
+            readonly excludedClaimsHint: "The graph plots {pages} pages; {claims} claims are evidence and are not shown as nodes.";
+            readonly pageTypes: {
+                readonly concept: "Concept";
+                readonly person: "Person";
+                readonly company: "Company";
+                readonly project: "Project";
+                readonly decision: "Decision";
+                readonly note: "Note";
+                readonly other: "Page";
+            };
             readonly degradedTitle: "Graph index notice";
             readonly degradedReasons: {
                 readonly graph_indexing: "Community indexing is still running in the background; showing a bounded preview.";

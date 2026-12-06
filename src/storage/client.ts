@@ -372,7 +372,7 @@ export class StorageClient implements StoreClientLike {
 
   getExploreSummaries(
     access: VaultStorageAccess,
-    opts?: { ids?: string[]; limit?: number },
+    opts?: { ids?: string[]; limit?: number; recordKind?: "page" },
   ): ReturnType<StorageHost["getExploreSummaries"]> {
     return this.callWithAccess("getExploreSummaries", access, { opts });
   }
@@ -404,6 +404,28 @@ export class StorageClient implements StoreClientLike {
     toId: string,
   ): ReturnType<StorageHost["exploreEdgeSummary"]> {
     return this.callWithAccess("exploreEdgeSummary", access, { fromId, toId });
+  }
+
+  exploreNodesPage(
+    access: VaultStorageAccess,
+    opts?: {
+      offset?: number;
+      limit?: number;
+      minScore?: number;
+      maxEdges?: number;
+      liveMinScore?: number;
+    },
+  ): ReturnType<StorageHost["exploreNodesPage"]> {
+    return this.callWithAccess("exploreNodesPage", access, { opts });
+  }
+
+  exploreSharedClaims(
+    access: VaultStorageAccess,
+    fromId: string,
+    toId: string,
+    limit?: number,
+  ): ReturnType<StorageHost["exploreSharedClaims"]> {
+    return this.callWithAccess("exploreSharedClaims", access, { fromId, toId, limit });
   }
 
   exploreSnippets(

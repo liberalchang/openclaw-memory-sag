@@ -141,6 +141,9 @@ export type ExploreViewNode = {
     memberCount?: number;
     communityId?: string;
     topTerms?: string[];
+    recordKind?: "page" | "claim" | "library" | "cluster";
+    recordType?: string;
+    claimCount?: number;
 };
 export type ExploreViewEdge = {
     from: string;
@@ -148,6 +151,8 @@ export type ExploreViewEdge = {
     score: number;
     terms: ExploreSharedTerm[];
     weight?: number;
+    edgeKind?: "shared_claims" | "semantic" | "claim_entity" | "claim_relation" | "shared_pages";
+    relation?: string;
 };
 export type ExploreGraphViewPayload = {
     scope: ExploreScopeValue;
@@ -161,6 +166,8 @@ export type ExploreGraphViewPayload = {
     depth?: number;
     graphVersion?: number;
     totalRecords?: number;
+    graphModel?: "page" | "document";
+    excludedClaimCount?: number;
     degraded?: boolean;
     degradedReason?: "budget_capped" | "graph_indexing" | "stale_cache";
     hint?: string;

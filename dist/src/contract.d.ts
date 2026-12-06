@@ -2259,6 +2259,9 @@ export declare const contract: {
                     memberCount: Type.TOptional<Type.TInteger>;
                     communityId: Type.TOptional<Type.TString>;
                     topTerms: Type.TOptional<Type.TArray<Type.TString>>;
+                    recordKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"claim">, Type.TLiteral<"library">, Type.TLiteral<"cluster">]>>;
+                    recordType: Type.TOptional<Type.TString>;
+                    claimCount: Type.TOptional<Type.TInteger>;
                 }>>;
                 edges: Type.TArray<Type.TObject<{
                     from: Type.TString;
@@ -2269,6 +2272,8 @@ export declare const contract: {
                         score: Type.TNumber;
                     }>>;
                     weight: Type.TOptional<Type.TInteger>;
+                    edgeKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"shared_claims">, Type.TLiteral<"semantic">, Type.TLiteral<"claim_entity">, Type.TLiteral<"claim_relation">, Type.TLiteral<"shared_pages">]>>;
+                    relation: Type.TOptional<Type.TString>;
                 }>>;
                 total: Type.TInteger;
                 offset: Type.TInteger;
@@ -2279,6 +2284,8 @@ export declare const contract: {
                 graphVersion: Type.TOptional<Type.TInteger>;
                 totalRecords: Type.TOptional<Type.TInteger>;
                 effectiveMinScore: Type.TOptional<Type.TNumber>;
+                graphModel: Type.TOptional<Type.TUnion<[Type.TLiteral<"page">, Type.TLiteral<"document">]>>;
+                excludedClaimCount: Type.TOptional<Type.TInteger>;
                 degraded: Type.TOptional<Type.TBoolean>;
                 degradedReason: Type.TOptional<Type.TUnion<[Type.TLiteral<"budget_capped">, Type.TLiteral<"graph_indexing">, Type.TLiteral<"stale_cache">]>>;
                 hint: Type.TOptional<Type.TString>;
@@ -2332,6 +2339,20 @@ export declare const contract: {
                     endLine: Type.TInteger;
                     text: Type.TString;
                 }>>;
+                edgeKind: Type.TOptional<Type.TUnion<[Type.TLiteral<"shared_claims">, Type.TLiteral<"semantic">, Type.TLiteral<"claim_entity">, Type.TLiteral<"claim_relation">, Type.TLiteral<"shared_pages">]>>;
+                terms: Type.TOptional<Type.TArray<Type.TObject<{
+                    term: Type.TString;
+                    score: Type.TNumber;
+                }>>>;
+                sharedClaims: Type.TOptional<Type.TArray<Type.TObject<{
+                    id: Type.TString;
+                    title: Type.TString;
+                    claimKind: Type.TOptional<Type.TString>;
+                    assertionOrigin: Type.TOptional<Type.TString>;
+                    excerpt: Type.TOptional<Type.TString>;
+                    updatedAt: Type.TOptional<Type.TString>;
+                }>>>;
+                totalSharedClaims: Type.TOptional<Type.TInteger>;
             }>;
         };
         ontology: {

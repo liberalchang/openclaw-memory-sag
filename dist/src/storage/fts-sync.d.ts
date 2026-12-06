@@ -7,6 +7,12 @@ import type { ScanIssue } from "../vault/scanner.js";
  */
 export declare function syncPartitionEvidenceAnchors(db: DatabaseSync, partition: string, eligibleRecords: readonly LoadedRecord[]): void;
 /**
+ * Derive the active page -> active claim links that back the O-4 page graph.
+ * Link roles mirror `VaultStorage.connections()`: claim `entities`, `owner`, and
+ * `source_page`. Returns whether the stored rows changed; callers mark Explore dirty.
+ */
+export declare function syncVaultPageClaimGraphLinks(db: DatabaseSync, partition: string, activeRecords: readonly LoadedRecord[]): boolean;
+/**
  * Incrementally sync a Vault partition's Contentless FTS5 (`chunk_fts_vault_<hash>`),
  * `history_fts_<hash>`, `partition_term_df`, `retrieval_vocabulary`, `explore_summaries`,
  * and `evidence_anchors` against scanned records.

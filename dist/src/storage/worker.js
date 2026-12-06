@@ -118,6 +118,10 @@ async function dispatchRpc(activeHost, requestId, method, params) {
             return activeHost.exploreExpand(access, args.opts);
         case "exploreEdgeSummary":
             return activeHost.exploreEdgeSummary(access, args.fromId, args.toId);
+        case "exploreNodesPage":
+            return activeHost.exploreNodesPage(access, args.opts);
+        case "exploreSharedClaims":
+            return activeHost.exploreSharedClaims(access, args.fromId, args.toId, args.limit);
         case "exploreSnippets":
             return activeHost.exploreSnippets(access, args.sourceId, args.term, args.limit);
         case "listReadableTargets":

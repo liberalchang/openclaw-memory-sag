@@ -11,7 +11,7 @@ import { digest, parseMarkdownRecord } from "../vault/model.js";
 import { PublicationFiles } from "../vault/publication-files.js";
 import { VaultScanner } from "../vault/scanner.js";
 import { VaultStorage, } from "../vault/storage.js";
-import { queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreOverview, reconcileVaultExploreGraph, } from "../explore/store.js";
+import { queryVaultExploreEdge, queryVaultExploreExpand, queryVaultExploreNodesPage, queryVaultExploreOverview, queryVaultPageSharedClaims, reconcileVaultExploreGraph, } from "../explore/store.js";
 import { syncVaultPartitionIndex } from "./fts-sync.js";
 import { hasBrowseExpiryDue, listEvidenceAnchorsByRecordIds, queryVaultBrowseRecords, queryVaultRecentRecords, } from "./browse-store.js";
 import { loadEffectiveOntology } from "../vault/ontology.js";
@@ -958,18 +958,31 @@ export class StorageHost {
         await this.syncIfNeeded(access);
         const partition = partitionKey(access.scope);
         const ids = opts?.ids?.filter((id) => typeof id === "string" && id.length > 0);
+        const pageJoin = opts?.recordKind === "page"
+            ? `JOIN vault_indexed_records r
+             ON r.partition = explore_summaries.partition
+            AND r.record_id = explore_summaries.source_id
+            AND r.kind = 'page'
+            AND r.lifecycle = 'active'`
+            : "";
         const rows = ids && ids.length > 0
             ? this.db
                 .prepare(`SELECT source_id, title, summary_json FROM explore_summaries
-             WHERE partition = ? AND source_id IN (${ids.map(() => "?").join(",")})`)
+             ${pageJoin}
+             WHERE explore_summaries.partition = ?
+               AND source_id IN (${ids.map(() => "?").join(",")})`)
                 .all(partition, ...ids)
             : opts?.limit !== undefined
                 ? this.db
                     .prepare(`SELECT source_id, title, summary_json FROM explore_summaries
-               WHERE partition = ? ORDER BY updated_ms DESC, source_id ASC LIMIT ?`)
+               ${pageJoin}
+               WHERE explore_summaries.partition = ?
+               ORDER BY updated_ms DESC, source_id ASC LIMIT ?`)
                     .all(partition, Math.max(0, Math.min(2000, Math.floor(opts.limit))))
                 : this.db
-                    .prepare("SELECT source_id, title, summary_json FROM explore_summaries WHERE partition = ?")
+                    .prepare(`SELECT source_id, title, summary_json FROM explore_summaries
+               ${pageJoin}
+               WHERE explore_summaries.partition = ?`)
                     .all(partition);
         return rows.map((r) => ({
             sourceId: r.source_id,
@@ -1005,6 +1018,20 @@ export class StorageHost {
         await this.syncIfNeeded(access);
         access.assertCurrent();
         return queryVaultExploreEdge(this.db, partitionKey(access.scope), fromId, toId);
+    }
+    /** Paginate the precomputed Vault page graph (O-4 node layer). */
+    async exploreNodesPage(access, opts) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultExploreNodesPage(this.db, partitionKey(access.scope), opts);
+    }
+    /** Shared active claims between two Vault pages, for the O-4 evidence drawer. */
+    async exploreSharedClaims(access, fromId, toId, limit = 30) {
+        access.assertCurrent();
+        await this.syncIfNeeded(access);
+        access.assertCurrent();
+        return queryVaultPageSharedClaims(this.db, partitionKey(access.scope), fromId, toId, limit);
     }
     /**
      * Read-only co-occurrence evidence: return up to `limit` chunks of one

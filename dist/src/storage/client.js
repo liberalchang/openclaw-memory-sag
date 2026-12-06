@@ -175,6 +175,12 @@ export class StorageClient {
     exploreEdgeSummary(access, fromId, toId) {
         return this.callWithAccess("exploreEdgeSummary", access, { fromId, toId });
     }
+    exploreNodesPage(access, opts) {
+        return this.callWithAccess("exploreNodesPage", access, { opts });
+    }
+    exploreSharedClaims(access, fromId, toId, limit) {
+        return this.callWithAccess("exploreSharedClaims", access, { fromId, toId, limit });
+    }
     exploreSnippets(access, sourceId, term, limit) {
         return this.callWithAccess("exploreSnippets", access, { sourceId, term, limit });
     }

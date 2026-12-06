@@ -104,6 +104,14 @@ function sourceLabel(kind: "vault" | "library"): string {
   return kind === "vault" ? t("sag.explore.legendVault") : t("sag.explore.legendLibrary");
 }
 
+/** Translate the ontology record type, falling back to the raw type string. */
+function pageTypeLabel(recordType: string | undefined): string {
+  if (!recordType) return t("sag.explore.pageTypes.other");
+  const key = `sag.explore.pageTypes.${recordType}`;
+  const translated = t(key);
+  return translated === key ? recordType : translated;
+}
+
 function sourceChipClass(kind: "vault" | "library"): string {
   return `sag-chip sag-source-${kind}`;
 }
@@ -151,6 +159,53 @@ function buildEvidenceColumn(titleText: string, snippets: readonly EvidenceSnipp
     column.append(card);
   }
   return column;
+}
+
+type SharedClaimItem = NonNullable<ExploreEvidence["sharedClaims"]>[number];
+
+/** O-4 shared-assertion drawer: bounded claim cards with an open-record action. */
+function buildSharedClaimsList(
+  ui: SagUiController,
+  claims: readonly SharedClaimItem[],
+  total: number,
+): HTMLElement {
+  const list = el("div", undefined, "sag-explore-claims");
+  list.append(
+    el(
+      "p",
+      t("sag.explore.sharedClaimsSummary", {
+        shown: String(claims.length),
+        total: String(total),
+      }),
+      "sag-muted",
+    ),
+  );
+  if (claims.length === 0) {
+    list.append(el("p", t("sag.explore.noSharedClaims"), "sag-muted"));
+    return list;
+  }
+  for (const claim of claims) {
+    const card = el("div", undefined, "sag-explore-claim");
+    card.append(el("h4", claim.title, "sag-explore-claim-title"));
+    const meta = el("div", undefined, "sag-inline-facts");
+    if (claim.claimKind) meta.append(chip(claim.claimKind));
+    if (claim.assertionOrigin) meta.append(chip(claim.assertionOrigin));
+    if (claim.updatedAt) meta.append(chip(claim.updatedAt, "sag-mono"));
+    if (meta.childNodes.length > 0) card.append(meta);
+    if (claim.excerpt) {
+      card.append(el("p", claim.excerpt, "sag-muted"));
+    }
+    const open = button(
+      t("sag.explore.openClaimRecord"),
+      () => ui.openRecord(claim.id),
+      "sag-button sag-quiet",
+    );
+    open.dataset.action = "explore-open-claim-record";
+    open.dataset.claimId = claim.id;
+    card.append(open);
+    list.append(card);
+  }
+  return list;
 }
 
 /** Render the Explore association graph, node detail panel, evidence drawer, and list view. */
@@ -386,6 +441,7 @@ export async function renderExploreView(
     degradedBanner.append(degradedRefresh);
   }
 
+  const excludedClaimCount = graphRes.excludedClaimCount ?? 0;
   if (nodes.length === 0) {
     const toolbar = el("div", undefined, "sag-explore-toolbar");
     toolbar.append(scopeGroup, scoreWrap, refreshBtn);
@@ -394,6 +450,17 @@ export async function renderExploreView(
       el("h3", t("sag.explore.emptyTitle")),
       el("p", t("sag.explore.emptyBody")),
     );
+    if (excludedClaimCount > 0) {
+      empty.append(
+        el(
+          "p",
+          t("sag.explore.excludedClaimsEmpty", {
+            count: String(excludedClaimCount),
+          }),
+          "sag-muted",
+        ),
+      );
+    }
     wrap.append(toolbar, stats, ...(degradedBanner ? [degradedBanner] : []), empty);
     target.replaceChildren(wrap);
     return;
@@ -412,6 +479,18 @@ export async function renderExploreView(
   const toolbar = el("div", undefined, "sag-explore-toolbar");
   toolbar.append(scopeGroup, scoreWrap, toolbarActions);
   wrap.append(toolbar, stats, ...(degradedBanner ? [degradedBanner] : []));
+  if (graphRes.graphModel === "page" && excludedClaimCount > 0) {
+    wrap.append(
+      el(
+        "p",
+        t("sag.explore.excludedClaimsHint", {
+          pages: String(graphRes.totalRecords ?? nodes.length),
+          claims: String(excludedClaimCount),
+        }),
+        "sag-muted sag-explore-claims-hint",
+      ),
+    );
+  }
 
   const layout = el("div", undefined, "sag-explore-layout");
   const stage = el("div", undefined, "sag-explore-stage");
@@ -539,6 +618,40 @@ export async function renderExploreView(
       if (s.disposed || token !== evidenceToken) {
         return;
       }
+      if (evidence.edgeKind === "shared_claims") {
+        const total =
+          evidence.totalSharedClaims ?? (evidence.sharedClaims?.length ?? 0);
+        heading.textContent = t("sag.explore.sharedClaimsHeading", {
+          count: String(total),
+        });
+        drawer.setAttribute("aria-label", heading.textContent);
+        const sections: HTMLElement[] = [
+          buildSharedClaimsList(ui, evidence.sharedClaims ?? [], total),
+        ];
+        if (evidence.term && evidence.from.length + evidence.to.length > 0) {
+          sections.push(
+            el(
+              "p",
+              t("sag.explore.evidenceHeading", { term: evidence.term }),
+              "sag-eyebrow",
+            ),
+          );
+          const columns = el("div", undefined, "sag-explore-evidence-cols");
+          columns.append(
+            buildEvidenceColumn(
+              t("sag.explore.evidenceFrom", { title: fromNode?.title ?? fromId }),
+              evidence.from,
+            ),
+            buildEvidenceColumn(
+              t("sag.explore.evidenceTo", { title: toNode?.title ?? toId }),
+              evidence.to,
+            ),
+          );
+          sections.push(columns);
+        }
+        body.replaceChildren(...sections);
+        return;
+      }
       heading.textContent = t("sag.explore.evidenceHeading", { term: evidence.term });
       drawer.setAttribute(
         "aria-label",
@@ -603,6 +716,16 @@ export async function renderExploreView(
     if (selected.nodeKind === "cluster") {
       meta.append(
         chip(t("sag.explore.memberCount", { count: String(selected.memberCount ?? 0) })),
+      );
+    }
+    if (selected.recordKind === "page") {
+      meta.append(chip(pageTypeLabel(selected.recordType)));
+      meta.append(
+        chip(
+          t("sag.explore.claimCountChip", {
+            count: String(selected.claimCount ?? 0),
+          }),
+        ),
       );
     }
     detail.append(meta);
@@ -691,6 +814,15 @@ export async function renderExploreView(
       "sag-button sag-quiet",
     );
     focusBtn.dataset.action = "explore-node-focus";
+    if (selected.recordKind === "page") {
+      const openPageBtn = button(
+        t("sag.explore.openPage"),
+        () => ui.openRecord(selected.id),
+        "sag-button",
+      );
+      openPageBtn.dataset.action = "explore-open-record";
+      actionRow.append(openPageBtn);
+    }
     actionRow.append(locateBtn, expandNeighborhoodBtn, evidenceBtn, focusBtn);
     detail.append(actionRow);
 
@@ -808,6 +940,15 @@ export async function renderExploreView(
       for (const term of edge.terms.slice(0, 4)) {
         termsCell.append(chip(term.term));
       }
+      if (edge.edgeKind === "shared_claims" && edge.terms.length === 0) {
+        termsCell.append(
+          chip(
+            t("sag.explore.claimCountChip", {
+              count: String(edge.weight ?? 1),
+            }),
+          ),
+        );
+      }
       const fromNode = nodeById.get(edge.from);
       const toNode = nodeById.get(edge.to);
       const clusterNode =
@@ -824,13 +965,24 @@ export async function renderExploreView(
         actionBtn.dataset.clusterId = clusterNode.id;
         bindKeyboardActivation(actionBtn, activate);
       } else {
+        const sharedEdge = edge.edgeKind === "shared_claims";
         const activate = () =>
-          void openEvidence(edge.from, edge.to, edge.terms[0]?.term);
-        actionBtn = button(t("sag.explore.viewEvidence"), activate, "sag-button sag-quiet");
+          void openEvidence(
+            edge.from,
+            edge.to,
+            sharedEdge ? undefined : edge.terms[0]?.term,
+          );
+        actionBtn = button(
+          sharedEdge
+            ? t("sag.explore.viewSharedClaims")
+            : t("sag.explore.viewEvidence"),
+          activate,
+          "sag-button sag-quiet",
+        );
         actionBtn.dataset.action = "explore-edge-evidence";
         actionBtn.dataset.edgeFrom = edge.from;
         actionBtn.dataset.edgeTo = edge.to;
-        if (edge.terms[0]) {
+        if (!sharedEdge && edge.terms[0]) {
           actionBtn.dataset.edgeTerm = edge.terms[0].term;
         }
         bindKeyboardActivation(actionBtn, activate);
@@ -883,6 +1035,15 @@ export async function renderExploreView(
     selectedId: s.exploreSelectedId || null,
     ariaLabel: canvas.getAttribute("aria-label") ?? "",
     kindLabel: (kind) => sourceLabel(kind),
+    describeNode: (node) => {
+      if (node.recordKind === "page") {
+        return t("sag.explore.pageMeta", {
+          type: pageTypeLabel(node.recordType),
+          claims: String(node.claimCount ?? 0),
+        });
+      }
+      return null;
+    },
     onSelectNode: (id) => selectNode(id),
     onSelectEdge: (edge) => {
       const fromNode = nodeById.get(edge.from);
@@ -893,7 +1054,11 @@ export async function renderExploreView(
         ui.announce(t("sag.explore.clusterEdgeHint"));
         return;
       }
-      void openEvidence(edge.from, edge.to, edge.terms[0]?.term);
+      void openEvidence(
+        edge.from,
+        edge.to,
+        edge.edgeKind === "shared_claims" ? undefined : edge.terms[0]?.term,
+      );
     },
     onActivateNode: (id) => {
       const node = nodeById.get(id);

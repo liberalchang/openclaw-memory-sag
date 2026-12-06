@@ -43,6 +43,30 @@ function computeFingerprint(rows) {
     }
     return hash.digest("hex");
 }
+/**
+ * Page-model fingerprint covers page content hashes and every page/claim link,
+ * so attaching a new claim to two pages invalidates the projection even when no
+ * page Markdown changed.
+ */
+function computePageFingerprint(data) {
+    const hash = createHash("sha256");
+    hash.update("page\u0002");
+    for (const page of [...data.pages].sort((a, b) => compareText(a.sourceId, b.sourceId))) {
+        hash.update(page.sourceId);
+        hash.update("\u0000");
+        hash.update(page.sourceHash);
+        hash.update("\u0001");
+    }
+    const links = [...data.links].sort((a, b) => compareText(a.pageId, b.pageId) || compareText(a.claimId, b.claimId));
+    for (const link of links) {
+        hash.update(link.pageId);
+        hash.update("\u0000");
+        hash.update(link.claimId);
+        hash.update("\u0001");
+    }
+    hash.update(String(data.excludedClaimCount));
+    return hash.digest("hex");
+}
 function parseTerms(raw) {
     try {
         const parsed = JSON.parse(raw);
@@ -108,18 +132,37 @@ function clearDirty(db, cfg) {
         db.prepare(`UPDATE ${cfg.tables.meta} SET dirty = 0 WHERE partition = ?`).run(cfg.partition);
     }
 }
-function loadEdges(db, cfg) {
-    const rows = (cfg.partition === null
-        ? db.prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}`).all()
-        : db
-            .prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges} WHERE partition = ?`)
-            .all(cfg.partition));
-    return rows.map((row) => ({
+function toExploreEdge(row) {
+    const edge = {
         from: row.from_id,
         to: row.to_id,
         score: row.score,
         terms: parseTerms(row.terms_json),
-    }));
+    };
+    if (row.edge_kind === "shared_claims") {
+        edge.edgeKind = "shared_claims";
+    }
+    else if (row.edge_kind === "semantic") {
+        edge.edgeKind = "semantic";
+    }
+    if (typeof row.weight === "number" && Number.isFinite(row.weight)) {
+        edge.weight = row.weight;
+    }
+    return edge;
+}
+function edgeColumns(cfg) {
+    return cfg.loadPageGraph !== undefined
+        ? "from_id, to_id, score, terms_json, edge_kind, weight"
+        : "from_id, to_id, score, terms_json";
+}
+function loadEdges(db, cfg) {
+    const columns = edgeColumns(cfg);
+    const rows = (cfg.partition === null
+        ? db.prepare(`SELECT ${columns} FROM ${cfg.tables.edges}`).all()
+        : db
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.edges} WHERE partition = ?`)
+            .all(cfg.partition));
+    return rows.map(toExploreEdge);
 }
 function previousMemberHashes(db, cfg) {
     const rows = (cfg.partition === null
@@ -139,6 +182,8 @@ function degreeByNode(edges) {
 }
 function writeGraph(db, cfg, params) {
     const { tables, partition } = cfg;
+    // The O-4 columns exist only on the Vault state tables; Library keeps its v1 shape.
+    const extended = cfg.loadPageGraph !== undefined;
     for (const table of [tables.edges, tables.communities, tables.members, tables.communityEdges]) {
         if (partition === null) {
             db.prepare(`DELETE FROM ${table}`).run();
@@ -150,13 +195,31 @@ function writeGraph(db, cfg, params) {
     const degree = degreeByNode(params.edges);
     const titleById = new Map(params.inputs.map((input) => [input.id, input.title]));
     const insertEdgeStmt = partition === null
-        ? db.prepare(`INSERT INTO ${tables.edges} (from_id, to_id, score, terms_json) VALUES (?, ?, ?, ?)`)
-        : db.prepare(`INSERT INTO ${tables.edges} (partition, from_id, to_id, score, terms_json)
-           VALUES (?, ?, ?, ?, ?)`);
+        ? extended
+            ? db.prepare(`INSERT INTO ${tables.edges}
+              (from_id, to_id, score, terms_json, edge_kind, weight)
+             VALUES (?, ?, ?, ?, ?, ?)`)
+            : db.prepare(`INSERT INTO ${tables.edges} (from_id, to_id, score, terms_json) VALUES (?, ?, ?, ?)`)
+        : extended
+            ? db.prepare(`INSERT INTO ${tables.edges}
+              (partition, from_id, to_id, score, terms_json, edge_kind, weight)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            : db.prepare(`INSERT INTO ${tables.edges} (partition, from_id, to_id, score, terms_json)
+             VALUES (?, ?, ?, ?, ?)`);
     for (const edge of params.edges) {
         const termsJson = JSON.stringify(edge.terms);
+        const edgeKind = edge.edgeKind ?? "semantic";
+        const weight = edge.weight ?? 1;
         if (partition === null) {
-            insertEdgeStmt.run(edge.from, edge.to, edge.score, termsJson);
+            if (extended) {
+                insertEdgeStmt.run(edge.from, edge.to, edge.score, termsJson, edgeKind, weight);
+            }
+            else {
+                insertEdgeStmt.run(edge.from, edge.to, edge.score, termsJson);
+            }
+        }
+        else if (extended) {
+            insertEdgeStmt.run(partition, edge.from, edge.to, edge.score, termsJson, edgeKind, weight);
         }
         else {
             insertEdgeStmt.run(partition, edge.from, edge.to, edge.score, termsJson);
@@ -172,12 +235,22 @@ function writeGraph(db, cfg, params) {
              representative_id, graph_version)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const insertMemberStmt = partition === null
-        ? db.prepare(`INSERT INTO ${tables.members}
-            (node_id, community_id, node_title, node_degree, source_hash)
-           VALUES (?, ?, ?, ?, ?)`)
-        : db.prepare(`INSERT INTO ${tables.members}
-            (partition, node_id, community_id, node_title, node_degree, source_hash)
-           VALUES (?, ?, ?, ?, ?, ?)`);
+        ? extended
+            ? db.prepare(`INSERT INTO ${tables.members}
+              (node_id, community_id, node_title, node_degree, source_hash,
+               record_kind, record_type, claim_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+            : db.prepare(`INSERT INTO ${tables.members}
+              (node_id, community_id, node_title, node_degree, source_hash)
+             VALUES (?, ?, ?, ?, ?)`)
+        : extended
+            ? db.prepare(`INSERT INTO ${tables.members}
+              (partition, node_id, community_id, node_title, node_degree, source_hash,
+               record_kind, record_type, claim_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            : db.prepare(`INSERT INTO ${tables.members}
+              (partition, node_id, community_id, node_title, node_degree, source_hash)
+             VALUES (?, ?, ?, ?, ?, ?)`);
     for (const community of params.communities) {
         const topTermsJson = JSON.stringify(community.topTerms);
         if (partition === null) {
@@ -191,7 +264,16 @@ function writeGraph(db, cfg, params) {
             const nodeDegree = degree.get(memberId) ?? 0;
             const sourceHash = params.sourceHashes.get(memberId) ?? "";
             if (partition === null) {
-                insertMemberStmt.run(memberId, community.id, title, nodeDegree, sourceHash);
+                if (extended) {
+                    insertMemberStmt.run(memberId, community.id, title, nodeDegree, sourceHash, "page", "", 0);
+                }
+                else {
+                    insertMemberStmt.run(memberId, community.id, title, nodeDegree, sourceHash);
+                }
+            }
+            else if (extended) {
+                const meta = params.nodeMeta?.get(memberId);
+                insertMemberStmt.run(partition, memberId, community.id, title, nodeDegree, sourceHash, "page", meta?.recordType ?? "", meta?.claimCount ?? 0);
             }
             else {
                 insertMemberStmt.run(partition, memberId, community.id, title, nodeDegree, sourceHash);
@@ -214,36 +296,74 @@ function writeGraph(db, cfg, params) {
         }
     }
     const upsertMetaStmt = partition === null
-        ? db.prepare(`INSERT INTO ${tables.meta}
-            (id, graph_version, summary_fingerprint, node_count, edge_count, community_count,
-             min_score, max_df_ratio, dirty, incremental_runs, updated_ms)
-           VALUES (1, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             graph_version = excluded.graph_version,
-             summary_fingerprint = excluded.summary_fingerprint,
-             node_count = excluded.node_count,
-             edge_count = excluded.edge_count,
-             community_count = excluded.community_count,
-             min_score = excluded.min_score,
-             max_df_ratio = excluded.max_df_ratio,
-             dirty = 0,
-             incremental_runs = excluded.incremental_runs,
-             updated_ms = excluded.updated_ms`)
-        : db.prepare(`INSERT INTO ${tables.meta}
-            (partition, graph_version, summary_fingerprint, node_count, edge_count, community_count,
-             min_score, max_df_ratio, dirty, incremental_runs, updated_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-           ON CONFLICT(partition) DO UPDATE SET
-             graph_version = excluded.graph_version,
-             summary_fingerprint = excluded.summary_fingerprint,
-             node_count = excluded.node_count,
-             edge_count = excluded.edge_count,
-             community_count = excluded.community_count,
-             min_score = excluded.min_score,
-             max_df_ratio = excluded.max_df_ratio,
-             dirty = 0,
-             incremental_runs = excluded.incremental_runs,
-             updated_ms = excluded.updated_ms`);
+        ? extended
+            ? db.prepare(`INSERT INTO ${tables.meta}
+              (id, graph_version, summary_fingerprint, node_count, edge_count, community_count,
+               min_score, max_df_ratio, dirty, incremental_runs, updated_ms,
+               graph_model, excluded_claim_count)
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               graph_version = excluded.graph_version,
+               summary_fingerprint = excluded.summary_fingerprint,
+               node_count = excluded.node_count,
+               edge_count = excluded.edge_count,
+               community_count = excluded.community_count,
+               min_score = excluded.min_score,
+               max_df_ratio = excluded.max_df_ratio,
+               dirty = 0,
+               incremental_runs = excluded.incremental_runs,
+               updated_ms = excluded.updated_ms,
+               graph_model = excluded.graph_model,
+               excluded_claim_count = excluded.excluded_claim_count`)
+            : db.prepare(`INSERT INTO ${tables.meta}
+              (id, graph_version, summary_fingerprint, node_count, edge_count, community_count,
+               min_score, max_df_ratio, dirty, incremental_runs, updated_ms)
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               graph_version = excluded.graph_version,
+               summary_fingerprint = excluded.summary_fingerprint,
+               node_count = excluded.node_count,
+               edge_count = excluded.edge_count,
+               community_count = excluded.community_count,
+               min_score = excluded.min_score,
+               max_df_ratio = excluded.max_df_ratio,
+               dirty = 0,
+               incremental_runs = excluded.incremental_runs,
+               updated_ms = excluded.updated_ms`)
+        : extended
+            ? db.prepare(`INSERT INTO ${tables.meta}
+              (partition, graph_version, summary_fingerprint, node_count, edge_count,
+               community_count, min_score, max_df_ratio, dirty, incremental_runs, updated_ms,
+               graph_model, excluded_claim_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+             ON CONFLICT(partition) DO UPDATE SET
+               graph_version = excluded.graph_version,
+               summary_fingerprint = excluded.summary_fingerprint,
+               node_count = excluded.node_count,
+               edge_count = excluded.edge_count,
+               community_count = excluded.community_count,
+               min_score = excluded.min_score,
+               max_df_ratio = excluded.max_df_ratio,
+               dirty = 0,
+               incremental_runs = excluded.incremental_runs,
+               updated_ms = excluded.updated_ms,
+               graph_model = excluded.graph_model,
+               excluded_claim_count = excluded.excluded_claim_count`)
+            : db.prepare(`INSERT INTO ${tables.meta}
+              (partition, graph_version, summary_fingerprint, node_count, edge_count, community_count,
+               min_score, max_df_ratio, dirty, incremental_runs, updated_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+             ON CONFLICT(partition) DO UPDATE SET
+               graph_version = excluded.graph_version,
+               summary_fingerprint = excluded.summary_fingerprint,
+               node_count = excluded.node_count,
+               edge_count = excluded.edge_count,
+               community_count = excluded.community_count,
+               min_score = excluded.min_score,
+               max_df_ratio = excluded.max_df_ratio,
+               dirty = 0,
+               incremental_runs = excluded.incremental_runs,
+               updated_ms = excluded.updated_ms`);
     const metaArgs = [
         params.version,
         params.fingerprint,
@@ -256,7 +376,15 @@ function writeGraph(db, cfg, params) {
         params.now,
     ];
     if (partition === null) {
-        upsertMetaStmt.run(...metaArgs);
+        if (extended) {
+            upsertMetaStmt.run(...metaArgs, params.graphModel, params.excludedClaimCount);
+        }
+        else {
+            upsertMetaStmt.run(...metaArgs);
+        }
+    }
+    else if (extended) {
+        upsertMetaStmt.run(partition, ...metaArgs, params.graphModel, params.excludedClaimCount);
     }
     else {
         upsertMetaStmt.run(partition, ...metaArgs);
@@ -283,12 +411,171 @@ function toInputs(cfg, rows) {
         terms: row.terms,
     }));
 }
-function fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now) {
+/** A single claim attached to more than 50 pages is truncated deterministically. */
+const SHARED_CLAIM_MAX_PAGES = 50;
+const PAGE_EDGE_TOP_K = 5;
+/** Small-store node layer may rescore live for an explicit sub-adaptive threshold. */
+const PAGE_LIVE_MIN_SCORE_MAX_NODES = 64;
+function round4(value) {
+    return Math.round(value * 10000) / 10000;
+}
+/**
+ * O-4 page edges: shared-assertion main edges plus O-8 semantic fallback edges.
+ * Every page keeps at most 5 incident edges, preferring shared-claim edges by
+ * weight and filling any remainder from the semantic graph.
+ */
+function buildPageEdges(inputs, links, minScore, maxDfRatio) {
+    const pageIds = new Set(inputs.map((input) => input.id));
+    const claimPages = new Map();
+    for (const link of links) {
+        if (!pageIds.has(link.pageId))
+            continue;
+        let pages = claimPages.get(link.claimId);
+        if (!pages) {
+            pages = new Set();
+            claimPages.set(link.claimId, pages);
+        }
+        pages.add(link.pageId);
+    }
+    const pairWeights = new Map();
+    for (const pages of claimPages.values()) {
+        if (pages.size < 2)
+            continue;
+        const ordered = [...pages].sort(compareText).slice(0, SHARED_CLAIM_MAX_PAGES);
+        for (let left = 0; left < ordered.length; left += 1) {
+            for (let right = left + 1; right < ordered.length; right += 1) {
+                const key = `${ordered[left]}|${ordered[right]}`;
+                pairWeights.set(key, (pairWeights.get(key) ?? 0) + 1);
+            }
+        }
+    }
+    const semanticEdges = buildExploreGraph(inputs, { minScore, maxDfRatio }).edges;
+    const semanticByKey = new Map();
+    const semanticIncident = new Map();
+    for (const edge of semanticEdges) {
+        const key = `${edge.from}|${edge.to}`;
+        if (pairWeights.has(key))
+            continue;
+        semanticByKey.set(key, edge);
+        for (const id of [edge.from, edge.to]) {
+            const incident = semanticIncident.get(id);
+            if (incident) {
+                incident.push(edge);
+            }
+            else {
+                semanticIncident.set(id, [edge]);
+            }
+        }
+    }
+    const sharedIncident = new Map();
+    for (const [key, weight] of pairWeights) {
+        const separator = key.indexOf("|");
+        const from = key.slice(0, separator);
+        const to = key.slice(separator + 1);
+        for (const [id, other] of [
+            [from, to],
+            [to, from],
+        ]) {
+            const incident = sharedIncident.get(id);
+            const entry = { key, other, weight };
+            if (incident) {
+                incident.push(entry);
+            }
+            else {
+                sharedIncident.set(id, [entry]);
+            }
+        }
+    }
+    const kept = new Set();
+    for (const input of inputs) {
+        const shared = [...(sharedIncident.get(input.id) ?? [])].sort((a, b) => b.weight - a.weight || compareText(a.other, b.other));
+        const pickedShared = shared.slice(0, PAGE_EDGE_TOP_K);
+        for (const entry of pickedShared) {
+            kept.add(entry.key);
+        }
+        const remaining = PAGE_EDGE_TOP_K - pickedShared.length;
+        if (remaining <= 0)
+            continue;
+        const semantic = [...(semanticIncident.get(input.id) ?? [])].sort((a, b) => b.score - a.score ||
+            compareText(a.from === input.id ? a.to : a.from, b.from === input.id ? b.to : b.from));
+        // Each node selects its own fallback slice. Previously a semantic edge that
+        // an earlier node had already kept was skipped without counting toward the
+        // budget, so later nodes over-picked extra fallback edges.
+        for (const edge of semantic.slice(0, remaining)) {
+            kept.add(`${edge.from}|${edge.to}`);
+        }
+    }
+    const edges = [];
+    for (const key of kept) {
+        const weight = pairWeights.get(key);
+        if (weight !== undefined) {
+            const separator = key.indexOf("|");
+            edges.push({
+                from: key.slice(0, separator),
+                to: key.slice(separator + 1),
+                score: round4(weight / (weight + 2)),
+                terms: [],
+                edgeKind: "shared_claims",
+                weight,
+            });
+            continue;
+        }
+        const edge = semanticByKey.get(key);
+        if (edge) {
+            edges.push({ ...edge, edgeKind: "semantic", weight: 1 });
+        }
+    }
+    // Per-node selections may still overlap: a neighbour can keep a shared or
+    // semantic edge that this node did not select itself. Rank deterministically
+    // (shared before semantic, then weight/score) and enforce Top-K per endpoint.
+    edges.sort((a, b) => {
+        const aShared = a.edgeKind === "shared_claims" ? 0 : 1;
+        const bShared = b.edgeKind === "shared_claims" ? 0 : 1;
+        if (aShared !== bShared)
+            return aShared - bShared;
+        if (aShared === 0) {
+            const byWeight = (b.weight ?? 0) - (a.weight ?? 0);
+            if (byWeight !== 0)
+                return byWeight;
+        }
+        else {
+            const byScore = b.score - a.score;
+            if (byScore !== 0)
+                return byScore;
+        }
+        return compareText(a.from, b.from) || compareText(a.to, b.to);
+    });
+    const degree = new Map();
+    const capped = [];
+    for (const edge of edges) {
+        if ((degree.get(edge.from) ?? 0) >= PAGE_EDGE_TOP_K)
+            continue;
+        if ((degree.get(edge.to) ?? 0) >= PAGE_EDGE_TOP_K)
+            continue;
+        degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
+        degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
+        capped.push(edge);
+    }
+    capped.sort((a, b) => compareText(a.from, b.from) || compareText(a.to, b.to));
+    return capped;
+}
+function fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData) {
     const inputs = toInputs(cfg, rows);
     const sourceHashes = new Map(rows.map((row) => [row.sourceId, row.sourceHash]));
-    const graph = buildExploreGraph(inputs, { minScore, maxDfRatio });
-    const derived = buildDerived(cfg, inputs, graph.edges);
+    // Persist at the precomputed threshold: a query-time `minScore` must never
+    // change the stored edge set, communities, degrees or `meta.min_score`.
+    // Explicit lower thresholds are served live by `queryExploreNodesPage`.
+    const edges = pageData
+        ? buildPageEdges(inputs, pageData.links, minScore, maxDfRatio)
+        : buildExploreGraph(inputs, { minScore, maxDfRatio }).edges;
+    const derived = buildDerived(cfg, inputs, edges);
     const version = (previous?.graph_version ?? 0) + 1;
+    const nodeMeta = pageData
+        ? new Map(pageData.pages.map((page) => [
+            page.sourceId,
+            { recordType: page.recordType ?? "", claimCount: page.claimCount ?? 0 },
+        ]))
+        : undefined;
     runImmediateTx(db, () => {
         writeGraph(db, cfg, {
             version,
@@ -302,6 +589,9 @@ function fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previou
             communities: derived.communities,
             communityEdges: derived.communityEdges,
             sourceHashes,
+            graphModel: pageData ? "page" : "document",
+            excludedClaimCount: pageData?.excludedClaimCount ?? 0,
+            ...(nodeMeta ? { nodeMeta } : {}),
         });
     });
     return {
@@ -396,6 +686,8 @@ function incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, 
             communities,
             communityEdges,
             sourceHashes,
+            graphModel: "document",
+            excludedClaimCount: 0,
         });
     });
     return {
@@ -436,18 +728,27 @@ function resolveReconcileMinScore(explicit, docCount, previous, forceFull) {
 export function reconcileExploreGraph(db, cfg, options = {}) {
     const now = options.now ?? Date.now();
     const forceFull = options.forceFull === true;
-    const rows = cfg.loadSummaries(db);
-    const fingerprint = computeFingerprint(rows);
+    const pageData = cfg.loadPageGraph?.(db) ?? null;
+    const rows = pageData
+        ? pageData.pages
+        : cfg.loadSummaries(db);
+    const fingerprint = pageData
+        ? computePageFingerprint(pageData)
+        : computeFingerprint(rows);
     const previous = readMeta(db, cfg);
     const minScore = resolveReconcileMinScore(options.minScore, rows.length, previous, forceFull);
     const maxDfRatio = resolveExploreMaxDfRatio(rows.length);
     const minScoreMatches = previous !== null && Math.abs(previous.min_score - minScore) < 1e-9;
     const maxDfRatioMatches = previous !== null && Math.abs(previous.max_df_ratio - maxDfRatio) < 1e-9;
+    const graphModel = pageData ? "page" : "document";
+    const previousModel = previous?.graph_model ?? "document";
+    const modelMatches = previousModel === graphModel;
     if (!forceFull &&
         previous !== null &&
         previous.summary_fingerprint === fingerprint &&
         minScoreMatches &&
-        maxDfRatioMatches) {
+        maxDfRatioMatches &&
+        modelMatches) {
         if (previous.dirty === 1) {
             runImmediateTx(db, () => {
                 clearDirty(db, cfg);
@@ -463,8 +764,8 @@ export function reconcileExploreGraph(db, cfg, options = {}) {
             summaryCount: rows.length,
         };
     }
-    if (previous === null || previous.graph_version === 0 || forceFull) {
-        return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now);
+    if (previous === null || previous.graph_version === 0 || forceFull || !modelMatches) {
+        return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData);
     }
     const previousHashes = previousMemberHashes(db, cfg);
     const changedIds = new Set(rows
@@ -474,7 +775,8 @@ export function reconcileExploreGraph(db, cfg, options = {}) {
     const deletedCount = [...previousHashes.keys()].filter((id) => !currentIds.has(id)).length;
     const changedCount = changedIds.size + deletedCount;
     const threshold = Math.max(20, Math.ceil(rows.length * 0.05));
-    const canIncrement = previous.incremental_runs < MAX_INCREMENTAL_RUNS &&
+    const canIncrement = pageData === null &&
+        previous.incremental_runs < MAX_INCREMENTAL_RUNS &&
         changedCount > 0 &&
         changedCount <= threshold &&
         minScoreMatches &&
@@ -482,7 +784,7 @@ export function reconcileExploreGraph(db, cfg, options = {}) {
     if (canIncrement) {
         return incrementalReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, changedIds, now);
     }
-    return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now);
+    return fullReconcile(db, cfg, rows, fingerprint, minScore, maxDfRatio, previous, now, pageData);
 }
 /** O(1) dirty mark for the write hot path; never builds the graph. */
 export function markExploreDirty(db, cfg, now = Date.now()) {
@@ -502,7 +804,13 @@ export function queryExploreOverview(db, cfg, options = {}) {
     const meta = readMeta(db, cfg);
     const count = summaryCount(db, cfg);
     const version = meta?.graph_version ?? 0;
-    const dirty = meta === null || meta.dirty === 1;
+    // An old v2 store keeps `graph_model = 'document'` after migration; detecting
+    // a page-capable store must force one rebuild even when the data fingerprint
+    // is unchanged and no page/claim links exist yet.
+    const wantsPageModel = cfg.detectPageModel?.(db) === true;
+    const storedPageModel = meta?.graph_model === "page";
+    const modelUpgradeNeeded = wantsPageModel && meta !== null && version > 0 && !storedPageModel;
+    const dirty = meta === null || meta.dirty === 1 || modelUpgradeNeeded;
     if (version === 0 && count > COLD_START_SUMMARY_LIMIT) {
         return {
             graphVersion: 0,
@@ -519,6 +827,8 @@ export function queryExploreOverview(db, cfg, options = {}) {
             degraded: true,
             degradedReason: "graph_indexing",
             hint: GRAPH_INDEXING_HINT,
+            graphModel: wantsPageModel ? "page" : "document",
+            excludedClaimCount: meta?.excluded_claim_count ?? 0,
         };
     }
     const communityRows = (cfg.partition === null
@@ -574,6 +884,8 @@ export function queryExploreOverview(db, cfg, options = {}) {
         needsReconcile: dirty,
         coldStart: false,
         stale,
+        graphModel: version > 0 ? (storedPageModel ? "page" : "document") : wantsPageModel ? "page" : "document",
+        excludedClaimCount: meta?.excluded_claim_count ?? 0,
     };
     if (stale) {
         overview.degraded = true;
@@ -582,41 +894,58 @@ export function queryExploreOverview(db, cfg, options = {}) {
     }
     return overview;
 }
+function memberColumns(cfg) {
+    return cfg.loadPageGraph !== undefined
+        ? "node_id, node_title, node_degree, record_kind, record_type, claim_count"
+        : "node_id, node_title, node_degree";
+}
+function toExpandedNode(row) {
+    const node = {
+        id: row.node_id,
+        title: row.node_title,
+        degree: row.node_degree,
+    };
+    if (row.record_kind === "page" || row.record_kind === "claim") {
+        node.recordKind = row.record_kind;
+    }
+    if (row.record_type) {
+        node.recordType = row.record_type;
+    }
+    if (typeof row.claim_count === "number" && Number.isFinite(row.claim_count)) {
+        node.claimCount = row.claim_count;
+    }
+    return node;
+}
 function memberNodes(db, cfg, communityId, limit) {
+    const columns = memberColumns(cfg);
     const rows = (cfg.partition === null
         ? db
-            .prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.members}
              WHERE community_id = ? ORDER BY node_degree DESC, node_id LIMIT ?`)
             .all(communityId, limit ?? -1)
         : db
-            .prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.members}
              WHERE partition = ? AND community_id = ? ORDER BY node_degree DESC, node_id LIMIT ?`)
             .all(cfg.partition, communityId, limit ?? -1));
-    return rows.map((row) => ({ id: row.node_id, title: row.node_title, degree: row.node_degree }));
+    return rows.map(toExpandedNode);
 }
 function edgesAmong(db, cfg, ids, maxEdges) {
     if (ids.size === 0)
         return [];
     const placeholders = [...ids].map(() => "?").join(",");
+    const columns = edgeColumns(cfg);
     const rows = (cfg.partition === null
         ? db
-            .prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.edges}
              WHERE from_id IN (${placeholders}) AND to_id IN (${placeholders})
              ORDER BY score DESC LIMIT ?`)
             .all(...ids, ...ids, maxEdges)
         : db
-            .prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.edges}
              WHERE partition = ? AND from_id IN (${placeholders}) AND to_id IN (${placeholders})
              ORDER BY score DESC LIMIT ?`)
             .all(cfg.partition, ...ids, ...ids, maxEdges));
-    return rows
-        .filter((row) => ids.has(row.from_id) && ids.has(row.to_id))
-        .map((row) => ({
-        from: row.from_id,
-        to: row.to_id,
-        score: row.score,
-        terms: parseTerms(row.terms_json),
-    }));
+    return rows.filter((row) => ids.has(row.from_id) && ids.has(row.to_id)).map(toExploreEdge);
 }
 /** Expand a cluster or a node's k-hop neighbourhood (depth <= 2, limit <= 80). */
 export function queryExploreExpand(db, cfg, options) {
@@ -626,13 +955,11 @@ export function queryExploreExpand(db, cfg, options) {
     const allowed = options.filterNode;
     const isAllowed = (id) => allowed === undefined || allowed(id);
     const memberStmt = cfg.partition === null
-        ? db.prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
+        ? db.prepare(`SELECT ${memberColumns(cfg)} FROM ${cfg.tables.members}
            WHERE node_id = ?`)
-        : db.prepare(`SELECT node_id, node_title, node_degree FROM ${cfg.tables.members}
+        : db.prepare(`SELECT ${memberColumns(cfg)} FROM ${cfg.tables.members}
            WHERE partition = ? AND node_id = ?`);
-    const memberFor = (id) => (cfg.partition === null
-        ? memberStmt.get(id)
-        : memberStmt.get(cfg.partition, id));
+    const memberFor = (id) => (cfg.partition === null ? memberStmt.get(id) : memberStmt.get(cfg.partition, id));
     if (options.id.startsWith(cfg.idPrefix)) {
         const members = allowed
             ? memberNodes(db, cfg, options.id).filter((node) => isAllowed(node.id))
@@ -648,10 +975,10 @@ export function queryExploreExpand(db, cfg, options) {
         };
     }
     const incidentStmt = cfg.partition === null
-        ? db.prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+        ? db.prepare(`SELECT ${edgeColumns(cfg)} FROM ${cfg.tables.edges}
            WHERE from_id = ? OR to_id = ?
            ORDER BY score DESC LIMIT ?`)
-        : db.prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+        : db.prepare(`SELECT ${edgeColumns(cfg)} FROM ${cfg.tables.edges}
            WHERE partition = ? AND (from_id = ? OR to_id = ?)
            ORDER BY score DESC LIMIT ?`);
     const frontier = [options.id];
@@ -666,11 +993,7 @@ export function queryExploreExpand(db, cfg, options) {
             const row = memberFor(id);
             if (!row)
                 continue;
-            selected.set(id, {
-                id: row.node_id,
-                title: row.node_title,
-                degree: row.node_degree,
-            });
+            selected.set(id, toExpandedNode(row));
             const incident = (cfg.partition === null
                 ? incidentStmt.all(id, id, limit)
                 : incidentStmt.all(cfg.partition, id, id, limit));
@@ -694,7 +1017,7 @@ export function queryExploreExpand(db, cfg, options) {
             continue;
         const row = memberFor(id);
         if (row) {
-            selected.set(id, { id: row.node_id, title: row.node_title, degree: row.node_degree });
+            selected.set(id, toExpandedNode(row));
         }
     }
     const nodes = [...selected.values()].slice(0, limit);
@@ -711,23 +1034,131 @@ export function queryExploreExpand(db, cfg, options) {
 /** Point-read one stored edge by its two endpoints. */
 export function queryExploreEdge(db, cfg, fromId, toId) {
     const [from, to] = canonicalPair(fromId, toId);
+    const columns = edgeColumns(cfg);
     const row = (cfg.partition === null
         ? db
-            .prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.edges}
              WHERE from_id = ? AND to_id = ?`)
             .get(from, to)
         : db
-            .prepare(`SELECT from_id, to_id, score, terms_json FROM ${cfg.tables.edges}
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.edges}
              WHERE partition = ? AND from_id = ? AND to_id = ?`)
             .get(cfg.partition, from, to));
-    return row
-        ? {
-            fromId: row.from_id,
-            toId: row.to_id,
-            score: row.score,
-            terms: parseTerms(row.terms_json),
+    if (!row)
+        return null;
+    const edge = toExploreEdge(row);
+    const summary = {
+        fromId: edge.from,
+        toId: edge.to,
+        score: edge.score,
+        terms: edge.terms,
+    };
+    if (edge.edgeKind !== undefined)
+        summary.edgeKind = edge.edgeKind;
+    if (edge.weight !== undefined)
+        summary.weight = edge.weight;
+    return summary;
+}
+/**
+ * O-4 node layer: paginate the precomputed page graph directly so small stores
+ * and the large-store LOD share the same page-only projection.
+ */
+export function queryExploreNodesPage(db, cfg, options = {}) {
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 200)));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const maxEdges = Math.max(0, Math.min(300, Math.floor(options.maxEdges ?? 300)));
+    const minScore = Math.max(0, Math.min(1, options.minScore ?? 0));
+    const total = (cfg.partition === null
+        ? db.prepare(`SELECT COUNT(*) AS count FROM ${cfg.tables.members}`).get()
+        : db
+            .prepare(`SELECT COUNT(*) AS count FROM ${cfg.tables.members} WHERE partition = ?`)
+            .get(cfg.partition));
+    // The persisted projection is built at the adaptive threshold. When a caller
+    // explicitly asks for a lower threshold on a small page set, score the pages
+    // live (≤64 pages, sub-millisecond) so weak edges are visible without
+    // polluting communities, degrees or `meta.min_score`.
+    const liveMinScore = options.liveMinScore !== undefined && Number.isFinite(options.liveMinScore)
+        ? Math.max(0, Math.min(1, options.liveMinScore))
+        : undefined;
+    if (liveMinScore !== undefined &&
+        cfg.loadPageGraph !== undefined &&
+        total.count <= PAGE_LIVE_MIN_SCORE_MAX_NODES &&
+        maxEdges > 0) {
+        const meta = readMeta(db, cfg);
+        if (liveMinScore < (meta?.min_score ?? 0) - 1e-9) {
+            const pageData = cfg.loadPageGraph(db);
+            if (pageData && pageData.pages.length > 0) {
+                const inputs = toInputs(cfg, pageData.pages);
+                const liveEdges = buildPageEdges(inputs, pageData.links, liveMinScore, resolveExploreMaxDfRatio(inputs.length));
+                const pageById = new Map(pageData.pages.map((page) => [page.sourceId, page]));
+                const degreeById = degreeByNode(liveEdges);
+                const allNodes = inputs.map((input) => {
+                    const page = pageById.get(input.id);
+                    return {
+                        id: input.id,
+                        title: input.title,
+                        degree: degreeById.get(input.id) ?? 0,
+                        recordKind: "page",
+                        recordType: page?.recordType ?? "",
+                        claimCount: page?.claimCount ?? 0,
+                    };
+                });
+                allNodes.sort((a, b) => b.degree - a.degree || compareText(a.id, b.id));
+                const nodes = allNodes.slice(offset, offset + limit);
+                const liveIds = new Set(nodes.map((node) => node.id));
+                const edges = liveEdges
+                    .filter((edge) => liveIds.has(edge.from) &&
+                    liveIds.has(edge.to) &&
+                    edge.score >= liveMinScore)
+                    .sort((a, b) => b.score - a.score ||
+                    (b.weight ?? 0) - (a.weight ?? 0) ||
+                    compareText(a.from, b.from) ||
+                    compareText(a.to, b.to))
+                    .slice(0, maxEdges);
+                return { nodes, edges, total: allNodes.length };
+            }
         }
-        : null;
+    }
+    const columns = memberColumns(cfg);
+    const rows = (cfg.partition === null
+        ? db
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.members}
+             ORDER BY node_degree DESC, node_id ASC LIMIT ? OFFSET ?`)
+            .all(limit, offset)
+        : db
+            .prepare(`SELECT ${columns} FROM ${cfg.tables.members}
+             WHERE partition = ? ORDER BY node_degree DESC, node_id ASC LIMIT ? OFFSET ?`)
+            .all(cfg.partition, limit, offset));
+    const nodes = rows.map((row) => ({
+        id: row.node_id,
+        title: row.node_title,
+        degree: row.node_degree,
+        recordKind: "page",
+        recordType: row.record_type ?? "",
+        claimCount: row.claim_count ?? 0,
+    }));
+    const ids = nodes.map((node) => node.id);
+    let edges = [];
+    if (ids.length > 0 && maxEdges > 0) {
+        const placeholders = ids.map(() => "?").join(",");
+        const edgeRowColumns = edgeColumns(cfg);
+        const edgeRows = (cfg.partition === null
+            ? db
+                .prepare(`SELECT ${edgeRowColumns} FROM ${cfg.tables.edges}
+               WHERE from_id IN (${placeholders}) AND to_id IN (${placeholders})
+                 AND score >= ?
+               ORDER BY score DESC, weight DESC, from_id, to_id LIMIT ?`)
+                .all(...ids, ...ids, minScore, maxEdges)
+            : db
+                .prepare(`SELECT ${edgeRowColumns} FROM ${cfg.tables.edges}
+               WHERE partition = ?
+                 AND from_id IN (${placeholders}) AND to_id IN (${placeholders})
+                 AND score >= ?
+               ORDER BY score DESC, weight DESC, from_id, to_id LIMIT ?`)
+                .all(cfg.partition, ...ids, ...ids, minScore, maxEdges));
+        edges = edgeRows.map(toExploreEdge);
+    }
+    return { nodes, edges, total: total.count };
 }
 /** Vault store config bound to one partition. */
 export function vaultExploreStoreConfig(partition) {
@@ -749,9 +1180,71 @@ export function vaultExploreStoreConfig(partition) {
                 updatedMs: row.updated_ms,
             }));
         },
-        countSummaries: (db) => db
-            .prepare("SELECT COUNT(*) AS count FROM explore_summaries WHERE partition = ?")
-            .get(partition).count,
+        countSummaries: (db) => {
+            const indexed = db
+                .prepare("SELECT COUNT(*) AS count FROM vault_indexed_records WHERE partition = ?")
+                .get(partition).count;
+            if (indexed === 0) {
+                return db
+                    .prepare("SELECT COUNT(*) AS count FROM explore_summaries WHERE partition = ?")
+                    .get(partition).count;
+            }
+            // Page model: claims are evidence, not nodes, so they must not inflate the
+            // adaptive threshold, cold-start gate, or node count.
+            return db
+                .prepare(`SELECT COUNT(*) AS count FROM explore_summaries s
+             JOIN vault_indexed_records r
+               ON r.partition = s.partition AND r.record_id = s.source_id
+             WHERE s.partition = ? AND r.kind = 'page' AND r.lifecycle = 'active'`)
+                .get(partition).count;
+        },
+        detectPageModel: (db) => db
+            .prepare("SELECT COUNT(*) AS count FROM vault_indexed_records WHERE partition = ?")
+            .get(partition).count > 0,
+        loadPageGraph: (db) => {
+            const indexed = db
+                .prepare("SELECT COUNT(*) AS count FROM vault_indexed_records WHERE partition = ?")
+                .get(partition).count;
+            if (indexed === 0)
+                return null;
+            const pageRows = db
+                .prepare(`SELECT s.source_id, s.title, s.summary_json, s.source_hash, s.updated_ms,
+                  r.record_type, COALESCE(l.claim_count, 0) AS claim_count
+           FROM explore_summaries s
+           JOIN vault_indexed_records r
+             ON r.partition = s.partition AND r.record_id = s.source_id
+           LEFT JOIN (
+             SELECT page_id, COUNT(DISTINCT claim_id) AS claim_count
+             FROM vault_page_claim_links_v1
+             WHERE partition = ?
+             GROUP BY page_id
+           ) l ON l.page_id = s.source_id
+           WHERE s.partition = ? AND r.kind = 'page' AND r.lifecycle = 'active'
+           ORDER BY s.source_id ASC`)
+                .all(partition, partition);
+            const linkRows = db
+                .prepare(`SELECT DISTINCT page_id, claim_id FROM vault_page_claim_links_v1
+           WHERE partition = ?
+           ORDER BY page_id ASC, claim_id ASC`)
+                .all(partition);
+            const excludedClaimCount = db
+                .prepare(`SELECT COUNT(*) AS count FROM vault_indexed_records
+             WHERE partition = ? AND kind = 'claim' AND lifecycle = 'active'`)
+                .get(partition).count;
+            return {
+                pages: pageRows.map((row) => ({
+                    sourceId: row.source_id,
+                    title: row.title,
+                    terms: parseWeightedTerms(row.summary_json),
+                    sourceHash: row.source_hash,
+                    updatedMs: row.updated_ms,
+                    recordType: row.record_type,
+                    claimCount: row.claim_count,
+                })),
+                links: linkRows.map((row) => ({ pageId: row.page_id, claimId: row.claim_id })),
+                excludedClaimCount,
+            };
+        },
     };
 }
 /** Library store config (no partition column, `cluster:l:` prefixes). */
@@ -788,6 +1281,54 @@ export function queryVaultExploreExpand(db, partition, options) {
 }
 export function queryVaultExploreEdge(db, partition, fromId, toId) {
     return queryExploreEdge(db, vaultExploreStoreConfig(partition), fromId, toId);
+}
+/** Paginate the precomputed Vault page graph (O-4 node layer). */
+export function queryVaultExploreNodesPage(db, partition, options) {
+    return queryExploreNodesPage(db, vaultExploreStoreConfig(partition), options);
+}
+/**
+ * Shared active claims between two pages, ordered by claim `updated_at` desc.
+ * Reads the O-4 link index plus the Browse projection; never scans the Vault.
+ */
+export function queryVaultPageSharedClaims(db, partition, pageA, pageB, limit = 30) {
+    if (pageA === pageB) {
+        return { total: 0, claims: [] };
+    }
+    const page = Math.max(1, Math.min(30, Math.floor(limit)));
+    const sharedSql = `
+    SELECT a.claim_id AS claim_id
+    FROM vault_page_claim_links_v1 a
+    JOIN vault_page_claim_links_v1 b
+      ON a.partition = b.partition AND a.claim_id = b.claim_id
+    WHERE a.partition = ? AND a.page_id = ? AND b.page_id = ?
+    GROUP BY a.claim_id`;
+    const total = db
+        .prepare(`SELECT COUNT(*) AS count FROM (${sharedSql})`)
+        .get(partition, pageA, pageB).count;
+    const rows = db
+        .prepare(`SELECT s.claim_id, b.title, b.claim_kind, b.assertion_origin, b.excerpt, b.updated_at
+       FROM (${sharedSql}) s
+       LEFT JOIN vault_browse_index_v1 b
+         ON b.partition = ? AND b.record_id = s.claim_id
+       ORDER BY COALESCE(b.updated_at, '') DESC, s.claim_id ASC
+       LIMIT ?`)
+        .all(partition, pageA, pageB, partition, page);
+    const claims = rows.map((row) => {
+        const claim = {
+            id: row.claim_id,
+            title: row.title && row.title.length > 0 ? row.title : row.claim_id,
+        };
+        if (row.claim_kind)
+            claim.claimKind = row.claim_kind;
+        if (row.assertion_origin)
+            claim.assertionOrigin = row.assertion_origin;
+        if (row.excerpt)
+            claim.excerpt = row.excerpt;
+        if (row.updated_at)
+            claim.updatedAt = row.updated_at;
+        return claim;
+    });
+    return { total, claims };
 }
 export function markVaultExploreDirty(db, partition, now) {
     markExploreDirty(db, vaultExploreStoreConfig(partition), now);

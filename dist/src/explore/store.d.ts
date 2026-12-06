@@ -16,6 +16,19 @@ export type ExploreSummaryRow = {
     terms: ExploreTermInput[];
     sourceHash: string;
     updatedMs: number;
+    /** O-4 page model metadata (only populated for vault page rows). */
+    recordType?: string;
+    claimCount?: number;
+};
+export type ExplorePageLink = {
+    pageId: string;
+    claimId: string;
+};
+/** Vault-only O-4 page graph source; `null` means legacy document mode. */
+export type ExplorePageGraphData = {
+    pages: ExploreSummaryRow[];
+    links: ExplorePageLink[];
+    excludedClaimCount: number;
 };
 export type ExploreGraphStoreConfig = {
     tables: ExploreGraphTables;
@@ -25,6 +38,17 @@ export type ExploreGraphStoreConfig = {
     sourceKind: "vault" | "library";
     loadSummaries: (db: DatabaseSync) => ExploreSummaryRow[];
     countSummaries: (db: DatabaseSync) => number;
+    /**
+     * O-4 page model loader. Vault configs return `null` when
+     * `vault_indexed_records` is empty so summary-only fixtures keep the
+     * document model; Library configs omit it entirely.
+     */
+    loadPageGraph?: (db: DatabaseSync) => ExplorePageGraphData | null;
+    /**
+     * Cheap page-model probe used before the first reconcile (cold start), so the
+     * overview already reports `page` and previews never list claims as nodes.
+     */
+    detectPageModel?: (db: DatabaseSync) => boolean;
 };
 export type ExploreReconcileOptions = {
     minScore?: number;
@@ -66,17 +90,25 @@ export type ExploreOverview = {
     degraded?: true;
     degradedReason?: "graph_indexing" | "stale_cache";
     hint?: string;
+    /** O-4: `page` for real synced Vault stores, `document` for legacy fixtures. */
+    graphModel?: "page" | "document";
+    /** O-4: active claims intentionally excluded from the global graph. */
+    excludedClaimCount?: number;
+};
+export type ExploreExpandedNode = {
+    id: string;
+    title: string;
+    degree: number;
+    recordKind?: "page" | "claim";
+    recordType?: string;
+    claimCount?: number;
 };
 export type ExploreExpandedGraph = {
     level: "subgraph";
     focusId: string;
     depth?: number;
     total: number;
-    nodes: Array<{
-        id: string;
-        title: string;
-        degree: number;
-    }>;
+    nodes: ExploreExpandedNode[];
     edges: ExploreEdge[];
 };
 export type ExploreEdgeSummary = {
@@ -84,6 +116,33 @@ export type ExploreEdgeSummary = {
     toId: string;
     score: number;
     terms: ExploreSharedTerm[];
+    edgeKind?: "shared_claims" | "semantic";
+    weight?: number;
+};
+export type ExploreSharedClaimRow = {
+    id: string;
+    title: string;
+    claimKind?: string;
+    assertionOrigin?: string;
+    excerpt?: string;
+    updatedAt?: string;
+};
+export type ExploreSharedClaimsResult = {
+    total: number;
+    claims: ExploreSharedClaimRow[];
+};
+export type ExplorePageNodeRow = {
+    id: string;
+    title: string;
+    degree: number;
+    recordKind: "page";
+    recordType: string;
+    claimCount: number;
+};
+export type ExploreNodesPage = {
+    nodes: ExplorePageNodeRow[];
+    edges: ExploreEdge[];
+    total: number;
 };
 /** Reconcile one partition/library graph. All writes happen in one immediate transaction. */
 export declare function reconcileExploreGraph(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options?: ExploreReconcileOptions): ExploreReconcileResult;
@@ -107,6 +166,22 @@ export type ExploreExpandOptions = {
 export declare function queryExploreExpand(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options: ExploreExpandOptions): ExploreExpandedGraph;
 /** Point-read one stored edge by its two endpoints. */
 export declare function queryExploreEdge(db: DatabaseSync, cfg: ExploreGraphStoreConfig, fromId: string, toId: string): ExploreEdgeSummary | null;
+export type ExploreNodesPageOptions = {
+    offset?: number;
+    limit?: number;
+    minScore?: number;
+    maxEdges?: number;
+    /**
+     * O-4: serve an explicit threshold below the persisted adaptive threshold by
+     * recomputing page edges live for a small page set. Never writes the tables.
+     */
+    liveMinScore?: number;
+};
+/**
+ * O-4 node layer: paginate the precomputed page graph directly so small stores
+ * and the large-store LOD share the same page-only projection.
+ */
+export declare function queryExploreNodesPage(db: DatabaseSync, cfg: ExploreGraphStoreConfig, options?: ExploreNodesPageOptions): ExploreNodesPage;
 /** Vault store config bound to one partition. */
 export declare function vaultExploreStoreConfig(partition: string): ExploreGraphStoreConfig;
 /** Library store config (no partition column, `cluster:l:` prefixes). */
@@ -115,5 +190,12 @@ export declare function reconcileVaultExploreGraph(db: DatabaseSync, partition: 
 export declare function queryVaultExploreOverview(db: DatabaseSync, partition: string, options?: ExploreOverviewOptions): ExploreOverview;
 export declare function queryVaultExploreExpand(db: DatabaseSync, partition: string, options: ExploreExpandOptions): ExploreExpandedGraph;
 export declare function queryVaultExploreEdge(db: DatabaseSync, partition: string, fromId: string, toId: string): ExploreEdgeSummary | null;
+/** Paginate the precomputed Vault page graph (O-4 node layer). */
+export declare function queryVaultExploreNodesPage(db: DatabaseSync, partition: string, options?: ExploreNodesPageOptions): ExploreNodesPage;
+/**
+ * Shared active claims between two pages, ordered by claim `updated_at` desc.
+ * Reads the O-4 link index plus the Browse projection; never scans the Vault.
+ */
+export declare function queryVaultPageSharedClaims(db: DatabaseSync, partition: string, pageA: string, pageB: string, limit?: number): ExploreSharedClaimsResult;
 export declare function markVaultExploreDirty(db: DatabaseSync, partition: string, now?: number): void;
 //# sourceMappingURL=store.d.ts.map

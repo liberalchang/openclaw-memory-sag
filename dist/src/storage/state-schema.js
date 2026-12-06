@@ -556,9 +556,32 @@ export function ensureExploreGraphSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_explore_comm_edges_rank
       ON explore_community_edges_v1(partition, score DESC, weight DESC, from_community, to_community);
+
+    -- O-4: explicit active page -> active claim links (entities | owner | source_page),
+    -- matching VaultStorage.connections() semantics.
+    CREATE TABLE IF NOT EXISTS vault_page_claim_links_v1 (
+      partition TEXT NOT NULL,
+      page_id TEXT NOT NULL,
+      claim_id TEXT NOT NULL,
+      link_role TEXT NOT NULL CHECK (link_role IN ('entity', 'owner', 'source_page')),
+      PRIMARY KEY (partition, page_id, claim_id, link_role)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_vpcl_page
+      ON vault_page_claim_links_v1(partition, page_id, claim_id);
+
+    CREATE INDEX IF NOT EXISTS idx_vpcl_claim
+      ON vault_page_claim_links_v1(partition, claim_id, page_id);
   `);
     addColumnIfMissing(db, "explore_community_members_v1", "source_hash", "TEXT NOT NULL DEFAULT ''");
     addColumnIfMissing(db, "explore_graph_meta_v1", "max_df_ratio", "REAL NOT NULL DEFAULT 1.0");
+    addColumnIfMissing(db, "explore_graph_meta_v1", "graph_model", "TEXT NOT NULL DEFAULT 'document'");
+    addColumnIfMissing(db, "explore_graph_meta_v1", "excluded_claim_count", "INTEGER NOT NULL DEFAULT 0");
+    addColumnIfMissing(db, "explore_edges_v1", "edge_kind", "TEXT NOT NULL DEFAULT 'semantic'");
+    addColumnIfMissing(db, "explore_edges_v1", "weight", "INTEGER NOT NULL DEFAULT 1");
+    addColumnIfMissing(db, "explore_community_members_v1", "record_kind", "TEXT NOT NULL DEFAULT 'page'");
+    addColumnIfMissing(db, "explore_community_members_v1", "record_type", "TEXT NOT NULL DEFAULT ''");
+    addColumnIfMissing(db, "explore_community_members_v1", "claim_count", "INTEGER NOT NULL DEFAULT 0");
 }
 function addColumnIfMissing(db, table, column, definition) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all();

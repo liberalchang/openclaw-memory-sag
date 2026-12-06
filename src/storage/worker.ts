@@ -186,7 +186,7 @@ async function dispatchRpc(
     case "getExploreSummaries":
       return activeHost.getExploreSummaries(
         access!,
-        args.opts as { ids?: string[]; limit?: number } | undefined,
+        args.opts as { ids?: string[]; limit?: number; recordKind?: "page" } | undefined,
       );
     case "reconcileExploreGraph":
       return activeHost.reconcileExploreGraph(
@@ -208,6 +208,26 @@ async function dispatchRpc(
         access!,
         args.fromId as string,
         args.toId as string,
+      );
+    case "exploreNodesPage":
+      return activeHost.exploreNodesPage(
+        access!,
+        args.opts as
+          | {
+              offset?: number;
+              limit?: number;
+              minScore?: number;
+              maxEdges?: number;
+              liveMinScore?: number;
+            }
+          | undefined,
+      );
+    case "exploreSharedClaims":
+      return activeHost.exploreSharedClaims(
+        access!,
+        args.fromId as string,
+        args.toId as string,
+        args.limit as number | undefined,
       );
     case "exploreSnippets":
       return activeHost.exploreSnippets(
