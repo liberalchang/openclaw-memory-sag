@@ -6,6 +6,10 @@ import { DEFAULT_MAX_PARSED_TEXT_BYTES } from "../config/defaults.js";
 const MAX_XLSX_COLUMNS = 16384;
 const MAX_XLSX_ROWS = 1_048_576;
 const MAX_XLSX_CELLS = 200_000;
+/** XLSX render limits: sparse rows expand only to their own width, and output stays bounded. */
+const MAX_XLSX_RENDER_COLUMNS = 256;
+const MAX_XLSX_RENDER_CELLS = 200_000;
+const MAX_XLSX_RENDER_CHARS = 8 * 1024 * 1024;
 const KNOWN_BINARY_EXTS = new Set([
     ".png",
     ".jpg",
@@ -139,14 +143,17 @@ function findAllDescendants(nodes, targetTag, acc = []) {
     }
     return acc;
 }
+function sanitizeTableCell(cell) {
+    return cell.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim();
+}
 function formatPipeTable(rows) {
     const cleanRows = rows
-        .map((r) => r.map((cell) => cell.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim()))
+        .map((r) => r.map((cell) => sanitizeTableCell(cell)))
         .filter((r) => r.some((cell) => cell.length > 0));
     if (cleanRows.length === 0) {
         return [];
     }
-    const width = Math.max(...cleanRows.map((r) => r.length));
+    const width = cleanRows.reduce((max, r) => Math.max(max, r.length), 0);
     const padRow = (row) => {
         const padded = Array.from({ length: width }, (_, i) => row[i] ?? "");
         return `| ${padded.join(" | ")} |`;
@@ -491,6 +498,72 @@ function colRefToIndex(ref) {
     }
     return idx - 1;
 }
+/**
+ * Render sparse XLSX rows as a pipe table without materializing the Excel grid.
+ * Each row expands only to its last defined column (capped at
+ * MAX_XLSX_RENDER_COLUMNS), and a table that would exceed the render cell or
+ * character budget is rejected before any final string is assembled.
+ */
+function renderXlsxTable(rows) {
+    const denseRows = [];
+    let actualWidth = 0;
+    let renderedRows = 0;
+    let cellChars = 0;
+    for (const row of rows) {
+        let rowWidth = 0;
+        let rowHasText = false;
+        let rowChars = 0;
+        for (const [col, value] of row) {
+            // Sparse rows leave holes, so the row's real width is the last defined
+            // index + 1, never the number of stored cells.
+            if (col + 1 > rowWidth) {
+                rowWidth = col + 1;
+            }
+            const sanitized = sanitizeTableCell(value);
+            if (sanitized.length > 0) {
+                rowHasText = true;
+            }
+            if (col < MAX_XLSX_RENDER_COLUMNS) {
+                rowChars += sanitized.length;
+            }
+        }
+        if (!rowHasText) {
+            continue;
+        }
+        renderedRows += 1;
+        if (rowWidth > actualWidth) {
+            actualWidth = rowWidth;
+        }
+        cellChars += rowChars;
+        const dense = new Array(Math.min(rowWidth, MAX_XLSX_RENDER_COLUMNS)).fill("");
+        for (const [col, value] of row) {
+            if (col < MAX_XLSX_RENDER_COLUMNS) {
+                dense[col] = value;
+            }
+        }
+        denseRows.push(dense);
+        // Both totals only grow as more rows arrive, so the current values are a
+        // lower bound that safely rejects an oversized render before assembly.
+        const width = Math.min(actualWidth, MAX_XLSX_RENDER_COLUMNS);
+        if ((renderedRows + 1) * width > MAX_XLSX_RENDER_CELLS) {
+            return {
+                ok: false,
+                issue: "Invalid XLSX: rendered table exceeds the maximum render cell count.",
+            };
+        }
+        if ((renderedRows + 1) * (3 * width + 1) + cellChars + 3 * width > MAX_XLSX_RENDER_CHARS) {
+            return {
+                ok: false,
+                issue: "Invalid XLSX: rendered table exceeds the maximum render character count.",
+            };
+        }
+    }
+    if (renderedRows === 0) {
+        return { ok: true, lines: [], truncatedColumns: 0 };
+    }
+    const truncatedColumns = Math.max(0, actualWidth - MAX_XLSX_RENDER_COLUMNS);
+    return { ok: true, lines: formatPipeTable(denseRows), truncatedColumns };
+}
 function parseRelationships(xml, parser) {
     const map = new Map();
     if (!xml)
@@ -568,7 +641,8 @@ function parseXlsxDocument(buffer, maxParsedTextBytes) {
             if (rowCount > MAX_XLSX_ROWS) {
                 return xlsxError("Invalid XLSX: sheet exceeds the maximum row count.");
             }
-            const cells = [];
+            const cells = new Map();
+            let lastCol = -1;
             for (const cellNode of getChildren(rowNode, "row")) {
                 if (getNodeTag(cellNode) !== "c")
                     continue;
@@ -596,7 +670,7 @@ function parseXlsxDocument(buffer, maxParsedTextBytes) {
                 else if (cellType === "b") {
                     value = rawV === "1" ? "TRUE" : "FALSE";
                 }
-                const targetCol = colIdx >= 0 ? colIdx : cells.length;
+                const targetCol = colIdx >= 0 ? colIdx : lastCol + 1;
                 if (targetCol >= MAX_XLSX_COLUMNS) {
                     return xlsxError("Invalid XLSX: column reference exceeds the sheet grid.");
                 }
@@ -604,17 +678,31 @@ function parseXlsxDocument(buffer, maxParsedTextBytes) {
                 if (textChars > maxParsedTextBytes) {
                     return xlsxError("XLSX exceeds the parsed text limit.");
                 }
-                while (cells.length <= targetCol) {
-                    cells.push("");
+                cells.set(targetCol, value);
+                if (targetCol > lastCol) {
+                    lastCol = targetCol;
                 }
-                cells[targetCol] = value;
             }
-            if (cells.some((c) => c.trim().length > 0)) {
+            let rowHasText = false;
+            for (const value of cells.values()) {
+                if (value.trim().length > 0) {
+                    rowHasText = true;
+                    break;
+                }
+            }
+            if (rowHasText) {
                 rows.push(cells);
             }
         }
-        const table = formatPipeTable(rows);
-        sections.push([`## Sheet: ${sheet.name}`, ...table].join("\n"));
+        const rendered = renderXlsxTable(rows);
+        if (!rendered.ok) {
+            return xlsxError(rendered.issue);
+        }
+        const sectionLines = [`## Sheet: ${sheet.name}`, ...rendered.lines];
+        if (rendered.truncatedColumns > 0) {
+            sectionLines.push(`…truncated ${rendered.truncatedColumns} columns`);
+        }
+        sections.push(sectionLines.join("\n"));
     }
     const text = sections.join("\n\n").replace(/\r\n?/g, "\n");
     return checkTextSizeLimit(text, "xlsx", "utf-8", maxParsedTextBytes);
