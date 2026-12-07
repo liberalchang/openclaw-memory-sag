@@ -147,6 +147,12 @@ export declare class LibraryStorage {
     private readonly liveState;
     private readonly onChanged?;
     constructor(options: LibraryStorageOptions);
+    /**
+     * Populate `library_file_terms` for documents indexed before the table existed.
+     * Fail-closed: until a file is backfilled, its terms are absent from ACL-scoped
+     * vocabulary lookups.
+     */
+    private backfillFileTerms;
     private emitChanged;
     private loadPersistedRoots;
     private syncLiveWatchRoots;
@@ -248,17 +254,27 @@ export declare class LibraryStorage {
         updatedBeforeMs?: number;
         canReadLibrary?: boolean;
     }): Promise<HydratedLibraryChunk[]>;
-    /** Return `library_retrieval_vocabulary` entries and DF counts. */
+    /**
+     * Return `library_retrieval_vocabulary` entries and DF counts.
+     *
+     * When a caller identity is supplied the result is ACL-scoped: terms and DF
+     * counts are computed from chunks of visible files only, so vocabulary from
+     * restricted uploads cannot reach query repair or retrieval traces.
+     */
     getVocabulary(opts?: {
         prefix?: string;
         folded?: string;
         limit?: number;
         canReadLibrary?: boolean;
+        storeKey?: string;
+        agentId?: string;
     }): Array<{
         term: string;
         foldedTerm: string;
         df: number;
     }>;
+    /** File ids of ready Library documents visible to the caller's ACL. */
+    private listVisibleFileIds;
     /**
      * Return Explore summaries visible to the caller's `storeKey`/`agentId`.
      * `ids` narrows to specific file ids; `limit` caps the ACL-filtered result.

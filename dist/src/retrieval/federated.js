@@ -385,7 +385,13 @@ export class FederatedSearchEngine {
                     ? getVaultVocab(access, { folded: foldedTerm, limit: 100 })
                     : Promise.resolve([]),
                 flags.includeLibrary && libraryAuthorized && getLibVocab
-                    ? getLibVocab({ folded: foldedTerm, limit: 100, canReadLibrary: libraryAuthorized })
+                    ? getLibVocab({
+                        folded: foldedTerm,
+                        limit: 100,
+                        canReadLibrary: libraryAuthorized,
+                        ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+                        ...(access?.agentId ? { agentId: access.agentId } : {}),
+                    })
                     : Promise.resolve([]),
             ]);
             const byTerm = new Map();

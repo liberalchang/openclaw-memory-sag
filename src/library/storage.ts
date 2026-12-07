@@ -397,6 +397,48 @@ export class LibraryStorage {
     } else {
       this.liveState = null;
     }
+
+    void this.backfillFileTerms().catch(() => {});
+  }
+
+  /**
+   * Populate `library_file_terms` for documents indexed before the table existed.
+   * Fail-closed: until a file is backfilled, its terms are absent from ACL-scoped
+   * vocabulary lookups.
+   */
+  private async backfillFileTerms(): Promise<void> {
+    const pending = this.db
+      .prepare(
+        `SELECT f.file_id AS file_id
+         FROM library_files f
+         WHERE f.parse_status = 'ready'
+           AND NOT EXISTS (SELECT 1 FROM library_file_terms t WHERE t.file_id = f.file_id)`,
+      )
+      .all() as Array<{ file_id: string }>;
+    for (const row of pending) {
+      const snap = this.db
+        .prepare("SELECT normalized_text_zlib FROM library_extracted_texts WHERE file_id = ?")
+        .get(row.file_id) as { normalized_text_zlib: Uint8Array } | undefined;
+      if (!snap) continue;
+      let text = "";
+      try {
+        text = inflateSync(Buffer.from(snap.normalized_text_zlib)).toString("utf8");
+      } catch {
+        continue;
+      }
+      const tokens = await tokenizeForIndex(text);
+      const counts = new Map<string, number>();
+      for (const term of tokens.split(" ")) {
+        if (term.length === 0) continue;
+        counts.set(term, 1);
+      }
+      const insTerm = this.db.prepare(
+        "INSERT OR REPLACE INTO library_file_terms (file_id, term, folded_term, df) VALUES (?, ?, ?, ?)",
+      );
+      for (const [term, df] of counts) {
+        insTerm.run(row.file_id, term, stripDiacritics(term), df);
+      }
+    }
   }
 
   private emitChanged(reason: string, payload?: unknown): void {
@@ -471,6 +513,7 @@ export class LibraryStorage {
       rowids.map((r) => r.rowid),
     );
     this.db.prepare("DELETE FROM library_chunks WHERE source_id = ?").run(fileId);
+    this.db.prepare("DELETE FROM library_file_terms WHERE file_id = ?").run(fileId);
     this.db.prepare("DELETE FROM library_extracted_texts WHERE file_id = ?").run(fileId);
     this.db.prepare("DELETE FROM library_explore_summaries WHERE file_id = ?").run(fileId);
     this.db.prepare("DELETE FROM library_files WHERE file_id = ?").run(fileId);
@@ -564,8 +607,17 @@ export class LibraryStorage {
       "INSERT INTO chunk_fts_library (rowid, title, aliases, heading, body) VALUES (?, ?, ?, ?, ?)",
     );
     insFts.setReadBigInts(true);
+    this.db.prepare("DELETE FROM library_file_terms WHERE file_id = ?").run(doc.fileId);
+    const fileTerms = new Map<string, number>();
 
     for (const c of doc.chunks) {
+      for (const tok of [c.titleTok, c.aliasesTok, c.headingTok, c.bodyTok]) {
+        for (const term of tok.split(" ")) {
+          if (term.length === 0) continue;
+          // Presence per file: SUM(df) across files is then a document frequency.
+          fileTerms.set(term, 1);
+        }
+      }
       const chunkId = `${doc.fileId}::${c.ordinal}`;
       const res = insChunk.run(
         chunkId,
@@ -591,6 +643,14 @@ export class LibraryStorage {
         c.headingTok,
         c.bodyTok,
       );
+    }
+    if (fileTerms.size > 0) {
+      const insTerm = this.db.prepare(
+        "INSERT INTO library_file_terms (file_id, term, folded_term, df) VALUES (?, ?, ?, ?)",
+      );
+      for (const [term, df] of fileTerms) {
+        insTerm.run(doc.fileId, term, stripDiacritics(term), df);
+      }
     }
 
     if (doc.extractedTextZlib && doc.extractedByteLength !== undefined) {
@@ -1939,46 +1999,107 @@ export class LibraryStorage {
     return results;
   }
 
-  /** Return `library_retrieval_vocabulary` entries and DF counts. */
+  /**
+   * Return `library_retrieval_vocabulary` entries and DF counts.
+   *
+   * When a caller identity is supplied the result is ACL-scoped: terms and DF
+   * counts are computed from chunks of visible files only, so vocabulary from
+   * restricted uploads cannot reach query repair or retrieval traces.
+   */
   getVocabulary(opts?: {
     prefix?: string;
     folded?: string;
     limit?: number;
     canReadLibrary?: boolean;
+    storeKey?: string;
+    agentId?: string;
   }): Array<{ term: string; foldedTerm: string; df: number }> {
     assertCanReadLibrary(opts?.canReadLibrary);
     const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 500)));
 
+    const scoped = Boolean(opts?.storeKey || opts?.agentId);
+    if (!scoped) {
+      if (opts?.folded) {
+        return this.db
+          .prepare(
+            `SELECT term, folded_term AS foldedTerm, df
+             FROM library_retrieval_vocabulary
+             WHERE folded_term = ? ORDER BY df DESC, term ASC LIMIT ?`,
+          )
+          .all(opts.folded, limit) as Array<{ term: string; foldedTerm: string; df: number }>;
+      }
+      if (opts?.prefix) {
+        const escaped = opts.prefix.replace(/[%_]/g, "");
+        return this.db
+          .prepare(
+            `SELECT term, folded_term AS foldedTerm, df
+             FROM library_retrieval_vocabulary
+             WHERE term LIKE ? OR folded_term LIKE ? ORDER BY df DESC, term ASC LIMIT ?`,
+          )
+          .all(`${escaped}%`, `${escaped}%`, limit) as Array<{
+          term: string;
+          foldedTerm: string;
+          df: number;
+        }>;
+      }
+      return this.db
+        .prepare(
+          `SELECT term, folded_term AS foldedTerm, df
+           FROM library_retrieval_vocabulary
+           ORDER BY df DESC, term ASC LIMIT ?`,
+        )
+        .all(limit) as Array<{ term: string; foldedTerm: string; df: number }>;
+    }
+
+    const visible = this.listVisibleFileIds(opts?.storeKey, opts?.agentId);
+    if (visible.length === 0) {
+      return [];
+    }
+    const params: Array<string | number> = [JSON.stringify(visible)];
+    let filter = "";
     if (opts?.folded) {
-      return this.db
-        .prepare(
-          `SELECT term, folded_term AS foldedTerm, df
-           FROM library_retrieval_vocabulary
-           WHERE folded_term = ? ORDER BY df DESC, term ASC LIMIT ?`,
-        )
-        .all(opts.folded, limit) as Array<{ term: string; foldedTerm: string; df: number }>;
-    }
-    if (opts?.prefix) {
+      filter = "AND t.folded_term = ?";
+      params.push(opts.folded);
+    } else if (opts?.prefix) {
       const escaped = opts.prefix.replace(/[%_]/g, "");
-      return this.db
-        .prepare(
-          `SELECT term, folded_term AS foldedTerm, df
-           FROM library_retrieval_vocabulary
-           WHERE term LIKE ? OR folded_term LIKE ? ORDER BY df DESC, term ASC LIMIT ?`,
-        )
-        .all(`${escaped}%`, `${escaped}%`, limit) as Array<{
-        term: string;
-        foldedTerm: string;
-        df: number;
-      }>;
+      filter = "AND (t.term LIKE ? OR t.folded_term LIKE ?)";
+      params.push(`${escaped}%`, `${escaped}%`);
     }
+    params.push(limit);
     return this.db
       .prepare(
-        `SELECT term, folded_term AS foldedTerm, df
-         FROM library_retrieval_vocabulary
-         ORDER BY df DESC, term ASC LIMIT ?`,
+        `SELECT t.term AS term, t.folded_term AS foldedTerm, SUM(t.df) AS df
+         FROM library_file_terms t
+         WHERE t.file_id IN (SELECT value FROM json_each(?))
+           ${filter}
+         GROUP BY t.term, t.folded_term
+         ORDER BY df DESC, t.term ASC
+         LIMIT ?`,
       )
-      .all(limit) as Array<{ term: string; foldedTerm: string; df: number }>;
+      .all(...params) as Array<{ term: string; foldedTerm: string; df: number }>;
+  }
+
+  /** File ids of ready Library documents visible to the caller's ACL. */
+  private listVisibleFileIds(storeKey?: string, agentId?: string): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT file_id, stores_json, agents_json FROM library_files WHERE parse_status = 'ready'",
+      )
+      .all() as Array<{ file_id: string; stores_json: string; agents_json: string }>;
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (
+        isFileVisibleToCaller(
+          parseJsonStringArray(row.stores_json),
+          parseJsonStringArray(row.agents_json),
+          storeKey,
+          agentId,
+        )
+      ) {
+        ids.push(row.file_id);
+      }
+    }
+    return ids;
   }
 
   /**

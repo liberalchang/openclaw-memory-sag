@@ -228,6 +228,8 @@ export class LibraryClient implements LibraryClientLike {
       folded?: string;
       limit?: number;
       canReadLibrary?: boolean;
+      storeKey?: string;
+      agentId?: string;
     },
     assertCurrent?: () => void,
   ): Promise<Array<{ term: string; foldedTerm: string; df: number }>> {

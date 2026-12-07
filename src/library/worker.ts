@@ -126,6 +126,8 @@ async function dispatchRpc(
           folded?: string;
           limit?: number;
           canReadLibrary?: boolean;
+          storeKey?: string;
+          agentId?: string;
         },
       );
     case "getExploreSummaries":

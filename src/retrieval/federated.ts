@@ -171,6 +171,8 @@ export type FederatedSearchDeps = {
     folded?: string;
     limit?: number;
     canReadLibrary?: boolean;
+    storeKey?: string;
+    agentId?: string;
   }) => Promise<Array<{ term: string; foldedTerm: string; df: number }>>;
   listVaultTargets?: (access: VaultAccess) => Promise<ReadableTarget[]>;
   listLibraryTargets?: (opts?: {
@@ -652,8 +654,14 @@ export class FederatedSearchEngine {
     const getLibVocab =
       this.deps.getLibraryVocabulary ??
       (this.deps.libraryClient
-        ? (opts?: { prefix?: string; folded?: string; limit?: number; canReadLibrary?: boolean }) =>
-            this.deps.libraryClient!.getVocabulary(opts)
+        ? (opts?: {
+            prefix?: string;
+            folded?: string;
+            limit?: number;
+            canReadLibrary?: boolean;
+            storeKey?: string;
+            agentId?: string;
+          }) => this.deps.libraryClient!.getVocabulary(opts)
         : undefined);
 
     const vocabCache = new Map<string, Array<{ term: string; foldedTerm: string; df: number }>>();
@@ -667,7 +675,13 @@ export class FederatedSearchEngine {
           ? getVaultVocab(access, { folded: foldedTerm, limit: 100 })
           : Promise.resolve([]),
         flags.includeLibrary && libraryAuthorized && getLibVocab
-          ? getLibVocab({ folded: foldedTerm, limit: 100, canReadLibrary: libraryAuthorized })
+          ? getLibVocab({
+              folded: foldedTerm,
+              limit: 100,
+              canReadLibrary: libraryAuthorized,
+              ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
+              ...(access?.agentId ? { agentId: access.agentId } : {}),
+            })
           : Promise.resolve([]),
       ]);
       const byTerm = new Map<string, { term: string; foldedTerm: string; df: number }>();

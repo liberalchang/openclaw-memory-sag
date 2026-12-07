@@ -2,6 +2,10 @@ import path from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import { unzipSync } from "fflate";
 import { DEFAULT_MAX_PARSED_TEXT_BYTES } from "../config/defaults.js";
+/** XLSX structural limits: Excel's own grid (A–XFD, 1–1048576) plus a cell budget. */
+const MAX_XLSX_COLUMNS = 16384;
+const MAX_XLSX_ROWS = 1_048_576;
+const MAX_XLSX_CELLS = 200_000;
 const KNOWN_BINARY_EXTS = new Set([
     ".png",
     ".jpg",
@@ -462,15 +466,28 @@ function parseDocxDocument(buffer, maxParsedTextBytes) {
     const text = blocks.join("\n\n").replace(/\r\n?/g, "\n");
     return checkTextSizeLimit(text, "docx", "utf-8", maxParsedTextBytes);
 }
+/**
+ * Convert an A1-style cell reference to a zero-based column index.
+ * Returns -1 when the cell carries no reference, and null when the reference
+ * is malformed or outside Excel's grid, so callers can reject the document
+ * instead of expanding an attacker-controlled index.
+ */
 function colRefToIndex(ref) {
     if (!ref)
         return -1;
-    const match = /^([A-Za-z]+)/.exec(ref);
+    const match = /^([A-Za-z]{1,3})(\d{0,7})$/.exec(ref.trim());
     if (!match)
-        return -1;
+        return null;
     let idx = 0;
     for (const ch of match[1].toUpperCase()) {
         idx = idx * 26 + (ch.charCodeAt(0) - 64);
+    }
+    if (idx < 1 || idx > MAX_XLSX_COLUMNS)
+        return null;
+    if (match[2]) {
+        const row = Number(match[2]);
+        if (!Number.isSafeInteger(row) || row < 1 || row > MAX_XLSX_ROWS)
+            return null;
     }
     return idx - 1;
 }
@@ -536,12 +553,33 @@ function parseXlsxDocument(buffer, maxParsedTextBytes) {
             continue;
         const parsed = parser.parse(xml);
         const rows = [];
+        const xlsxError = (issue) => ({
+            parseStatus: "error",
+            format: "xlsx",
+            normalizedText: "",
+            encoding: "zip-xml",
+            issue,
+        });
+        let rowCount = 0;
+        let cellCount = 0;
+        let textChars = 0;
         for (const rowNode of findAllDescendants(parsed, "row")) {
+            rowCount += 1;
+            if (rowCount > MAX_XLSX_ROWS) {
+                return xlsxError("Invalid XLSX: sheet exceeds the maximum row count.");
+            }
             const cells = [];
             for (const cellNode of getChildren(rowNode, "row")) {
                 if (getNodeTag(cellNode) !== "c")
                     continue;
+                cellCount += 1;
+                if (cellCount > MAX_XLSX_CELLS) {
+                    return xlsxError("Invalid XLSX: sheet exceeds the maximum cell count.");
+                }
                 const colIdx = colRefToIndex(getAttr(cellNode, "r"));
+                if (colIdx === null) {
+                    return xlsxError("Invalid XLSX: malformed or out-of-range cell reference.");
+                }
                 const cellType = getAttr(cellNode, "t");
                 const children = getChildren(cellNode, "c");
                 const vNode = children.find((c) => getNodeTag(c) === "v");
@@ -559,6 +597,13 @@ function parseXlsxDocument(buffer, maxParsedTextBytes) {
                     value = rawV === "1" ? "TRUE" : "FALSE";
                 }
                 const targetCol = colIdx >= 0 ? colIdx : cells.length;
+                if (targetCol >= MAX_XLSX_COLUMNS) {
+                    return xlsxError("Invalid XLSX: column reference exceeds the sheet grid.");
+                }
+                textChars += value.length + 1;
+                if (textChars > maxParsedTextBytes) {
+                    return xlsxError("XLSX exceeds the parsed text limit.");
+                }
                 while (cells.length <= targetCol) {
                     cells.push("");
                 }

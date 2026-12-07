@@ -193,6 +193,26 @@ export function ensureLibrarySchema(db: DatabaseSync): void {
   ensureDatabaseSchema(db, LIBRARY_SCHEMA);
   ensureLibraryListExtensions(db);
   ensureLibraryExploreGraphSchema(db);
+  ensureLibraryFileTermsSchema(db);
+}
+
+/**
+ * Per-file term index used to scope Library vocabulary by caller ACL.
+ * Kept outside the versioned schema steps: an existing v1 library upgrades on open.
+ */
+export function ensureLibraryFileTermsSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS library_file_terms (
+      file_id TEXT NOT NULL REFERENCES library_files(file_id) ON DELETE CASCADE,
+      term TEXT NOT NULL,
+      folded_term TEXT NOT NULL,
+      df INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (file_id, term)
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_library_file_terms_folded
+      ON library_file_terms(folded_term);
+  `);
 }
 
 /**

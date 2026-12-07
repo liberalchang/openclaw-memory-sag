@@ -155,6 +155,8 @@ export type FederatedSearchDeps = {
         folded?: string;
         limit?: number;
         canReadLibrary?: boolean;
+        storeKey?: string;
+        agentId?: string;
     }) => Promise<Array<{
         term: string;
         foldedTerm: string;
