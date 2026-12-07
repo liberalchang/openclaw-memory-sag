@@ -13,8 +13,8 @@
 
 <table>
 <tr>
-<td><img src="docs/screens/browse-claims.png" alt="Vault 浏览" width="420"></td>
-<td><img src="docs/screens/search-deep.png" alt="深搜索轨迹" width="420"></td>
+<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.8/docs/screens/browse-claims.png" alt="Vault 浏览" width="420"></td>
+<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.8/docs/screens/search-deep.png" alt="深搜索轨迹" width="420"></td>
 </tr>
 <tr>
 <td align="center"><sub>Vault · 断言浏览与生命周期状态</sub></td>
