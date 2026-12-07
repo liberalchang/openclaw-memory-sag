@@ -509,9 +509,11 @@ function renderXlsxTable(rows) {
     let actualWidth = 0;
     let renderedRows = 0;
     let cellChars = 0;
+    let beyondWindowRows = 0;
     for (const row of rows) {
         let rowWidth = 0;
         let rowHasText = false;
+        let rowHasVisibleText = false;
         let rowChars = 0;
         for (const [col, value] of row) {
             // Sparse rows leave holes, so the row's real width is the last defined
@@ -525,10 +527,19 @@ function renderXlsxTable(rows) {
             }
             if (col < MAX_XLSX_RENDER_COLUMNS) {
                 rowChars += sanitized.length;
+                if (sanitized.length > 0) {
+                    rowHasVisibleText = true;
+                }
             }
         }
         if (!rowHasText) {
             continue;
+        }
+        // A row whose every non-empty cell sits past the render cap becomes an
+        // all-empty dense row, which formatPipeTable then filters out. Count it so
+        // the caller can say so instead of dropping the data silently.
+        if (!rowHasVisibleText) {
+            beyondWindowRows += 1;
         }
         renderedRows += 1;
         if (rowWidth > actualWidth) {
@@ -559,10 +570,10 @@ function renderXlsxTable(rows) {
         }
     }
     if (renderedRows === 0) {
-        return { ok: true, lines: [], truncatedColumns: 0 };
+        return { ok: true, lines: [], truncatedColumns: 0, beyondWindowRows: 0 };
     }
     const truncatedColumns = Math.max(0, actualWidth - MAX_XLSX_RENDER_COLUMNS);
-    return { ok: true, lines: formatPipeTable(denseRows), truncatedColumns };
+    return { ok: true, lines: formatPipeTable(denseRows), truncatedColumns, beyondWindowRows };
 }
 function parseRelationships(xml, parser) {
     const map = new Map();
@@ -701,6 +712,9 @@ function parseXlsxDocument(buffer, maxParsedTextBytes) {
         const sectionLines = [`## Sheet: ${sheet.name}`, ...rendered.lines];
         if (rendered.truncatedColumns > 0) {
             sectionLines.push(`…truncated ${rendered.truncatedColumns} columns`);
+        }
+        if (rendered.beyondWindowRows > 0) {
+            sectionLines.push(`…${rendered.beyondWindowRows} row(s) contain data beyond column ${MAX_XLSX_RENDER_COLUMNS}`);
         }
         sections.push(sectionLines.join("\n"));
     }

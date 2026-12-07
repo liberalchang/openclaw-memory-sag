@@ -44,6 +44,10 @@ describe("sparse XLSX row rendering (MCP05)", () => {
     // lone value sits outside that window, so the table itself stays empty.
     expect(countOccurrences(res.normalizedText, "---")).toBeLessThanOrEqual(256);
     expect(res.normalizedText).toContain("…truncated 16128 columns");
+    expect(res.normalizedText).toContain("…1 row(s) contain data beyond column 256");
+    expect(res.normalizedText.indexOf("…truncated")).toBeLessThan(
+      res.normalizedText.indexOf("row(s) contain data beyond"),
+    );
     expect(res.normalizedText.length).toBeLessThan(20_000);
   });
 
@@ -83,6 +87,41 @@ describe("sparse XLSX row rendering (MCP05)", () => {
     expect(countOccurrences(tableLines[1]!, "---")).toBe(256);
     // KN is column 300, so 44 columns are dropped from the rendered width.
     expect(lines[3]).toBe("…truncated 44 columns");
+    // This row also has content inside the window, so it is not counted as a
+    // fully-beyond-window row.
+    expect(res.normalizedText).not.toContain("row(s) contain data beyond");
+  });
+
+  it("reports a row whose only content sits beyond the render column cap", async () => {
+    const res = await parseLibraryDocument(
+      xlsxWithSheet(
+        `<row r="1"><c r="A1"><v>keep</v></c></row>` +
+          `<row r="2"><c r="KN2"><v>hidden</v></c></row>`,
+      ),
+      "beyond.xlsx",
+    );
+    expect(res.parseStatus).toBe("ready");
+    // The in-window row still renders; the beyond-window row contributes no
+    // cells, only the notice.
+    expect(res.normalizedText).toBe(
+      "## Sheet: S\n| keep |\n| --- |\n…truncated 44 columns\n" +
+        "…1 row(s) contain data beyond column 256",
+    );
+    expect(countOccurrences(res.normalizedText, "row(s) contain data beyond")).toBe(1);
+    expect(res.normalizedText).not.toContain("hidden");
+  });
+
+  it("counts every row whose content is entirely beyond the render column cap", async () => {
+    const res = await parseLibraryDocument(
+      xlsxWithSheet(
+        `<row r="1"><c r="A1"><v>1</v></c></row>` +
+          `<row r="2"><c r="KN2"><v>x</v></c></row>` +
+          `<row r="3"><c r="KN3"><v>y</v></c></row>`,
+      ),
+      "beyond-many.xlsx",
+    );
+    expect(res.parseStatus).toBe("ready");
+    expect(res.normalizedText).toContain("…2 row(s) contain data beyond column 256");
   });
 
   it("keeps ordinary tables byte-identical to the previous renderer", async () => {
@@ -98,6 +137,7 @@ describe("sparse XLSX row rendering (MCP05)", () => {
     expect(res.normalizedText).toBe(
       "## Sheet: S\n| 1 | 2 | 3 |\n| --- | --- | --- |\n| 4 | 5 | 6 |\n| 7 | 8 | 9 |",
     );
+    expect(res.normalizedText).not.toContain("row(s) contain data beyond");
   });
 
   it("rejects a render whose padded cell count exceeds the budget", async () => {
