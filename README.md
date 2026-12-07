@@ -2,9 +2,9 @@
 
 **Evidence-backed structured memory for OpenClaw** — 中文优先、可溯源、可回滚。
 
-[![version](https://img.shields.io/badge/version-0.3.7-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-0.3.9-blue)](docs/ROADMAP.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-712%20passing-brightgreen)](tests)
+[![tests](https://img.shields.io/badge/tests-724%20passing-brightgreen)](tests)
 [![openclaw](https://img.shields.io/badge/OpenClaw-%3E%3D%202026.12.1-6f42c1)](https://github.com/openclaw/openclaw)
 [![node](https://img.shields.io/badge/Node-%3E%3D%2022-339933)](package.json)
 [![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](docs/USER-GUIDE.md)
@@ -13,8 +13,8 @@
 
 <table>
 <tr>
-<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.8/docs/screens/browse-claims.png" alt="Vault 浏览" width="420"></td>
-<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.8/docs/screens/search-deep.png" alt="深搜索轨迹" width="420"></td>
+<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.9/docs/screens/browse-claims.png" alt="Vault 浏览" width="420"></td>
+<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.9/docs/screens/search-deep.png" alt="深搜索轨迹" width="420"></td>
 </tr>
 <tr>
 <td align="center"><sub>Vault · 断言浏览与生命周期状态</sub></td>
