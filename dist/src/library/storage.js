@@ -184,20 +184,23 @@ export class LibraryStorage {
      */
     async backfillFileTerms() {
         const pending = this.db
-            .prepare(`SELECT f.file_id AS file_id
+            .prepare(`SELECT f.file_id AS file_id, f.abs_path AS abs_path, f.filename AS filename
          FROM library_files f
          WHERE f.parse_status = 'ready'
            AND NOT EXISTS (SELECT 1 FROM library_file_terms t WHERE t.file_id = f.file_id)`)
             .all();
         for (const row of pending) {
-            const snap = this.db
-                .prepare("SELECT normalized_text_zlib FROM library_extracted_texts WHERE file_id = ?")
-                .get(row.file_id);
-            if (!snap)
-                continue;
             let text = "";
             try {
-                text = inflateSync(Buffer.from(snap.normalized_text_zlib)).toString("utf8");
+                const stat = lstatSync(row.abs_path);
+                if (!stat.isFile() || stat.size > 64 * 1024 * 1024)
+                    continue;
+                const parsed = await parseLibraryDocument(readFileSync(row.abs_path), row.filename, {
+                    maxParsedTextBytes: this.maxParsedTextBytes,
+                });
+                if (parsed.parseStatus !== "ready" || parsed.normalizedText.length === 0)
+                    continue;
+                text = parsed.normalizedText;
             }
             catch {
                 continue;
