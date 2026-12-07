@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { Stores } from "../stores/stores.js";
+import { type HookLifecycle } from "./hook-lifecycle.js";
 export type IndexPageEntry = {
     id: string;
     type: string;
@@ -43,5 +44,5 @@ export declare function buildKnowledgeAndLibraryIndex(input: BuildIndexInput): s
  * `## Knowledge & Library Index` (<= 4000 chars, pinned `asOf`, LRU 512)
  * strictly for `owner-private` or elevated `grant` sessions.
  */
-export declare function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void;
+export declare function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores, life?: HookLifecycle): void;
 //# sourceMappingURL=index-hook.d.ts.map

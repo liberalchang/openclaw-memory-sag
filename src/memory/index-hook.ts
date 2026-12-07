@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { LibraryClient } from "../library/client.js";
 import type { StorageClient } from "../storage/client.js";
 import type { Stores } from "../stores/stores.js";
+import { isDisposedError, type HookLifecycle } from "./hook-lifecycle.js";
 
 const INDEX_CACHE_CAPACITY = 512;
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
@@ -339,7 +340,11 @@ async function buildLiveIndexData(
  * `## Knowledge & Library Index` (<= 4000 chars, pinned `asOf`, LRU 512)
  * strictly for `owner-private` or elevated `grant` sessions.
  */
-export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
+export function registerMemoryIndexHook(
+  api: OpenClawPluginApi,
+  stores: Stores,
+  life?: HookLifecycle,
+): void {
   if (typeof api.on !== "function") {
     return;
   }
@@ -347,7 +352,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
   const sessionAsOfCache = new LruCache<string, string>(INDEX_CACHE_CAPACITY);
   const indexContentCache = new LruCache<string, string>(INDEX_CACHE_CAPACITY);
 
-  api.on("before_prompt_build", async (rawEvent: unknown, rawCtx?: unknown) => {
+  const handleBeforePromptBuild = async (rawEvent: unknown, rawCtx?: unknown) => {
     const event = (rawEvent && typeof rawEvent === "object" ? rawEvent : {}) as Record<
       string,
       unknown
@@ -445,5 +450,19 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     });
     indexContentCache.set(cacheKey, built);
     return built ? { prependSystemContext: built } : undefined;
+  };
+
+  api.on("before_prompt_build", async (rawEvent: unknown, rawCtx?: unknown) => {
+    if (life?.disposed === true) {
+      return undefined;
+    }
+    try {
+      return await handleBeforePromptBuild(rawEvent, rawCtx);
+    } catch (err) {
+      if (isDisposedError(err)) {
+        return undefined;
+      }
+      throw err;
+    }
   });
 }

@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { FederatedSearchEngine } from "../retrieval/federated.js";
 import type { Scorer, ScorerCandidate, ScorerResult } from "../retrieval/scorer.js";
 import type { Stores } from "../stores/stores.js";
+import { isDisposedError, type HookLifecycle } from "./hook-lifecycle.js";
 
 const DEFAULT_MEDIUM_THRESHOLD = 0.45;
 const DEFAULT_EXCERPTS = 4;
@@ -297,6 +298,7 @@ export function registerRecallGateHook(
   stores: Stores,
   federated: FederatedSearchEngine,
   scorerOrGetter: Scorer | (() => Scorer),
+  life?: HookLifecycle,
 ): void {
   if (typeof api.on !== "function") {
     return;
@@ -304,7 +306,7 @@ export function registerRecallGateHook(
 
   const getScorer = typeof scorerOrGetter === "function" ? scorerOrGetter : () => scorerOrGetter;
 
-  api.on("before_prompt_build", async (rawEvent: unknown, rawCtx?: unknown) => {
+  const handleBeforePromptBuild = async (rawEvent: unknown, rawCtx?: unknown) => {
     const policy = stores.currentConfig.recallGate;
     if (policy.mode === "off") {
       return undefined;
@@ -425,5 +427,19 @@ export function registerRecallGateHook(
     });
 
     return res.injectedText ? { prependContext: res.injectedText } : undefined;
+  };
+
+  api.on("before_prompt_build", async (rawEvent: unknown, rawCtx?: unknown) => {
+    if (life?.disposed === true) {
+      return undefined;
+    }
+    try {
+      return await handleBeforePromptBuild(rawEvent, rawCtx);
+    } catch (err) {
+      if (isDisposedError(err)) {
+        return undefined;
+      }
+      throw err;
+    }
   });
 }

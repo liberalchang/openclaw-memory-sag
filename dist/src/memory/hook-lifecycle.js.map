@@ -1,0 +1,1 @@
+{"version":3,"file":"hook-lifecycle.js","sourceRoot":"","sources":["../../../src/memory/hook-lifecycle.ts"],"names":[],"mappings":"AASA,MAAM,mBAAmB,GAAG,eAAe,CAAC;AAE5C,kEAAkE;AAClE,MAAM,UAAU,eAAe,CAAC,GAAY;IAC1C,OAAO,GAAG,YAAY,KAAK,IAAI,mBAAmB,CAAC,IAAI,CAAC,GAAG,CAAC,OAAO,CAAC,CAAC;AACvE,CAAC"}

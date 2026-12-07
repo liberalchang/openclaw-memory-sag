@@ -3194,14 +3194,21 @@ export function createMemorySagService(api, events, options) {
             return { lines: lines.length > 1 ? lines : [] };
         },
     });
-    registerMemoryIndexHook(api, stores);
-    registerRecallGateHook(api, stores, federated, () => currentScorer);
+    // A replaced plugin generation can still receive prompt-build calls. Marking the
+    // lifecycle before teardown lets both hooks stand down quietly instead of
+    // throwing "… has been disposed." on every turn until the process restarts.
+    const hookLifecycle = { disposed: false };
+    registerMemoryIndexHook(api, stores, hookLifecycle);
+    registerRecallGateHook(api, stores, federated, () => currentScorer, hookLifecycle);
     let disposingPromise = null;
     const dispose = () => {
         if (disposingPromise) {
             return disposingPromise;
         }
         disposingPromise = (async () => {
+            // First statement, before any await: even if a later caller receives the
+            // same in-flight promise, hooks from this generation are already silent.
+            hookLifecycle.disposed = true;
             // Stop forwarding before teardown so shutdown-time worker notifications do
             // not attempt emits against a stopped feature-events service.
             eventsReady = false;

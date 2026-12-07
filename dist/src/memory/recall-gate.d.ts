@@ -3,6 +3,7 @@ import type { RecallGatePolicy } from "../config/schema.js";
 import type { FederatedSearchEngine } from "../retrieval/federated.js";
 import type { Scorer, ScorerCandidate, ScorerResult } from "../retrieval/scorer.js";
 import type { Stores } from "../stores/stores.js";
+import { type HookLifecycle } from "./hook-lifecycle.js";
 export type RecallGateCandidate = {
     id: string;
     label: string;
@@ -50,5 +51,5 @@ export declare function evaluateRecallGateTurn(params: EvaluateRecallGateParams)
  * Register Hook #2 (`before_prompt_build`) for optional per-turn Recall Gate (`off` by default,
  * `includeLibrary: false` by default, single-turn `fast` BM25 + `Scorer`, never multi-hop).
  */
-export declare function registerRecallGateHook(api: OpenClawPluginApi, stores: Stores, federated: FederatedSearchEngine, scorerOrGetter: Scorer | (() => Scorer)): void;
+export declare function registerRecallGateHook(api: OpenClawPluginApi, stores: Stores, federated: FederatedSearchEngine, scorerOrGetter: Scorer | (() => Scorer), life?: HookLifecycle): void;
 //# sourceMappingURL=recall-gate.d.ts.map

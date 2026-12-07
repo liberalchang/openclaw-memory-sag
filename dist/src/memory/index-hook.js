@@ -1,6 +1,7 @@
 import { partitionKey, resolveFeaturePrincipal } from "../access.js";
 import { DEFAULT_INDEX_MAX_CHARS } from "../config/defaults.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
+import { isDisposedError } from "./hook-lifecycle.js";
 const INDEX_CACHE_CAPACITY = 512;
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 const PROMPT_INJECTION_PATTERNS = [
@@ -264,13 +265,13 @@ async function buildLiveIndexData(stores, access, storeExists) {
  * `## Knowledge & Library Index` (<= 4000 chars, pinned `asOf`, LRU 512)
  * strictly for `owner-private` or elevated `grant` sessions.
  */
-export function registerMemoryIndexHook(api, stores) {
+export function registerMemoryIndexHook(api, stores, life) {
     if (typeof api.on !== "function") {
         return;
     }
     const sessionAsOfCache = new LruCache(INDEX_CACHE_CAPACITY);
     const indexContentCache = new LruCache(INDEX_CACHE_CAPACITY);
-    api.on("before_prompt_build", async (rawEvent, rawCtx) => {
+    const handleBeforePromptBuild = async (rawEvent, rawCtx) => {
         const event = (rawEvent && typeof rawEvent === "object" ? rawEvent : {});
         const ctx = (rawCtx && typeof rawCtx === "object" ? rawCtx : event);
         if (ctx.sandboxed === true || event.sandboxed === true) {
@@ -346,6 +347,20 @@ export function registerMemoryIndexHook(api, stores) {
         });
         indexContentCache.set(cacheKey, built);
         return built ? { prependSystemContext: built } : undefined;
+    };
+    api.on("before_prompt_build", async (rawEvent, rawCtx) => {
+        if (life?.disposed === true) {
+            return undefined;
+        }
+        try {
+            return await handleBeforePromptBuild(rawEvent, rawCtx);
+        }
+        catch (err) {
+            if (isDisposedError(err)) {
+                return undefined;
+            }
+            throw err;
+        }
     });
 }
 //# sourceMappingURL=index-hook.js.map

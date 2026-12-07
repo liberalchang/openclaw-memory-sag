@@ -1,5 +1,6 @@
 import { resolveFeaturePrincipal } from "../access.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
+import { isDisposedError } from "./hook-lifecycle.js";
 const DEFAULT_MEDIUM_THRESHOLD = 0.45;
 const DEFAULT_EXCERPTS = 4;
 const DEFAULT_EXCERPT_CHARS = 1000;
@@ -211,12 +212,12 @@ function extractUserMessage(event) {
  * Register Hook #2 (`before_prompt_build`) for optional per-turn Recall Gate (`off` by default,
  * `includeLibrary: false` by default, single-turn `fast` BM25 + `Scorer`, never multi-hop).
  */
-export function registerRecallGateHook(api, stores, federated, scorerOrGetter) {
+export function registerRecallGateHook(api, stores, federated, scorerOrGetter, life) {
     if (typeof api.on !== "function") {
         return;
     }
     const getScorer = typeof scorerOrGetter === "function" ? scorerOrGetter : () => scorerOrGetter;
-    api.on("before_prompt_build", async (rawEvent, rawCtx) => {
+    const handleBeforePromptBuild = async (rawEvent, rawCtx) => {
         const policy = stores.currentConfig.recallGate;
         if (policy.mode === "off") {
             return undefined;
@@ -318,6 +319,20 @@ export function registerRecallGateHook(api, stores, federated, scorerOrGetter) {
             scoreFn: ({ question, candidates, timeoutMs, signal }) => getScorer().score({ question, candidates, timeoutMs, signal }),
         });
         return res.injectedText ? { prependContext: res.injectedText } : undefined;
+    };
+    api.on("before_prompt_build", async (rawEvent, rawCtx) => {
+        if (life?.disposed === true) {
+            return undefined;
+        }
+        try {
+            return await handleBeforePromptBuild(rawEvent, rawCtx);
+        }
+        catch (err) {
+            if (isDisposedError(err)) {
+                return undefined;
+            }
+            throw err;
+        }
     });
 }
 //# sourceMappingURL=recall-gate.js.map
