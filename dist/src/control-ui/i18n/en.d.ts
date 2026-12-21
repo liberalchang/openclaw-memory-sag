@@ -572,15 +572,42 @@ export declare const enMessages: {
                 readonly dependencyBlocked: "{plugin} is not ready. Install, enable and sign in to it before this scribe can run.";
                 readonly dependencyChannel: "Connect the {plugin} account in Settings → Channels before this scribe can run.";
                 readonly blockedBadge: "Unavailable";
+                readonly readOnlyNotice: "Read-only or without write permission. You can still inspect run history and conversations.";
+                readonly autoDisabledNotice: "Automatically disabled after repeated failures. Confirm Repair and enable to re-arm it.";
+                readonly autoDisabledWithReason: "Automatically disabled ({reason}). Confirm Repair and enable to re-arm it.";
+                readonly scheduleError: "Schedule error: {error}";
+                readonly secondaryRepairLabel: "Secondary action:";
+                readonly secondaryRepairHint: "(use only when schedule or session repair is needed)";
                 readonly updateAvailable: "An updated run message is available in Settings.";
                 readonly viewRuns: "View runs";
             };
+            readonly schedule: {
+                readonly enabled: "Scheduled";
+                readonly paused: "Paused";
+                readonly autoDisabled: "Auto-disabled";
+                readonly sessionMissing: "Session missing";
+                readonly sessionArchived: "Session archived";
+                readonly starting: "Starting";
+                readonly available: "Available";
+                readonly done: "Done";
+                readonly notScheduled: "Not scheduled";
+            };
+            readonly resultState: {
+                readonly failed: "Last run failed";
+                readonly attention: "Needs attention";
+                readonly scheduleError: "Schedule error";
+                readonly interrupted: "Start interrupted";
+            };
             readonly actions: {
                 readonly start: "Start";
+                readonly restart: "Restart";
                 readonly pause: "Pause";
                 readonly resume: "Resume";
                 readonly runNow: "Run now";
+                readonly retryOnce: "Retry once";
                 readonly repair: "Repair";
+                readonly repairSchedule: "Repair schedule";
+                readonly repairEnable: "Repair and enable";
                 readonly settings: "Settings";
                 readonly conversation: "View conversation";
                 readonly dependencies: "View dependency";
@@ -590,26 +617,35 @@ export declare const enMessages: {
                 readonly startBody: "Starting this scribe runs an agent turn that reads the selected sources and saves to memory. Continue?";
                 readonly startConfirm: "Start scribe";
                 readonly runTitle: "Run {scribe} now?";
-                readonly runBody: "Run now starts an agent turn immediately, in addition to the saved schedule. Continue?";
+                readonly runBody: "Run now starts an agent turn immediately in addition to the saved schedule. It reads the selected sources and may write to memory without rebuilding the session or changing the schedule. Continue?";
                 readonly runConfirm: "Run now";
+                readonly retryTitle: "Retry {scribe} once?";
+                readonly retryBody: "Retrying runs an agent turn once right now using the current settings and existing progress. It reads the selected sources and may write to memory. It will not rebuild the session, reset checkpoints, or change the schedule. Continue?";
+                readonly retryConfirm: "Retry once";
+                readonly repairTitle: "Repair schedule for {scribe}?";
+                readonly repairEnableTitle: "Repair and enable {scribe}?";
+                readonly repairBody: "Repair may restore or recreate the scribe session, re-declare and enable the automation, and upgrade unedited older run instructions. Existing schedule, options, custom instructions, and tool restrictions are preserved. This does not start a run immediately. Continue?";
+                readonly repairConfirm: "Repair schedule";
+                readonly repairEnableConfirm: "Repair and enable";
             };
             readonly queue: {
                 readonly full: "The scribe queue is full ({limit}). Wait for the running scribe to finish.";
                 readonly running: "Running";
                 readonly queued: "Queued";
+                readonly refused: "Refused";
                 readonly queuedBehind: "Queued behind {scribe}";
                 readonly startedText: "Running now.";
                 readonly queuedText: "Queued behind {scribe}; it starts automatically when that run finishes.";
                 readonly skippedText: "Skipped: {reason}";
-                readonly failedText: "Run failed: {error}";
+                readonly failedText: "Run request refused or failed: {error}";
                 readonly skipStartupGrace: "automatic runs wait {seconds}s after the plugin starts";
                 readonly skipSameRunning: "this scribe is already running";
                 readonly skipSameQueued: "this scribe is already queued";
                 readonly skipOtherRunning: "another scribe is running: {scribe}";
                 readonly idleOnlyFallback: "The host idle-only gate refused the scheduled slot; this manual run continued in the scribe conversation.";
                 readonly idleOnlyBlocked: "The host idle-only gate refused the run: {reason}";
-                readonly queuedNotice: "Queued behind {scribe}. It starts automatically when that run finishes.";
-                readonly skippedNotice: "Run skipped: {reason}";
+                readonly queuedNotice: "Queued behind {scribe}. Nothing is saved yet; it starts automatically when that run finishes.";
+                readonly skippedNotice: "Run request skipped (refused): {reason}";
             };
             readonly dialog: {
                 readonly startTitle: "Set up {scribe}";
@@ -655,14 +691,16 @@ export declare const enMessages: {
                 readonly saveStart: "Continue";
                 readonly saveSettings: "Save settings";
                 readonly saved: "Scribe settings saved.";
-                readonly started: "Scribe started.";
-                readonly runStarted: "Run requested.";
+                readonly started: "Start requested. Waiting for the scribe to finish; nothing is saved yet.";
+                readonly runStarted: "Run requested. Waiting for the scribe to finish; nothing is saved yet.";
+                readonly retryRequested: "Retry requested. Waiting for the scribe to finish; nothing is saved yet.";
+                readonly repaired: "Schedule repaired and enabled. No run was started.";
             };
             readonly status: {
                 readonly available: "Available";
                 readonly starting: "Starting";
-                readonly on: "On";
-                readonly paused: "Disabled";
+                readonly on: "Scheduled";
+                readonly paused: "Paused";
                 readonly attention: "Needs attention";
                 readonly failing: "Failing";
                 readonly done: "Done";
@@ -708,8 +746,10 @@ export declare const enMessages: {
                 readonly empty: "No runs yet";
                 readonly noAutomation: "This scribe has no automation yet, so it has no runs.";
                 readonly statuses: {
-                    readonly ok: "Succeeded";
-                    readonly error: "Failed";
+                    readonly ok: "Turn completed";
+                    readonly businessFailed: "Result failed";
+                    readonly attention: "Needs attention";
+                    readonly error: "Schedule error";
                     readonly skipped: "Skipped";
                     readonly unknown: "Finished";
                 };

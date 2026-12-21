@@ -1,6 +1,6 @@
 import type { ScribeQueueEntry, ScribeSkipReason } from "./scheduler.js";
 import { type ScribeRun, type ScribeSnapshot } from "./state.js";
-/** A run that errored, or was skipped because it could not complete. */
+/** A run that errored, was skipped because it could not complete, or reported a business failure. */
 export declare const runFailed: (run: ScribeRun) => boolean;
 export declare const plural: (key: string, n: number) => string;
 export declare function runsSummary(runs: ScribeRun[]): string;

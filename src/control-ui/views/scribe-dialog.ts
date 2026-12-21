@@ -9,7 +9,12 @@ import {
   type ScribeMode,
   type ScribeOptions,
 } from "../../scribes/catalog.js";
-import { runScribeNow, startScribe, updateScribe } from "../../scribes/actions.js";
+import {
+  repairScribe,
+  runScribeNow,
+  startScribe,
+  updateScribe,
+} from "../../scribes/actions.js";
 import { createScribeHost } from "../host-rpc.js";
 import { queueSkipReasonText } from "../../scribes/run-history.js";
 import type { ScribeRunAdmission } from "../../scribes/scheduler.js";
@@ -77,9 +82,25 @@ function admissionNotice(
   return { text: t(startedKey), tone: "ok" };
 }
 
+/** Whether the current Control UI operator has permission to mutate or trigger scribes. */
+export function canMutateScribes(ui: SagUiController): boolean {
+  const { s } = ui;
+  if (s.context.host.connection?.canWrite === false) {
+    return false;
+  }
+  if (s.statusSnapshot?.writesEnabled === false || s.statusSnapshot?.readOnly === true) {
+    return false;
+  }
+  return true;
+}
+
 /** Open the Scribes settings dialog for starting a scribe or changing its saved settings. */
 export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot): void {
+  if (!canMutateScribes(ui)) {
+    return;
+  }
   const { s, root } = ui;
+  const agentId = s.viewing || s.agentId;
   const host = createScribeHost(s.context);
   const scribe = snapshot.scribe;
   const id = scribe.id;
@@ -416,7 +437,7 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
         const schedule = nextExpr
           ? { kind: "cron", expr: nextExpr, tz: timezoneValue }
           : undefined;
-        await updateScribe(host, snapshot, editingJob, s.agentId, {
+        await updateScribe(host, snapshot, editingJob, agentId, {
           runMessage,
           ...(schedule ? { schedule } : {}),
         });
@@ -437,7 +458,7 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
         body: t("sag.scribes.confirm.startBody"),
         confirmLabel: t("sag.scribes.confirm.startConfirm"),
         onConfirm: async () => {
-          const admission = await startScribe(host, snapshot, s.agentId, setup, runMessage, attempt);
+          const admission = await startScribe(host, snapshot, agentId, setup, runMessage, attempt);
           dismiss();
           const notice = admissionNotice(admission, "sag.scribes.dialog.started");
           ui.flashNotice(notice.text, notice.tone);
@@ -499,26 +520,82 @@ export function openScribeDialog(ui: SagUiController, snapshot: ScribeSnapshot):
   (modeSelect.disabled ? timezone : modeSelect).focus();
 }
 
-/** Confirm and request an immediate run of a scribe's automation. */
-export function confirmRunNow(ui: SagUiController, snapshot: ScribeSnapshot): void {
+/** Confirm and request an immediate run (or single retry) of a scribe's automation. */
+export function confirmRunNow(
+  ui: SagUiController,
+  snapshot: ScribeSnapshot,
+  opts: { retry?: boolean; onAccepted?: () => void } = {},
+): void {
   const { s, root } = ui;
   const job = snapshot.job;
-  if (!job) {
+  if (!job || !canMutateScribes(ui)) {
     return;
   }
+  const agentId = s.viewing || s.agentId;
   const host = createScribeHost(s.context);
   const title = scribeTitle(snapshot.scribe.id);
+  const retry = opts.retry === true;
   showConfirmDialog(root, {
-    title: t("sag.scribes.confirm.runTitle", { scribe: title }),
-    body: t("sag.scribes.confirm.runBody"),
-    confirmLabel: t("sag.scribes.confirm.runConfirm"),
+    title: t(retry ? "sag.scribes.confirm.retryTitle" : "sag.scribes.confirm.runTitle", {
+      scribe: title,
+    }),
+    body: t(retry ? "sag.scribes.confirm.retryBody" : "sag.scribes.confirm.runBody"),
+    confirmLabel: t(
+      retry ? "sag.scribes.confirm.retryConfirm" : "sag.scribes.confirm.runConfirm",
+    ),
     onConfirm: async () => {
       const admission = await runScribeNow(host, job, {
         scribeId: snapshot.scribe.id,
-        agentId: s.agentId,
+        agentId,
       });
-      const notice = admissionNotice(admission, "sag.scribes.dialog.runStarted");
+      opts.onAccepted?.();
+      const notice = admissionNotice(
+        admission,
+        retry ? "sag.scribes.dialog.retryRequested" : "sag.scribes.dialog.runStarted",
+      );
       ui.flashNotice(notice.text, notice.tone);
+      void ui.refresh(true);
+    },
+  });
+}
+
+/** Confirm and repair a scribe's schedule/session binding without starting an immediate run. */
+export function confirmRepair(
+  ui: SagUiController,
+  snapshot: ScribeSnapshot,
+  opts: { autoDisabled?: boolean; onAccepted?: () => void } = {},
+): void {
+  const { s, root } = ui;
+  const job = snapshot.job;
+  if (!job || !canMutateScribes(ui)) {
+    return;
+  }
+  const agentId = s.viewing || s.agentId;
+  const host = createScribeHost(s.context);
+  const title = scribeTitle(snapshot.scribe.id);
+  const autoDisabled = opts.autoDisabled === true;
+  showConfirmDialog(root, {
+    title: t(
+      autoDisabled
+        ? "sag.scribes.confirm.repairEnableTitle"
+        : "sag.scribes.confirm.repairTitle",
+      { scribe: title },
+    ),
+    body: t("sag.scribes.confirm.repairBody"),
+    confirmLabel: t(
+      autoDisabled
+        ? "sag.scribes.confirm.repairEnableConfirm"
+        : "sag.scribes.confirm.repairConfirm",
+    ),
+    onConfirm: async () => {
+      try {
+        await repairScribe(host, snapshot, job, agentId);
+      } catch (err) {
+        ui.flashNotice(ui.errorText(err), "error");
+        throw err;
+      }
+      opts.onAccepted?.();
+      ui.flashNotice(t("sag.scribes.dialog.repaired"), "ok");
       void ui.refresh(true);
     },
   });

@@ -3,9 +3,11 @@ import { t } from "../control-ui/i18n/index.js";
 import type { ScribeQueueEntry, ScribeSkipReason } from "./scheduler.js";
 import { statusFromText, type ScribeRun, type ScribeSnapshot } from "./state.js";
 
-/** A run that errored, or was skipped because it could not complete. */
+/** A run that errored, was skipped because it could not complete, or reported a business failure. */
 export const runFailed = (run: ScribeRun) =>
-  run.status === "error" || run.completionStatus === "failed";
+  run.status === "error" ||
+  run.completionStatus === "failed" ||
+  (run.summary ? statusFromText(run.summary)?.state === "failed" : false);
 
 // Count copy with one and other forms under `key`.
 export const plural = (key: string, n: number) =>

@@ -1,8 +1,10 @@
 /** Projections of a scribe's run history and last result into locale-aware text. */
 import { t } from "../control-ui/i18n/index.js";
 import { statusFromText } from "./state.js";
-/** A run that errored, or was skipped because it could not complete. */
-export const runFailed = (run) => run.status === "error" || run.completionStatus === "failed";
+/** A run that errored, was skipped because it could not complete, or reported a business failure. */
+export const runFailed = (run) => run.status === "error" ||
+    run.completionStatus === "failed" ||
+    (run.summary ? statusFromText(run.summary)?.state === "failed" : false);
 // Count copy with one and other forms under `key`.
 export const plural = (key, n) => t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 // "3 recent runs, all succeeded" / "1 of 3 recent runs failed" from run history.

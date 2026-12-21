@@ -176,9 +176,14 @@ export function showConfirmDialog(
     prevFocus?.focus();
   };
 
+  let busy = false;
   const confirmBtn = button(
     opts.confirmLabel ?? t("sag.common.confirm"),
     async () => {
+      if (busy || confirmBtn.disabled) {
+        return;
+      }
+      busy = true;
       confirmBtn.disabled = true;
       try {
         await opts.onConfirm();
@@ -186,6 +191,7 @@ export function showConfirmDialog(
       } catch (err) {
         status.textContent = err instanceof Error ? err.message : String(err);
         confirmBtn.disabled = false;
+        busy = false;
       }
     },
     opts.destructive ? "sag-button sag-button-danger" : "sag-button sag-button-primary",
@@ -195,9 +201,38 @@ export function showConfirmDialog(
   const status = el("p", "", "sag-error");
   status.setAttribute("role", "status");
 
+  const cancelBtn = button(t("sag.common.cancel"), dismiss, "sag-button sag-quiet");
+  cancelBtn.dataset.action = "confirm-cancel";
   const actions = el("div", undefined, "sag-dialog-actions");
-  actions.append(button(t("sag.common.cancel"), dismiss, "sag-button sag-quiet"), confirmBtn);
+  actions.append(cancelBtn, confirmBtn);
 
+  dialog.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      dismiss();
+      return;
+    }
+    if (ev.key !== "Tab") {
+      return;
+    }
+    const focusable = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]",
+      ),
+    ];
+    if (!focusable.length) {
+      return;
+    }
+    const first = focusable[0]!;
+    const last = focusable.at(-1)!;
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  });
   dialog.addEventListener("cancel", (ev) => {
     ev.preventDefault();
     dismiss();
@@ -205,4 +240,5 @@ export function showConfirmDialog(
   dialog.append(el("h3", opts.title), el("p", opts.body, "sag-muted"), status, actions);
   hostRoot.append(dialog);
   openDialogModal(dialog);
+  confirmBtn.focus();
 }

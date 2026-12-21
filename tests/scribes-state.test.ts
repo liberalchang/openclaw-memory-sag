@@ -822,6 +822,16 @@ describe("run history projections", () => {
         { ts: 4 },
       ]),
     ).toBe("2 of 4 recent runs failed");
+    // A scheduler-ok turn whose reported status line failed counts as failed, not all succeeded.
+    expect(
+      runsSummary([
+        {
+          ts: 1,
+          status: "ok",
+          summary: "Scribe status: failed — sag_status → RegistryClient has been disposed",
+        },
+      ]),
+    ).toBe("1 of 1 recent run failed");
   });
 
   it("shows saved counts, unknown saves and the reported summary", () => {

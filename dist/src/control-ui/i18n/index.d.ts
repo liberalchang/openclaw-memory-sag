@@ -574,15 +574,42 @@ export declare function selectMessages(locale: string): {
                 readonly dependencyBlocked: string;
                 readonly dependencyChannel: string;
                 readonly blockedBadge: string;
+                readonly readOnlyNotice: string;
+                readonly autoDisabledNotice: string;
+                readonly autoDisabledWithReason: string;
+                readonly scheduleError: string;
+                readonly secondaryRepairLabel: string;
+                readonly secondaryRepairHint: string;
                 readonly updateAvailable: string;
                 readonly viewRuns: string;
             };
+            readonly schedule: {
+                readonly enabled: string;
+                readonly paused: string;
+                readonly autoDisabled: string;
+                readonly sessionMissing: string;
+                readonly sessionArchived: string;
+                readonly starting: string;
+                readonly available: string;
+                readonly done: string;
+                readonly notScheduled: string;
+            };
+            readonly resultState: {
+                readonly failed: string;
+                readonly attention: string;
+                readonly scheduleError: string;
+                readonly interrupted: string;
+            };
             readonly actions: {
                 readonly start: string;
+                readonly restart: string;
                 readonly pause: string;
                 readonly resume: string;
                 readonly runNow: string;
+                readonly retryOnce: string;
                 readonly repair: string;
+                readonly repairSchedule: string;
+                readonly repairEnable: string;
                 readonly settings: string;
                 readonly conversation: string;
                 readonly dependencies: string;
@@ -594,11 +621,20 @@ export declare function selectMessages(locale: string): {
                 readonly runTitle: string;
                 readonly runBody: string;
                 readonly runConfirm: string;
+                readonly retryTitle: string;
+                readonly retryBody: string;
+                readonly retryConfirm: string;
+                readonly repairTitle: string;
+                readonly repairEnableTitle: string;
+                readonly repairBody: string;
+                readonly repairConfirm: string;
+                readonly repairEnableConfirm: string;
             };
             readonly queue: {
                 readonly full: string;
                 readonly running: string;
                 readonly queued: string;
+                readonly refused: string;
                 readonly queuedBehind: string;
                 readonly startedText: string;
                 readonly queuedText: string;
@@ -659,6 +695,8 @@ export declare function selectMessages(locale: string): {
                 readonly saved: string;
                 readonly started: string;
                 readonly runStarted: string;
+                readonly retryRequested: string;
+                readonly repaired: string;
             };
             readonly status: {
                 readonly available: string;
@@ -711,6 +749,8 @@ export declare function selectMessages(locale: string): {
                 readonly noAutomation: string;
                 readonly statuses: {
                     readonly ok: string;
+                    readonly businessFailed: string;
+                    readonly attention: string;
                     readonly error: string;
                     readonly skipped: string;
                     readonly unknown: string;
