@@ -2,9 +2,9 @@
 
 **Evidence-backed structured memory for OpenClaw** — 中文优先、可溯源、可回滚。
 
-[![version](https://img.shields.io/badge/version-0.3.10-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-0.3.11-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/LICENSE)
-[![tests](https://img.shields.io/badge/tests-724%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
+[![tests](https://img.shields.io/badge/tests-732%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
 [![openclaw](https://img.shields.io/badge/OpenClaw-%3E%3D%202026.12.1-6f42c1)](https://github.com/openclaw/openclaw)
 [![node](https://img.shields.io/badge/Node-%3E%3D%2022-339933)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/package.json)
 [![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/USER-GUIDE.md)
@@ -13,8 +13,8 @@
 
 <table>
 <tr>
-<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.10/docs/screens/browse-claims.png" alt="Vault 浏览" width="420"></td>
-<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.10/docs/screens/search-deep.png" alt="深搜索轨迹" width="420"></td>
+<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.11/docs/screens/browse-claims.png" alt="Vault 浏览" width="420"></td>
+<td><img src="https://raw.githubusercontent.com/liberalchang/openclaw-memory-sag/v0.3.11/docs/screens/search-deep.png" alt="深搜索轨迹" width="420"></td>
 </tr>
 <tr>
 <td align="center"><sub>Vault · 断言浏览与生命周期状态</sub></td>
@@ -168,11 +168,12 @@ openclaw plugins list | grep memory-sag
 
 ## 成熟度：请当成 beta
 
-版本 `0.3.10`。功能面已相当完整，工程成熟度还没到「装上就不用管」：
+版本 `0.3.11`。功能面已相当完整，工程成熟度还没到「装上就不用管」：
 
 - 0.3.x 完成规模化改造：Explore 图改分层加载（LOD 集群 / 下钻 / 深度限制 / 边证据），断言进入图并与页面共用 claim 权重，自适应阈值、紧凑载荷与布局缓存落地；Browse 与 Recent 改为 SQL 层分页与筛选。
 - 0.3.3–0.3.5 修掉工具回执的 undefined 字段、XLSX 列引用与稀疏行上限、Library 词表 ACL 越权。
 - 0.3.6–0.3.8 给召回内容加不可信边界，钩子在插件代际释放后静默退场（不再刷 disposed 错误）。
+- 0.3.11 将停止与永久销毁分开：同一注册停止后会重建运行时；并发销毁不再死锁，未完成的旧请求不会进入新一代，更换调度器会取消旧维护任务。
 
 - 2026-12-04 一夜暴露并修复 5 个宿主契约层问题（`health` 形状、provider `capabilities`/`close()`、工具结果精简投影漏字段、saved-count 路径缺失、启动期事件竞态）。
 - 启动期崩溃循环已加门控；冷启动多次干净通过，但**没有做到 10 次连续记录**。
