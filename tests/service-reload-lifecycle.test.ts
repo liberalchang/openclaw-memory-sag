@@ -399,7 +399,9 @@ describe("service stop/start reload on same registration (P0–P2)", () => {
           {
             role: "user",
             content: "What is the AGV Safety Stop Calibration threshold for warehouse forklift?",
-            createdAt: "2026-12-21T10:00:00.000Z",
+            // The index cutoff is this timestamp. Records are written during the test,
+            // so a fixed morning time drops them once the clock passes it.
+            createdAt: new Date(Date.now() + 60_000).toISOString(),
           },
         ],
       };
