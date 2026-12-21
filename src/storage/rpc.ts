@@ -223,7 +223,7 @@ export class WorkerRpcTransport {
     return worker;
   }
 
-  private async stopWorker(): Promise<void> {
+  private async stopWorker(keepEventLoopAlive = false): Promise<void> {
     if (this.shuttingDownWorker) {
       return this.shuttingDownWorker;
     }
@@ -234,6 +234,9 @@ export class WorkerRpcTransport {
 
     this.clearIdleTimer();
     this.worker = null;
+    if (keepEventLoopAlive) {
+      active.ref();
+    }
 
     this.shuttingDownWorker = new Promise<void>((resolve) => {
       let settled = false;
@@ -299,6 +302,6 @@ export class WorkerRpcTransport {
     this.disposed = true;
     this.changeListeners.clear();
     this.rejectAllPending(new Error(`${this.name} disposed.`));
-    await this.stopWorker();
+    await this.stopWorker(true);
   }
 }

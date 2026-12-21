@@ -5,7 +5,12 @@ import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { FederatedSearchEngine } from "../retrieval/federated.js";
 import type { Scorer, ScorerCandidate, ScorerResult } from "../retrieval/scorer.js";
 import type { Stores } from "../stores/stores.js";
-import { isDisposedError, type HookLifecycle } from "./hook-lifecycle.js";
+import {
+  checkHookLifecycle,
+  isDisposedError,
+  type HookLifecycle,
+} from "./hook-lifecycle.js";
+import { isMemorySagLifecycleError } from "../lifecycle.js";
 
 const DEFAULT_MEDIUM_THRESHOLD = 0.45;
 const DEFAULT_EXCERPTS = 4;
@@ -295,8 +300,8 @@ function extractUserMessage(event: Record<string, unknown>): string {
  */
 export function registerRecallGateHook(
   api: OpenClawPluginApi,
-  stores: Stores,
-  federated: FederatedSearchEngine,
+  storesOrGetter: Stores | (() => Stores),
+  federatedOrGetter: FederatedSearchEngine | (() => FederatedSearchEngine),
   scorerOrGetter: Scorer | (() => Scorer),
   life?: HookLifecycle,
 ): void {
@@ -304,9 +309,15 @@ export function registerRecallGateHook(
     return;
   }
 
+  const resolveStores =
+    typeof storesOrGetter === "function" ? storesOrGetter : () => storesOrGetter;
+  const resolveFederated =
+    typeof federatedOrGetter === "function" ? federatedOrGetter : () => federatedOrGetter;
   const getScorer = typeof scorerOrGetter === "function" ? scorerOrGetter : () => scorerOrGetter;
 
   const handleBeforePromptBuild = async (rawEvent: unknown, rawCtx?: unknown) => {
+    const stores = resolveStores();
+    const federated = resolveFederated();
     const policy = stores.currentConfig.recallGate;
     if (policy.mode === "off") {
       return undefined;
@@ -430,13 +441,18 @@ export function registerRecallGateHook(
   };
 
   api.on("before_prompt_build", async (rawEvent: unknown, rawCtx?: unknown) => {
-    if (life?.disposed === true) {
+    const lifecycleCheck = checkHookLifecycle(life);
+    if (!lifecycleCheck.active) {
+      life?.onStandDown?.("hook:recall_gate", lifecycleCheck.reason);
       return undefined;
     }
     try {
-      return await handleBeforePromptBuild(rawEvent, rawCtx);
+      const execute = () => handleBeforePromptBuild(rawEvent, rawCtx);
+      return life?.runOperation
+        ? await life.runOperation("hook:recall_gate", execute)
+        : await execute();
     } catch (err) {
-      if (isDisposedError(err)) {
+      if (isMemorySagLifecycleError(err) || isDisposedError(err)) {
         return undefined;
       }
       throw err;

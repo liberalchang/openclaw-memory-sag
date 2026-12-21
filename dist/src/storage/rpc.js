@@ -173,7 +173,7 @@ export class WorkerRpcTransport {
         this.worker = worker;
         return worker;
     }
-    async stopWorker() {
+    async stopWorker(keepEventLoopAlive = false) {
         if (this.shuttingDownWorker) {
             return this.shuttingDownWorker;
         }
@@ -183,6 +183,9 @@ export class WorkerRpcTransport {
         }
         this.clearIdleTimer();
         this.worker = null;
+        if (keepEventLoopAlive) {
+            active.ref();
+        }
         this.shuttingDownWorker = new Promise((resolve) => {
             let settled = false;
             const done = () => {
@@ -244,7 +247,7 @@ export class WorkerRpcTransport {
         this.disposed = true;
         this.changeListeners.clear();
         this.rejectAllPending(new Error(`${this.name} disposed.`));
-        await this.stopWorker();
+        await this.stopWorker(true);
     }
 }
 //# sourceMappingURL=rpc.js.map

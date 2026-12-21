@@ -44,5 +44,5 @@ export declare function buildKnowledgeAndLibraryIndex(input: BuildIndexInput): s
  * `## Knowledge & Library Index` (<= 4000 chars, pinned `asOf`, LRU 512)
  * strictly for `owner-private` or elevated `grant` sessions.
  */
-export declare function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores, life?: HookLifecycle): void;
+export declare function registerMemoryIndexHook(api: OpenClawPluginApi, storesOrGetter: Stores | (() => Stores), life?: HookLifecycle): void;
 //# sourceMappingURL=index-hook.d.ts.map

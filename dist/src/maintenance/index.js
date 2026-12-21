@@ -61,6 +61,10 @@ export class Maintenance {
      */
     start(scheduler) {
         this.scheduleVersion += 1;
+        const previousScheduler = this.scheduler;
+        if (previousScheduler && previousScheduler !== scheduler) {
+            previousScheduler.cancel?.(MAINTENANCE_JOB_ID);
+        }
         this.scheduler = scheduler;
         scheduler?.cancel?.(MAINTENANCE_JOB_ID);
         this.started = false;

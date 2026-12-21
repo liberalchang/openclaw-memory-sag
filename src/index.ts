@@ -60,4 +60,10 @@ export {
   type CreateMemorySagServiceOptions,
   type MemorySagService,
 } from "./service.js";
+export {
+  isMemorySagLifecycleError,
+  MemorySagLifecycleError,
+  type LifecycleSnapshot,
+  type MemorySagLifecycleErrorCode,
+} from "./lifecycle.js";
 export default memorySagPlugin;

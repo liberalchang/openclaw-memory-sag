@@ -137,7 +137,7 @@ export class RegistryClient {
     return worker;
   }
 
-  private async stopWorker(): Promise<void> {
+  private async stopWorker(keepEventLoopAlive = false): Promise<void> {
     if (this.shuttingDownWorker) {
       return this.shuttingDownWorker;
     }
@@ -148,6 +148,9 @@ export class RegistryClient {
 
     this.clearIdleTimer();
     this.worker = null;
+    if (keepEventLoopAlive) {
+      active.ref();
+    }
 
     this.shuttingDownWorker = new Promise<void>((resolve) => {
       let settled = false;
@@ -260,6 +263,6 @@ export class RegistryClient {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.rejectAllPending(new Error("RegistryClient disposed."));
-    await this.stopWorker();
+    await this.stopWorker(true);
   }
 }

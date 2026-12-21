@@ -1,7 +1,8 @@
 import { partitionKey, resolveFeaturePrincipal } from "../access.js";
 import { DEFAULT_INDEX_MAX_CHARS } from "../config/defaults.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
-import { isDisposedError } from "./hook-lifecycle.js";
+import { checkHookLifecycle, isDisposedError, } from "./hook-lifecycle.js";
+import { isMemorySagLifecycleError } from "../lifecycle.js";
 const INDEX_CACHE_CAPACITY = 512;
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 const PROMPT_INJECTION_PATTERNS = [
@@ -265,13 +266,16 @@ async function buildLiveIndexData(stores, access, storeExists) {
  * `## Knowledge & Library Index` (<= 4000 chars, pinned `asOf`, LRU 512)
  * strictly for `owner-private` or elevated `grant` sessions.
  */
-export function registerMemoryIndexHook(api, stores, life) {
+export function registerMemoryIndexHook(api, storesOrGetter, life) {
     if (typeof api.on !== "function") {
         return;
     }
+    const resolveStores = typeof storesOrGetter === "function" ? storesOrGetter : () => storesOrGetter;
     const sessionAsOfCache = new LruCache(INDEX_CACHE_CAPACITY);
-    const indexContentCache = new LruCache(INDEX_CACHE_CAPACITY);
+    let indexContentCache = new LruCache(INDEX_CACHE_CAPACITY);
+    let lastRuntimeEpoch;
     const handleBeforePromptBuild = async (rawEvent, rawCtx) => {
+        const stores = resolveStores();
         const event = (rawEvent && typeof rawEvent === "object" ? rawEvent : {});
         const ctx = (rawCtx && typeof rawCtx === "object" ? rawCtx : event);
         if (ctx.sandboxed === true || event.sandboxed === true) {
@@ -349,14 +353,24 @@ export function registerMemoryIndexHook(api, stores, life) {
         return built ? { prependSystemContext: built } : undefined;
     };
     api.on("before_prompt_build", async (rawEvent, rawCtx) => {
-        if (life?.disposed === true) {
+        const lifecycleCheck = checkHookLifecycle(life);
+        if (!lifecycleCheck.active) {
+            life?.onStandDown?.("hook:memory_index", lifecycleCheck.reason);
             return undefined;
         }
+        const epoch = life?.getRuntimeEpoch?.();
+        if (epoch !== undefined && epoch !== lastRuntimeEpoch) {
+            indexContentCache = new LruCache(INDEX_CACHE_CAPACITY);
+            lastRuntimeEpoch = epoch;
+        }
         try {
-            return await handleBeforePromptBuild(rawEvent, rawCtx);
+            const execute = () => handleBeforePromptBuild(rawEvent, rawCtx);
+            return life?.runOperation
+                ? await life.runOperation("hook:memory_index", execute)
+                : await execute();
         }
         catch (err) {
-            if (isDisposedError(err)) {
+            if (isMemorySagLifecycleError(err) || isDisposedError(err)) {
                 return undefined;
             }
             throw err;

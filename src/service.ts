@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
 import type { FeatureEventEmitter, FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   AccessDeniedError,
   partitionKey,
@@ -64,7 +66,20 @@ import { Maintenance, type MaintenanceLibrary, type MaintenanceStoreClient } fro
 import { isSecretOrIgnoredPath, validateMountPath } from "./library/mount-guard.js";
 import type { LibraryExploreOverview, LibraryFileSummary } from "./library/storage.js";
 import { assertSessionKeyForAgent } from "./vault/conversations.js";
-import type { HookLifecycle } from "./memory/hook-lifecycle.js";
+import {
+  isDisposedError,
+  type HookLifecycle,
+  type LifecyclePhase,
+} from "./memory/hook-lifecycle.js";
+import {
+  extractHostGeneration,
+  formatLifecycleLog,
+  isMemorySagLifecycleError,
+  MemorySagLifecycleError,
+  type LifecycleActionHint,
+  type LifecycleLogEvent,
+  type LifecycleSnapshot,
+} from "./lifecycle.js";
 import { registerMemoryIndexHook } from "./memory/index-hook.js";
 import { buildMemoryPrompt, RECALL_TOOL_NAMES } from "./memory/prompt.js";
 import { createMemorySagProviderRuntime } from "./memory/provider.js";
@@ -96,6 +111,7 @@ import { toRememberInput } from "./vault/structured-ops.js";
 
 const SERVICE_ID = "memory-sag:live-state";
 const AGENT_SESSION_RE = /^agent:([a-z][a-z0-9_-]{0,63}):/i;
+const IN_FLIGHT_DRAIN_TIMEOUT_MS = 3_000;
 
 /**
  * Startup store changes retained until the plugin's Gateway service has started.
@@ -139,6 +155,7 @@ export type MemorySagService = {
   getScorer: () => Scorer;
   getConfig: () => MemorySagConfig;
   getChangeEventStats: () => ChangeEventDeliveryStats;
+  getLifecycleState: () => LifecycleSnapshot;
   dispose: () => Promise<void>;
 };
 
@@ -959,16 +976,92 @@ export function createMemorySagService(
   // skill, and the run would only discover that after an agent turn started. Fail visibly at
   // activation; each dispatched scribe run checks again before spawning its turn.
   reportScribeSkillProblems(api.logger);
-  // The Scribes page asks this before a run starts; the answer is read from the installed package.
-  api.registerGatewayMethod?.(SCRIBE_SKILL_RPC, ({ params }) => scribeSkillCheckAnswer(params), {
-    scope: "operator.read",
-  });
   const stateDir = resolveStateDir(api);
   const sdkUrls = resolvePluginWorkerSdkUrls(import.meta.url);
 
   let currentConfig = parsePluginConfig(api.pluginConfig);
   configureRegexMatch(currentConfig.search.matchRegex);
   let currentScorer: Scorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
+
+  // ---------------------------------------------------------------------------
+  // Unified plugin registration lifecycle & replaceable runtime bundle.
+  //
+  // Host contract (verified across OpenClaw 2026.12.11 and 2026.12.16):
+  // - Same registration can be stopped and restarted via `startPluginServices().reload()`,
+  //   memory-runtime reload (`restartPluginIds`), or rollback without `onDispose`.
+  // - Some teardown paths (`server-close` on earlier shutdown error, post-attach
+  //   service `start()` failure, or minimal hosts without `api.lifecycle.onDispose`)
+  //   invoke `service.stop()` without ever calling `onDispose`.
+  //
+  // Therefore `stop()` fully releases runtime resources (maintenance, subscription,
+  // Stores, LibraryClient, RegistryClient, and Workers) without marking the instance
+  // permanently retired, and the next `start()` rebuilds a fresh runtime bundle
+  // behind a single replaceable reference shared by every entrypoint. Permanent
+  // retirement (`api.lifecycle.onDispose` / `service.dispose()`) enters a terminal
+  // state that rejects all future calls and prohibits restart.
+  // ---------------------------------------------------------------------------
+  type RuntimeBundle = {
+    runtimeEpoch: number;
+    disposed: boolean;
+    libraryClient: LibraryClient;
+    stores: Stores;
+    federated: FederatedSearchEngine;
+    storesUnsub: () => void;
+    runOnStore: <T>(
+      access: VaultAccess,
+      fn: (client: StorageClient, pinned: VaultAccess, store: StoreRuntime) => Promise<T> | T,
+    ) => Promise<T>;
+  };
+
+  const admittedRuntimeScope = new AsyncLocalStorage<RuntimeBundle>();
+
+  const instanceId = `sag-${randomUUID().slice(0, 8)}`;
+  let hostGeneration = extractHostGeneration(api);
+  let phase: LifecyclePhase = "registered";
+  let transitionAt = new Date().toISOString();
+  let runtimeEpoch = 0;
+  let hasStartedOnce = false;
+  let permanentlyDisposed = false;
+  let activeRuntime: RuntimeBundle | null = null;
+  let lastRuntime!: RuntimeBundle;
+  let transitionTail: Promise<void> = Promise.resolve();
+  let disposingPromise: Promise<void> | null = null;
+  const inFlightOperations = new Set<Promise<unknown>>();
+  const pendingBackgroundTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const setPhase = (nextPhase: LifecyclePhase): void => {
+    phase = nextPhase;
+    transitionAt = new Date().toISOString();
+  };
+
+  const logLifecycle = (
+    level: "info" | "warn" | "error",
+    details: Omit<
+      LifecycleLogEvent,
+      "instanceId" | "serviceId" | "phase" | "runtimeEpoch" | "transitionAt" | "hostGeneration"
+    >,
+  ): void => {
+    const line = formatLifecycleLog({
+      ...details,
+      instanceId,
+      serviceId: SERVICE_ID,
+      phase,
+      runtimeEpoch: activeRuntime?.runtimeEpoch ?? runtimeEpoch,
+      transitionAt,
+      ...(hostGeneration ? { hostGeneration } : {}),
+    });
+    try {
+      if (level === "error") {
+        api.logger?.error?.(line);
+      } else if (level === "warn") {
+        api.logger?.warn?.(line);
+      } else {
+        api.logger?.info?.(line);
+      }
+    } catch {
+      /* Diagnostic logging must never throw back into lifecycle or worker paths. */
+    }
+  };
 
   // ---------------------------------------------------------------------------
   // Startup event-delivery gate.
@@ -980,13 +1073,10 @@ export function createMemorySagService(
   // startup inside a worker `message` handler, where an escaping exception
   // terminates the process (the 2026-12-04 crash loop).
   //
-  // The host starts plugin services sequentially in registration order and
-  // registers its feature-events service before calling `setup()` (which
-  // registers our `memory-sag:live-state` service), so our own `start()`
-  // completing is a reliable readiness point. Events seen before then are kept
-  // in a bounded FIFO and flushed afterwards. Every emit is additionally
-  // guarded: a late/failed emit is logged at warn level and counted, never
-  // rethrown.
+  // Only events observed BEFORE the first `start()` are buffered in the bounded
+  // pre-start queue and flushed on initial startup. Pause-period events during
+  // stop/restart are dropped rather than buffered so restarts never replay stale
+  // duplicates or grow memory unboundedly.
   // ---------------------------------------------------------------------------
   let eventsReady = false;
   let eventsDisposed = false;
@@ -1004,16 +1094,20 @@ export function createMemorySagService(
   };
 
   const deliverChangeEvent = (payload: ChangedEventPayload): void => {
-    if (!events || eventsDisposed) {
+    if (!events || eventsDisposed || permanentlyDisposed) {
       droppedChangeEvents += 1;
       return;
     }
     if (!eventsReady) {
-      if (queuedChangeEvents.length >= STARTUP_CHANGE_QUEUE_LIMIT) {
-        queuedChangeEvents.shift();
+      if (!hasStartedOnce && phase === "registered") {
+        if (queuedChangeEvents.length >= STARTUP_CHANGE_QUEUE_LIMIT) {
+          queuedChangeEvents.shift();
+          droppedChangeEvents += 1;
+        }
+        queuedChangeEvents.push(payload);
+      } else {
         droppedChangeEvents += 1;
       }
-      queuedChangeEvents.push(payload);
       return;
     }
     try {
@@ -1028,7 +1122,7 @@ export function createMemorySagService(
   const flushQueuedChangeEvents = (): void => {
     const pending = queuedChangeEvents;
     queuedChangeEvents = [];
-    if (!events || eventsDisposed) {
+    if (!events || eventsDisposed || permanentlyDisposed) {
       droppedChangeEvents += pending.length;
       return;
     }
@@ -1052,86 +1146,6 @@ export function createMemorySagService(
     }
   };
 
-  const libraryClient = new LibraryClient({
-    stateDir,
-    config: currentConfig.library,
-    sdkUrls,
-  });
-
-  const stores = new Stores({
-    stateDir,
-    config: currentConfig,
-    defaultAgent: "main",
-    sdkUrls,
-    libraryClient,
-    onChangeListenerError: (error, event) => {
-      droppedChangeEvents += 1;
-      warnEventDelivery(
-        `memory-sag: store change listener failed (${event.type})`,
-        error,
-      );
-    },
-    createStoreClient: (record) =>
-      new StorageClient({
-        storeKey: record.storeKey,
-        vaultId: record.vaultId,
-        storeDir: record.storeDir,
-        stateDbPath: record.stateDbPath,
-        vaultDir: record.vaultDir,
-        writesEnabled: currentConfig.writesEnabled,
-        hubPercentile: currentConfig.pageBudgets.hubPercentile,
-        chunkChars: currentConfig.library.chunkChars,
-        overlapChars: currentConfig.library.overlapChars,
-        sdkUrls,
-      }),
-  });
-
-  const storesUnsub = stores.onChanged((ev) => {
-    try {
-      const rawPayload =
-        ev.type === "grant"
-          ? { sessionKey: ev.sessionKey, access: ev.access }
-          : ev.type === "cutover"
-            ? {
-                cutoverId: ev.cutoverId,
-                generation: ev.generation,
-                retiredStoreKeys: ev.retiredStoreKeys,
-              }
-            : "payload" in ev
-              ? ev.payload
-              : undefined;
-      const scope =
-        rawPayload && typeof rawPayload === "object" && "scope" in rawPayload
-          ? String((rawPayload as { scope?: unknown }).scope ?? "") || undefined
-          : undefined;
-      deliverChangeEvent({
-        type: ev.type,
-        ...("storeKey" in ev && ev.storeKey ? { storeKey: ev.storeKey } : {}),
-        ...(scope ? { scope } : {}),
-        ...("reason" in ev && ev.reason ? { reason: ev.reason } : {}),
-        ...(rawPayload !== undefined ? { payload: rawPayload } : {}),
-        at: new Date().toISOString(),
-      });
-    } catch (error) {
-      droppedChangeEvents += 1;
-      warnEventDelivery("memory-sag: failed to prepare changed event", error);
-    }
-  });
-
-  const runOnStore = async <T>(
-    access: VaultAccess,
-    fn: (client: StorageClient, pinned: VaultAccess, store: StoreRuntime) => Promise<T> | T,
-  ): Promise<T> => {
-    const { store, access: pinned } = await stores.forPrincipal(access);
-    const client = store.client as StorageClient | undefined;
-    if (!client) {
-      throw new Error(`StorageClient not attached for store "${pinned.storeKey}".`);
-    }
-    return store.enqueue(() => fn(client, pinned, store), {
-      assertCurrent: pinned.assertCurrent,
-    });
-  };
-
   const dynamicScorer: Scorer = {
     get backend() {
       return currentScorer.backend;
@@ -1141,22 +1155,267 @@ export function createMemorySagService(
     },
   };
 
+  const createRuntimeBundle = (): RuntimeBundle => {
+    runtimeEpoch += 1;
+    const epoch = runtimeEpoch;
+
+    const nextLibraryClient = new LibraryClient({
+      stateDir,
+      config: currentConfig.library,
+      sdkUrls,
+    });
+
+    const nextStores = new Stores({
+      stateDir,
+      config: currentConfig,
+      defaultAgent: "main",
+      sdkUrls,
+      libraryClient: nextLibraryClient,
+      onChangeListenerError: (error, event) => {
+        droppedChangeEvents += 1;
+        warnEventDelivery(
+          `memory-sag: store change listener failed (${event.type})`,
+          error,
+        );
+      },
+      createStoreClient: (record) =>
+        new StorageClient({
+          storeKey: record.storeKey,
+          vaultId: record.vaultId,
+          storeDir: record.storeDir,
+          stateDbPath: record.stateDbPath,
+          vaultDir: record.vaultDir,
+          writesEnabled: currentConfig.writesEnabled,
+          hubPercentile: currentConfig.pageBudgets.hubPercentile,
+          chunkChars: currentConfig.library.chunkChars,
+          overlapChars: currentConfig.library.overlapChars,
+          sdkUrls,
+        }),
+    });
+
+    const nextStoresUnsub = nextStores.onChanged((ev) => {
+      if (activeRuntime?.runtimeEpoch !== epoch) {
+        return;
+      }
+      try {
+        const rawPayload =
+          ev.type === "grant"
+            ? { sessionKey: ev.sessionKey, access: ev.access }
+            : ev.type === "cutover"
+              ? {
+                  cutoverId: ev.cutoverId,
+                  generation: ev.generation,
+                  retiredStoreKeys: ev.retiredStoreKeys,
+                }
+              : "payload" in ev
+                ? ev.payload
+                : undefined;
+        const scope =
+          rawPayload && typeof rawPayload === "object" && "scope" in rawPayload
+            ? String((rawPayload as { scope?: unknown }).scope ?? "") || undefined
+            : undefined;
+        deliverChangeEvent({
+          type: ev.type,
+          ...("storeKey" in ev && ev.storeKey ? { storeKey: ev.storeKey } : {}),
+          ...(scope ? { scope } : {}),
+          ...("reason" in ev && ev.reason ? { reason: ev.reason } : {}),
+          ...(rawPayload !== undefined ? { payload: rawPayload } : {}),
+          at: new Date().toISOString(),
+        });
+      } catch (error) {
+        droppedChangeEvents += 1;
+        warnEventDelivery("memory-sag: failed to prepare changed event", error);
+      }
+    });
+
+    const runOnBundleStore = async <T>(
+      access: VaultAccess,
+      fn: (client: StorageClient, pinned: VaultAccess, store: StoreRuntime) => Promise<T> | T,
+    ): Promise<T> => {
+      const { store, access: pinned } = await nextStores.forPrincipal(access);
+      const client = store.client as StorageClient | undefined;
+      if (!client) {
+        throw new Error(`StorageClient not attached for store "${pinned.storeKey}".`);
+      }
+      return store.enqueue(() => fn(client, pinned, store), {
+        assertCurrent: pinned.assertCurrent,
+      });
+    };
+
+    const nextFederated = new FederatedSearchEngine({
+      scorer: dynamicScorer,
+      libraryClient: nextLibraryClient,
+      searchVault: (access, input) =>
+        runOnBundleStore(access, (client, pinned) => client.searchFts(pinned, input)),
+      getVaultVocabulary: (access, opts) =>
+        runOnBundleStore(access, (client, pinned) => client.getVocabulary(pinned, opts)),
+      listVaultTargets: (access) =>
+        runOnBundleStore(access, (client, pinned) => client.listReadableTargets(pinned)),
+      listEvidenceAnchors: (access, opts) =>
+        runOnBundleStore(access, (client, pinned) => client.listEvidenceAnchors(pinned, opts)),
+    });
+
+    return {
+      runtimeEpoch: epoch,
+      disposed: false,
+      libraryClient: nextLibraryClient,
+      stores: nextStores,
+      federated: nextFederated,
+      storesUnsub: nextStoresUnsub,
+      runOnStore: runOnBundleStore,
+    };
+  };
+
+  activeRuntime = createRuntimeBundle();
+  lastRuntime = activeRuntime;
+  logLifecycle("info", {
+    event: "register",
+    entrypoint: "service:register",
+  });
+
+  const canServe = (): boolean =>
+    !permanentlyDisposed &&
+    activeRuntime !== null &&
+    (phase === "registered" || phase === "running");
+
+  const createLifecycleRejection = (
+    entrypoint: string,
+    opts?: { reason?: string; cause?: unknown },
+  ): MemorySagLifecycleError => {
+    const isDisposed = permanentlyDisposed || phase === "disposing" || phase === "disposed";
+    const code = isDisposed ? "INSTANCE_DISPOSED" : "SERVICE_UNAVAILABLE";
+    const reason = opts?.reason ?? (isDisposed ? "disposed" : phase);
+    const actionHint: LifecycleActionHint = isDisposed
+      ? "re-resolve-tool"
+      : "retry-after-start";
+    logLifecycle("warn", {
+      event: "reject",
+      entrypoint,
+      reason,
+      actionHint,
+    });
+    return new MemorySagLifecycleError({
+      code,
+      instanceId,
+      serviceId: SERVICE_ID,
+      phase,
+      entrypoint,
+      transitionAt,
+      hostGeneration,
+      actionHint,
+      cause: opts?.cause,
+    });
+  };
+
+  const requireActiveRuntime = (entrypoint: string): RuntimeBundle => {
+    if (!canServe() || !activeRuntime) {
+      throw createLifecycleRejection(entrypoint);
+    }
+    return activeRuntime;
+  };
+
+  // Internal runtime accessors used inside already-admitted operations and maintenance.
+  // Admitted operations are pinned to the RuntimeBundle active at admission time via
+  // AsyncLocalStorage so a slow in-flight operation can never jump onto a newer runtime
+  // generation after stop -> start.
+  const getRuntimeForAdmitted = (entrypoint: string): RuntimeBundle => {
+    const pinned = admittedRuntimeScope.getStore();
+    if (pinned) {
+      if (pinned.disposed) {
+        throw createLifecycleRejection(entrypoint, {
+          reason: permanentlyDisposed ? "disposed_mid_flight" : "runtime_superseded",
+        });
+      }
+      return pinned;
+    }
+    if (!activeRuntime || activeRuntime.disposed) {
+      throw createLifecycleRejection(entrypoint);
+    }
+    return activeRuntime;
+  };
+  const getStores = (): Stores => getRuntimeForAdmitted("internal:stores").stores;
+  const getLibraryClient = (): LibraryClient => getRuntimeForAdmitted("internal:library").libraryClient;
+  const getFederated = (): FederatedSearchEngine =>
+    getRuntimeForAdmitted("internal:federated").federated;
+
+  const runAdmittedOperation = async <T>(
+    entrypoint: string,
+    fn: (rt: RuntimeBundle) => Promise<T> | T,
+  ): Promise<T> => {
+    const rt = requireActiveRuntime(entrypoint);
+    const execution = admittedRuntimeScope.run(rt, async () => {
+      try {
+        return await fn(rt);
+      } catch (err) {
+        if (isMemorySagLifecycleError(err)) {
+          throw err;
+        }
+        if (isDisposedError(err)) {
+          if (permanentlyDisposed || phase === "disposing" || phase === "disposed") {
+            throw createLifecycleRejection(entrypoint, {
+              reason: "disposed_mid_flight",
+              cause: err,
+            });
+          }
+          if (
+            rt.disposed ||
+            phase === "stopping" ||
+            phase === "stopped" ||
+            phase === "starting"
+          ) {
+            throw createLifecycleRejection(entrypoint, {
+              reason: rt.disposed ? "runtime_superseded" : `${phase}_mid_flight`,
+              cause: err,
+            });
+          }
+          logLifecycle("error", {
+            event: "runtime_error",
+            entrypoint,
+            reason: "stop_start_recovery_error",
+            actionHint: "inspect-resource-recovery",
+          });
+        }
+        throw err;
+      }
+    });
+    inFlightOperations.add(execution);
+    try {
+      return await execution;
+    } finally {
+      inFlightOperations.delete(execution);
+    }
+  };
+
+  // The Scribes page asks this before a run starts; the answer is read from the installed package.
+  api.registerGatewayMethod?.(
+    SCRIBE_SKILL_RPC,
+    ({ params }) => {
+      requireActiveRuntime("gateway:scribe_skill");
+      return scribeSkillCheckAnswer(params);
+    },
+    { scope: "operator.read" },
+  );
+
+  const runOnStore = async <T>(
+    access: VaultAccess,
+    fn: (client: StorageClient, pinned: VaultAccess, store: StoreRuntime) => Promise<T> | T,
+  ): Promise<T> => getRuntimeForAdmitted("internal:store").runOnStore(access, fn);
+
   // Maintenance runs outside any caller session, so it needs an explicit
   // system-level Library adapter carrying `canReadLibrary: true`; passing the
   // bare LibraryClient would make every reconcile fail the ACL assertion.
   const maintenanceLibrary: MaintenanceLibrary = {
-    rescan: () => libraryClient.rescan(),
-    ...(libraryClient.checkAnchorTarget
-      ? { checkAnchorTarget: libraryClient.checkAnchorTarget.bind(libraryClient) }
-      : {}),
-    dispose: () => libraryClient.dispose(),
+    rescan: () => getLibraryClient().rescan(),
+    checkAnchorTarget: (input, assertCurrent) =>
+      getLibraryClient().checkAnchorTarget(input, assertCurrent),
+    dispose: () => getLibraryClient().dispose(),
     reconcileExploreGraph: () =>
-      libraryClient.reconcileExploreGraph({ canReadLibrary: true }),
+      getLibraryClient().reconcileExploreGraph({ canReadLibrary: true }),
   };
 
   const maintenance = new Maintenance({
     getConfig: () => currentConfig,
-    snapshot: () => stores.snapshot(),
+    snapshot: () => getStores().snapshot(),
     library: maintenanceLibrary,
     runOnStore: (access, fn) =>
       runOnStore(access, (client, pinned) => fn(client as MaintenanceStoreClient, pinned)),
@@ -1166,23 +1425,11 @@ export function createMemorySagService(
     },
   });
 
-  const federated = new FederatedSearchEngine({
-    scorer: dynamicScorer,
-    libraryClient,
-    searchVault: (access, input) =>
-      runOnStore(access, (client, pinned) => client.searchFts(pinned, input)),
-    getVaultVocabulary: (access, opts) =>
-      runOnStore(access, (client, pinned) => client.getVocabulary(pinned, opts)),
-    listVaultTargets: (access) =>
-      runOnStore(access, (client, pinned) => client.listReadableTargets(pinned)),
-    listEvidenceAnchors: (access, opts) =>
-      runOnStore(access, (client, pinned) => client.listEvidenceAnchors(pinned, opts)),
-  });
-
   const resolveContextAccess = async (
     context: FeatureInvocationContext,
     opts: { write?: boolean; requireAdmin?: boolean; operatorAgentId?: string } = {},
   ): Promise<VaultAccess> => {
+    const activeStores = getStores();
     if (context.source === "tool") {
       if (opts.requireAdmin) {
         throw new AccessDeniedError("Administrative operations cannot be invoked from a tool context.");
@@ -1192,7 +1439,7 @@ export function createMemorySagService(
         | undefined;
       const effectiveSessionKey = rawAudience?.sessionKey ?? context.tool?.sessionKey;
       if (rawAudience?.kind === "conversation" && effectiveSessionKey) {
-        await stores.grantFor(effectiveSessionKey);
+        await activeStores.grantFor(effectiveSessionKey);
       }
       const agentId = normalizeAgentId(context.tool?.agentId ?? "");
       return resolveFeaturePrincipal(context, {
@@ -1200,27 +1447,27 @@ export function createMemorySagService(
         requireAdmin: opts.requireAdmin ?? false,
         writesEnabled: currentConfig.writesEnabled,
         operatorRead: currentConfig.operatorRead,
-        grantLookup: (key) => stores.getCachedGrant(key),
-        storeKey: agentId ? stores.resolveStore(agentId) : "default",
+        grantLookup: (key) => activeStores.getCachedGrant(key),
+        storeKey: agentId ? activeStores.resolveStore(agentId) : "default",
       });
     }
 
     if (context.source === "session-action") {
       const targetAgent = opts.operatorAgentId
         ? normalizeAgentId(opts.operatorAgentId)
-        : extractSessionAgentId(context.action?.sessionKey, stores.defaultAgent);
+        : extractSessionAgentId(context.action?.sessionKey, activeStores.defaultAgent);
       return resolveFeaturePrincipal(context, {
         agentId: targetAgent,
         write: opts.write ?? false,
         requireAdmin: opts.requireAdmin ?? false,
         writesEnabled: currentConfig.writesEnabled,
         operatorRead: currentConfig.operatorRead,
-        storeKey: stores.resolveStore(targetAgent),
+        storeKey: activeStores.resolveStore(targetAgent),
       });
     }
 
     const fallbackAgent = normalizeAgentId(
-      opts.operatorAgentId ?? (context as { agentId?: string }).agentId ?? stores.defaultAgent,
+      opts.operatorAgentId ?? (context as { agentId?: string }).agentId ?? activeStores.defaultAgent,
     );
     return resolveFeaturePrincipal(context, {
       agentId: fallbackAgent,
@@ -1228,12 +1475,12 @@ export function createMemorySagService(
       requireAdmin: opts.requireAdmin ?? false,
       writesEnabled: currentConfig.writesEnabled,
       operatorRead: currentConfig.operatorRead,
-      storeKey: stores.resolveStore(fallbackAgent),
+      storeKey: activeStores.resolveStore(fallbackAgent),
     });
   };
 
   const checkStoreExists = async (storeKey: string): Promise<boolean> => {
-    const snap = await stores.snapshot();
+    const snap = await getStores().snapshot();
     return snap.stores.some((s) => s.storeKey === storeKey && s.status === "active");
   };
 
@@ -1254,63 +1501,85 @@ export function createMemorySagService(
    */
   const exploreReconcileInFlight = new Set<string>();
 
+  const clearPendingBackgroundTimers = (): void => {
+    for (const timer of pendingBackgroundTimers) {
+      clearTimeout(timer);
+    }
+    pendingBackgroundTimers.clear();
+    exploreReconcileInFlight.clear();
+  };
+
   const scheduleBackgroundExploreReconcile = (
     access: VaultAccess,
     vaultCold: boolean,
     libraryCold: boolean,
   ): void => {
-    if (!currentConfig.writesEnabled) return;
+    if (!currentConfig.writesEnabled || !canServe()) return;
     if (vaultCold) {
       const key = `vault:${access.storeKey}:${partitionKey(access.scope)}`;
       if (!exploreReconcileInFlight.has(key)) {
         exploreReconcileInFlight.add(key);
-        setTimeout(() => {
-          void (async () => {
-            try {
-              const audience =
-                access.scope.visibility === "conversation"
-                  ? {
-                      kind: "conversation" as const,
-                      sessionId: access.scope.sessionId,
-                      ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
-                    }
-                  : {
-                      kind: "owner-private" as const,
-                      ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
-                    };
-              const backgroundAccess = resolveFeaturePrincipal({
-                source: "service",
-                agentId: access.agentId,
-                storeKey: access.storeKey,
-                audience,
-                write: false,
-                writesEnabled: true,
-              });
-              await runOnStore(backgroundAccess, (client, pinned) =>
-                client.reconcileExploreGraph(pinned),
-              );
-            } catch {
+        const timer = setTimeout(() => {
+          pendingBackgroundTimers.delete(timer);
+          if (!canServe()) {
+            exploreReconcileInFlight.delete(key);
+            return;
+          }
+          void runAdmittedOperation("background:explore_reconcile_vault", async () => {
+            const audience =
+              access.scope.visibility === "conversation"
+                ? {
+                    kind: "conversation" as const,
+                    sessionId: access.scope.sessionId,
+                    ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
+                  }
+                : {
+                    kind: "owner-private" as const,
+                    ...(access.sessionKey ? { sessionKey: access.sessionKey } : {}),
+                  };
+            const backgroundAccess = resolveFeaturePrincipal({
+              source: "service",
+              agentId: access.agentId,
+              storeKey: access.storeKey,
+              audience,
+              write: false,
+              writesEnabled: true,
+            });
+            await runOnStore(backgroundAccess, (client, pinned) =>
+              client.reconcileExploreGraph(pinned),
+            );
+          })
+            .catch(() => {
               // Nightly maintenance retries any partition that could not warm here.
-            } finally {
+            })
+            .finally(() => {
               exploreReconcileInFlight.delete(key);
-            }
-          })();
+            });
         }, 0);
+        timer.unref?.();
+        pendingBackgroundTimers.add(timer);
       }
     }
     if (libraryCold && !exploreReconcileInFlight.has("library")) {
       exploreReconcileInFlight.add("library");
-      setTimeout(() => {
-        void (async () => {
-          try {
-            await libraryClient.reconcileExploreGraph({ canReadLibrary: true });
-          } catch {
+      const timer = setTimeout(() => {
+        pendingBackgroundTimers.delete(timer);
+        if (!canServe()) {
+          exploreReconcileInFlight.delete("library");
+          return;
+        }
+        void runAdmittedOperation("background:explore_reconcile_library", async (rt) => {
+          await rt.libraryClient.reconcileExploreGraph({ canReadLibrary: true });
+        })
+          .catch(() => {
             // Nightly maintenance retries the shared Library projection.
-          } finally {
+          })
+          .finally(() => {
             exploreReconcileInFlight.delete("library");
-          }
-        })();
+          });
       }, 0);
+      timer.unref?.();
+      pendingBackgroundTimers.add(timer);
     }
   };
 
@@ -1338,7 +1607,7 @@ export function createMemorySagService(
 
     let library: LibraryExploreOverview | null = null;
     if (includeLibrary && access.canReadLibrary === true) {
-      library = await libraryClient.exploreOverview(
+      library = await getLibraryClient().exploreOverview(
         {
           storeKey: access.storeKey,
           agentId: access.agentId,
@@ -1347,8 +1616,8 @@ export function createMemorySagService(
         access.assertCurrent,
       );
       if (shouldSyncReconcile(library)) {
-        await libraryClient.reconcileExploreGraph({ canReadLibrary: true }, access.assertCurrent);
-        library = await libraryClient.exploreOverview(
+        await getLibraryClient().reconcileExploreGraph({ canReadLibrary: true }, access.assertCurrent);
+        library = await getLibraryClient().exploreOverview(
           {
             storeKey: access.storeKey,
             agentId: access.agentId,
@@ -1398,7 +1667,7 @@ export function createMemorySagService(
 
   const getLibraryStats = async (access?: { storeKey?: string; agentId?: string }) => {
     try {
-      const files = await libraryClient.listFiles({
+      const files = await getLibraryClient().listFiles({
         ...(access?.storeKey ? { storeKey: access.storeKey } : {}),
         ...(access?.agentId ? { agentId: access.agentId } : {}),
         canReadLibrary: true,
@@ -1435,7 +1704,7 @@ export function createMemorySagService(
     );
   };
 
-  const handlers: FeatureHandlers<FullOutputContract> = {
+  const rawHandlers: FeatureHandlers<FullOutputContract> = {
     // =========================================================================
     // 20 Phase 1 sag_* Tools
     // =========================================================================
@@ -1490,14 +1759,14 @@ export function createMemorySagService(
       }
 
       if (storeExists && effectiveScope !== "library") {
-        const snap = await stores.snapshot();
+        const snap = await getStores().snapshot();
         vaultId = snap.stores.find((s) => s.storeKey === access.storeKey)?.vaultId;
       } else if (!storeExists && context.source === "tool" && effectiveScope !== "library") {
-        const { store } = await stores.forPrincipal(access);
+        const { store } = await getStores().forPrincipal(access);
         vaultId = store.vaultId;
       }
 
-      const res = await federated.search(access, {
+      const res = await getFederated().search(access, {
         ...input,
         scope: effectiveScope,
         mode,
@@ -1555,7 +1824,7 @@ export function createMemorySagService(
       }
 
       if (scope !== "vault" && access.canReadLibrary) {
-        const files = await libraryClient.listFiles(
+        const files = await getLibraryClient().listFiles(
           { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
           access.assertCurrent,
         );
@@ -1720,7 +1989,7 @@ export function createMemorySagService(
         1,
         Math.min(FEATURE_BUDGET.maxVisualRows, Math.floor(input.limit ?? 50)),
       );
-      const { files: page, total } = await libraryClient.listFilesPage(
+      const { files: page, total } = await getLibraryClient().listFilesPage(
         {
           storeKey: access.storeKey,
           agentId: access.agentId,
@@ -1765,7 +2034,7 @@ export function createMemorySagService(
     async library_read(input, context) {
       const access = await resolveContextAccess(context, { write: false });
       requireLibraryRead(access);
-      return libraryClient.readFileWindow(
+      return getLibraryClient().readFileWindow(
         {
           fileId: input.fileId,
           startLine: input.startLine,
@@ -1783,7 +2052,7 @@ export function createMemorySagService(
     async library_attach(input, context) {
       const access = await resolveContextAccess(context, { write: true });
       requireLibraryRead(access);
-      const res = await libraryClient.uploadChunk(
+      const res = await getLibraryClient().uploadChunk(
         {
           requestId: input.requestId,
           filename: input.filename,
@@ -1809,7 +2078,7 @@ export function createMemorySagService(
         access,
         input.filePath,
       );
-      const file = await libraryClient.attachWorkspaceFile(
+      const file = await getLibraryClient().attachWorkspaceFile(
         {
           requestId: input.requestId,
           filePath: input.filePath,
@@ -1911,7 +2180,7 @@ export function createMemorySagService(
       const offset = Math.max(0, Math.floor(input.offset ?? 0));
       const maxChars = Math.max(1, Math.floor(input.maxChars ?? 3000));
       try {
-        const win = await libraryClient.readFileWindow(
+        const win = await getLibraryClient().readFileWindow(
           {
             fileId: prep.fileId,
             startLine: input.startLine ?? prep.ev.startLine ?? prep.ev.start_line ?? 1,
@@ -2268,7 +2537,7 @@ export function createMemorySagService(
         };
         try {
           const layout = useLibraryTable
-            ? await libraryClient.exploreLayout(
+            ? await getLibraryClient().exploreLayout(
                 {
                   ...request,
                   storeKey: access.storeKey,
@@ -2359,7 +2628,7 @@ export function createMemorySagService(
           library !== null &&
           (!isCluster || id.startsWith("cluster:l:"))
         ) {
-          const graph = await libraryClient.exploreExpand(
+          const graph = await getLibraryClient().exploreExpand(
             {
               id,
               depth: wantsDepth ? depth : 1,
@@ -2468,7 +2737,7 @@ export function createMemorySagService(
           }
         }
         if (library?.coldStart) {
-          const rows = await libraryClient.getExploreSummaries(
+          const rows = await getLibraryClient().getExploreSummaries(
             {
               storeKey: access.storeKey,
               agentId: access.agentId,
@@ -2605,7 +2874,7 @@ export function createMemorySagService(
           }
           const libraryInputs: ExploreNodeInput[] = [];
           if (includeLibrary && library && libraryVisibleCount > 0) {
-            const rows = await libraryClient.getExploreSummaries(
+            const rows = await getLibraryClient().getExploreSummaries(
               {
                 storeKey: access.storeKey,
                 agentId: access.agentId,
@@ -2727,7 +2996,7 @@ export function createMemorySagService(
           }
         }
         if (includeLibrary && library && libraryVisibleCount > 0) {
-          const rows = await libraryClient.getExploreSummaries(
+          const rows = await getLibraryClient().getExploreSummaries(
             {
               storeKey: access.storeKey,
               agentId: access.agentId,
@@ -2839,7 +3108,7 @@ export function createMemorySagService(
         }
       }
       if (libraryAvailable) {
-        const rows = await libraryClient.getExploreSummaries(
+        const rows = await getLibraryClient().getExploreSummaries(
           {
             storeKey: access.storeKey,
             agentId: access.agentId,
@@ -2919,7 +3188,7 @@ export function createMemorySagService(
             client.exploreEdgeSummary(pinned, input.fromId, input.toId),
           );
         } else if (fromEntry.sourceKind === "library" && libraryAvailable) {
-          edge = await libraryClient.exploreEdgeSummary(
+          edge = await getLibraryClient().exploreEdgeSummary(
             {
               fromId: input.fromId,
               toId: input.toId,
@@ -2988,7 +3257,7 @@ export function createMemorySagService(
           );
           return chunks.map(evidenceSnippet);
         }
-        const chunks = await libraryClient.exploreSnippets(
+        const chunks = await getLibraryClient().exploreSnippets(
           {
             fileId: entry.node.id,
             term,
@@ -3300,7 +3569,7 @@ export function createMemorySagService(
         if (!libraryActive) {
           return { items: [], total: 0 };
         }
-        const res = await libraryClient.listFilesPage(
+        const res = await getLibraryClient().listFilesPage(
           {
             storeKey: access.storeKey,
             agentId: access.agentId,
@@ -3626,7 +3895,7 @@ export function createMemorySagService(
 
     async stores_snapshot(_input, context) {
       await resolveContextAccess(context, { write: false });
-      const snap = await stores.snapshot();
+      const snap = await getStores().snapshot();
       return {
         initialized: snap.initialized,
         registryId: snap.registryId,
@@ -3650,12 +3919,13 @@ export function createMemorySagService(
 
     async stores_change(input, context) {
       await resolveContextAccess(context, { write: true, requireAdmin: true });
-      const res = await stores.cutover({
+      const activeStores = getStores();
+      const res = await activeStores.cutover({
         stores: input.stores,
         reason: input.reason ?? "control-ui-stores-change",
         retireUnused: input.retireUnused,
       });
-      currentConfig = stores.currentConfig;
+      currentConfig = activeStores.currentConfig;
       configureRegexMatch(currentConfig.search.matchRegex);
       return {
         cutoverId: res.cutoverId,
@@ -3675,27 +3945,28 @@ export function createMemorySagService(
 
     async stores_grant(input, context) {
       const access = await resolveContextAccess(context, { write: true, requireAdmin: true });
+      const activeStores = getStores();
       if (input.action === "remove") {
-        const res = await stores.removeGrant(input.sessionKey);
-        const grants = await stores.listGrants();
+        const res = await activeStores.removeGrant(input.sessionKey);
+        const grants = await activeStores.listGrants();
         return { ok: true, removed: res.removed, grants };
       }
       if (input.access !== "read" && input.access !== "read-write") {
         throw new Error('stores_grant action="set" requires access="read" or "read-write".');
       }
-      const grant = await stores.setGrant({
+      const grant = await activeStores.setGrant({
         sessionKey: input.sessionKey,
         access: input.access,
         grantedBy: access.activity?.connId ?? access.agentId,
         note: input.note,
       });
-      const grants = await stores.listGrants();
+      const grants = await activeStores.listGrants();
       return { ok: true, grant, grants };
     },
 
     async library_upload(input, context) {
       const access = await resolveContextAccess(context, { write: true, requireAdmin: true });
-      return libraryClient.uploadChunk(
+      return getLibraryClient().uploadChunk(
         {
           requestId: input.requestId,
           filename: input.filename,
@@ -3714,7 +3985,7 @@ export function createMemorySagService(
 
     async library_delete(input, context) {
       const access = await resolveContextAccess(context, { write: true, requireAdmin: true });
-      return libraryClient.deleteUpload(
+      return getLibraryClient().deleteUpload(
         input.fileId,
         { canReadLibrary: true },
         access.assertCurrent,
@@ -3723,7 +3994,7 @@ export function createMemorySagService(
 
     async library_rescan(input, context) {
       await resolveContextAccess(context, { write: true, requireAdmin: true });
-      return libraryClient.rescan({ rootId: input.rootId });
+      return getLibraryClient().rescan({ rootId: input.rootId });
     },
 
     async settings_snapshot(input, context) {
@@ -3823,8 +4094,9 @@ export function createMemorySagService(
       }
 
       const prevConfig = currentConfig;
+      const activeStores = getStores();
       try {
-        await stores.reconfigure({
+        await activeStores.reconfigure({
           ...(input.stores ? { stores: parsedNext.stores } : {}),
           scoring: parsedNext.scoring,
           library: parsedNext.library,
@@ -3832,7 +4104,7 @@ export function createMemorySagService(
           reason: input.reason ?? "settings-update",
         });
       } catch (err) {
-        await stores
+        await activeStores
           .reconfigure({
             stores: prevConfig.stores,
             scoring: prevConfig.scoring,
@@ -3844,7 +4116,7 @@ export function createMemorySagService(
         throw err;
       }
 
-      currentConfig = stores.currentConfig;
+      currentConfig = activeStores.currentConfig;
       configureRegexMatch(currentConfig.search.matchRegex);
       currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
 
@@ -3854,7 +4126,7 @@ export function createMemorySagService(
           const reason = rearm.error ?? "unknown scheduling error";
           // The host rejected the new schedule: put the previous configuration
           // back and re-arm it so settings_update stays atomic.
-          await stores
+          await activeStores
             .reconfigure({
               stores: prevConfig.stores,
               scoring: prevConfig.scoring,
@@ -3863,7 +4135,7 @@ export function createMemorySagService(
               reason: "settings-update-rollback",
             })
             .catch(() => {});
-          currentConfig = stores.currentConfig;
+          currentConfig = activeStores.currentConfig;
           configureRegexMatch(currentConfig.search.matchRegex);
           currentScorer = createScorer(currentConfig.scoring, api.runtime?.decisions);
           maintenance.reconfigure();
@@ -3948,7 +4220,7 @@ export function createMemorySagService(
 
       let libraryFileCount = 0;
       if (access.canReadLibrary) {
-        const files = await libraryClient.listFiles(
+        const files = await getLibraryClient().listFiles(
           { storeKey: access.storeKey, agentId: access.agentId, canReadLibrary: true },
           access.assertCurrent,
         );
@@ -3994,7 +4266,7 @@ export function createMemorySagService(
       });
 
       if (input.action === "rescan_library") {
-        const res = await libraryClient.rescan();
+        const res = await getLibraryClient().rescan();
         return {
           ok: true,
           action: input.action,
@@ -4022,7 +4294,11 @@ export function createMemorySagService(
 
       if (input.action === "reconcile_anchors") {
         const updated = await runOnStore(access, (client, pinned) =>
-          client.reconcileAnchors(pinned, libraryClient, input.recordId ? { recordId: input.recordId } : undefined),
+          client.reconcileAnchors(
+            pinned,
+            getLibraryClient(),
+            input.recordId ? { recordId: input.recordId } : undefined,
+          ),
         );
         return {
           ok: true,
@@ -4069,6 +4345,21 @@ export function createMemorySagService(
     },
   };
 
+  // Every tool and Control UI session action shares the same unified lifecycle guard
+  // and in-flight operation tracker.
+  const handlers = Object.fromEntries(
+    Object.entries(rawHandlers).map(([opName, fn]) => [
+      opName,
+      (input: unknown, context: FeatureInvocationContext) => {
+        const source = context?.source ?? "service";
+        const entrypoint = `${source}:${opName}`;
+        return runAdmittedOperation(entrypoint, () =>
+          (fn as (i: unknown, c: FeatureInvocationContext) => Promise<unknown>)(input, context),
+        );
+      },
+    ]),
+  ) as FeatureHandlers<FullOutputContract>;
+
   // The Scribes page's before/after fallback: a cheap total for one agent's Store, read without
   // scanning records. The Gateway method itself is operator.read-scoped.
   api.registerGatewayMethod?.(
@@ -4089,12 +4380,34 @@ export function createMemorySagService(
 
   // Register Memory Capability + Learn Contribution + Dual Hooks
   const memoryCapability: MemoryPluginCapability = {
-    providerRuntime: createMemorySagProviderRuntime(stores, federated),
+    providerRuntime: createMemorySagProviderRuntime(
+      activeRuntime.stores,
+      activeRuntime.federated,
+      {
+        runOperation: (entrypoint, fn) =>
+          runAdmittedOperation(entrypoint, (rt) =>
+            fn({
+              runtimeEpoch: rt.runtimeEpoch,
+              stores: rt.stores,
+              federated: rt.federated,
+            }),
+          ),
+      },
+    ),
     recallToolNames: [...RECALL_TOOL_NAMES],
     promptBuilder: (params) => {
+      if (!canServe() || !activeRuntime) {
+        logLifecycle("info", {
+          event: "reject",
+          entrypoint: "memoryCapability:promptBuilder",
+          reason: permanentlyDisposed ? "disposed" : phase,
+          actionHint: permanentlyDisposed ? "re-resolve-tool" : "retry-after-start",
+        });
+        return "";
+      }
       const ext = params as { readOnly?: boolean; canReadLibrary?: boolean };
       const grant = params.agentSessionKey
-        ? stores.getCachedGrant(params.agentSessionKey)
+        ? activeRuntime.stores.getCachedGrant(params.agentSessionKey)
         : undefined;
       return buildMemoryPrompt({
         availableTools: params.availableTools,
@@ -4121,35 +4434,227 @@ export function createMemorySagService(
     },
   });
 
-  // A replaced plugin generation can still receive prompt-build calls. Marking the
-  // lifecycle before teardown lets both hooks stand down quietly instead of
-  // throwing "… has been disposed." on every turn until the process restarts.
-  const hookLifecycle: HookLifecycle = { disposed: false };
+  // A replaced or paused plugin generation can still receive prompt-build calls.
+  // Sharing the unified lifecycle state lets both hooks stand down quietly without
+  // throwing, while resuming cleanly once a same-registration stop -> start completes.
+  const hookLifecycle: HookLifecycle = {
+    disposed: false,
+    get phase() {
+      return phase;
+    },
+    canServe,
+    getRuntimeEpoch: () => activeRuntime?.runtimeEpoch ?? runtimeEpoch,
+    onStandDown: (entrypoint, reason) => {
+      logLifecycle("info", {
+        event: "reject",
+        entrypoint,
+        reason,
+        actionHint: reason === "disposed" ? "re-resolve-tool" : "retry-after-start",
+      });
+    },
+    runOperation: (entrypoint, fn) => runAdmittedOperation(entrypoint, () => fn()),
+  };
 
-  registerMemoryIndexHook(api, stores, hookLifecycle);
-  registerRecallGateHook(api, stores, federated, () => currentScorer, hookLifecycle);
+  registerMemoryIndexHook(api, () => getStores(), hookLifecycle);
+  registerRecallGateHook(
+    api,
+    () => getStores(),
+    () => getFederated(),
+    () => currentScorer,
+    hookLifecycle,
+  );
 
-  let disposingPromise: Promise<void> | null = null;
-
-  const dispose = (): Promise<void> => {
-    if (disposingPromise) {
-      return disposingPromise;
+  const drainInFlightOperations = async (): Promise<void> => {
+    if (inFlightOperations.size === 0) {
+      return;
     }
-    disposingPromise = (async () => {
-      // First statement, before any await: even if a later caller receives the
-      // same in-flight promise, hooks from this generation are already silent.
-      hookLifecycle.disposed = true;
-      // Stop forwarding before teardown so shutdown-time worker notifications do
-      // not attempt emits against a stopped feature-events service.
+    const deadline = Date.now() + IN_FLIGHT_DRAIN_TIMEOUT_MS;
+    while (inFlightOperations.size > 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const snapshot = [...inFlightOperations];
+      await Promise.race([
+        Promise.allSettled(snapshot),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+          timer.unref?.();
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      });
+    }
+  };
+
+  const teardownActiveRuntime = async (): Promise<void> => {
+    await drainInFlightOperations();
+    await maintenance.stop();
+    const rt = activeRuntime;
+    activeRuntime = null;
+    if (rt) {
+      rt.disposed = true;
+      rt.storesUnsub();
+      await rt.stores.dispose();
+    }
+  };
+
+  const stopService = (): Promise<void> => {
+    if (permanentlyDisposed) {
+      return disposingPromise ?? Promise.resolve();
+    }
+    let handedOffToDispose = false;
+    const run = transitionTail.then(async () => {
+      if (permanentlyDisposed) {
+        // Yield immediately without awaiting disposingPromise inside transitionTail:
+        // dispose() awaits transitionTail before teardown, so awaiting disposingPromise
+        // here would create a cycle. The outer caller awaits disposingPromise once run settles.
+        handedOffToDispose = true;
+        return;
+      }
+      if (phase === "stopped" && activeRuntime === null) {
+        return;
+      }
+      const fromPhase = phase;
+      setPhase("stopping");
       eventsReady = false;
-      eventsDisposed = true;
       if (queuedChangeEvents.length > 0) {
         droppedChangeEvents += queuedChangeEvents.length;
         queuedChangeEvents = [];
       }
-      await maintenance.stop();
-      storesUnsub();
-      await stores.dispose();
+      clearPendingBackgroundTimers();
+      logLifecycle("info", {
+        event: "stop",
+        fromPhase,
+        entrypoint: "service:stop",
+      });
+
+      await teardownActiveRuntime();
+
+      if (!permanentlyDisposed) {
+        setPhase("stopped");
+      }
+    });
+    transitionTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run.then(() =>
+      handedOffToDispose && disposingPromise ? disposingPromise : undefined,
+    );
+  };
+
+  const startService = (ctx?: {
+    scheduler?: PluginServiceSchedulerV1;
+    [key: string]: unknown;
+  }): Promise<void> => {
+    const nextGen = extractHostGeneration(ctx);
+    if (nextGen) {
+      hostGeneration = nextGen;
+    }
+    if (permanentlyDisposed) {
+      return Promise.reject(
+        createLifecycleRejection("service:start", { reason: "start_after_dispose" }),
+      );
+    }
+    const run = transitionTail.then(async () => {
+      if (permanentlyDisposed) {
+        throw createLifecycleRejection("service:start", { reason: "start_after_dispose" });
+      }
+      const fromPhase = phase;
+      if (phase === "running" && activeRuntime) {
+        maintenance.start(ctx?.scheduler);
+        logLifecycle("info", {
+          event: "start",
+          fromPhase,
+          entrypoint: "service:start",
+          reason: "already-running-rebind",
+        });
+        return;
+      }
+
+      setPhase("starting");
+      let rebuiltThisStart = false;
+      try {
+        if (!activeRuntime) {
+          activeRuntime = createRuntimeBundle();
+          lastRuntime = activeRuntime;
+          rebuiltThisStart = true;
+        }
+        maintenance.start(ctx?.scheduler);
+        if (permanentlyDisposed) {
+          return;
+        }
+        // The host registers its feature-events service before calling setup()
+        // and starts plugin services in registration order, so the emitter is
+        // ready by the time our own start() settles.
+        hasStartedOnce = true;
+        eventsDisposed = false;
+        eventsReady = true;
+        setPhase("running");
+        flushQueuedChangeEvents();
+        logLifecycle("info", {
+          event: "start",
+          fromPhase,
+          entrypoint: "service:start",
+        });
+      } catch (err) {
+        eventsReady = false;
+        await maintenance.stop().catch(() => {});
+        if (rebuiltThisStart && activeRuntime) {
+          const failedRt = activeRuntime;
+          activeRuntime = null;
+          failedRt.disposed = true;
+          failedRt.storesUnsub();
+          await failedRt.stores.dispose().catch(() => {});
+        }
+        if (!permanentlyDisposed) {
+          setPhase("stopped");
+        }
+        throw err;
+      }
+    });
+    transitionTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const dispose = (entrypoint = "service:dispose"): Promise<void> => {
+    if (disposingPromise) {
+      return disposingPromise;
+    }
+    // First statements, before any await: even if a later caller receives the
+    // same in-flight promise, hooks from this generation are already silent and
+    // new tool/provider/action calls are immediately rejected.
+    const fromPhase = phase;
+    permanentlyDisposed = true;
+    hookLifecycle.disposed = true;
+    setPhase("disposing");
+    // Stop forwarding before teardown so shutdown-time worker notifications do
+    // not attempt emits against a stopped feature-events service.
+    eventsReady = false;
+    eventsDisposed = true;
+    if (queuedChangeEvents.length > 0) {
+      droppedChangeEvents += queuedChangeEvents.length;
+      queuedChangeEvents = [];
+    }
+    clearPendingBackgroundTimers();
+    logLifecycle("info", {
+      event: "dispose",
+      fromPhase,
+      entrypoint,
+    });
+
+    const pendingTransition = transitionTail;
+    disposingPromise = (async () => {
+      await pendingTransition.catch(() => {});
+      await teardownActiveRuntime();
+      setPhase("disposed");
     })();
     return disposingPromise;
   };
@@ -4157,26 +4662,26 @@ export function createMemorySagService(
   api.registerService?.({
     apiVersion: 2,
     id: SERVICE_ID,
-    async start(ctx) {
-      maintenance.start(ctx?.scheduler);
-      // The host registers its feature-events service before calling setup()
-      // and starts plugin services in registration order, so the emitter is
-      // ready by the time our own start() settles.
-      eventsDisposed = false;
-      eventsReady = true;
-      flushQueuedChangeEvents();
+    start(ctx) {
+      return startService(ctx as { scheduler?: PluginServiceSchedulerV1; [key: string]: unknown });
     },
     stop() {
-      return dispose();
+      return stopService();
     },
   });
 
-  api.lifecycle?.onDispose?.(() => dispose());
+  api.lifecycle?.onDispose?.(() => dispose("lifecycle:onDispose"));
 
   return {
-    stores,
-    libraryClient,
-    federated,
+    get stores() {
+      return activeRuntime?.stores ?? lastRuntime.stores;
+    },
+    get libraryClient() {
+      return activeRuntime?.libraryClient ?? lastRuntime.libraryClient;
+    },
+    get federated() {
+      return activeRuntime?.federated ?? lastRuntime.federated;
+    },
     handlers,
     getScorer: () => currentScorer,
     getConfig: () => currentConfig,
@@ -4186,6 +4691,16 @@ export function createMemorySagService(
       emitted: emittedChangeEvents,
       dropped: droppedChangeEvents,
     }),
-    dispose,
+    getLifecycleState: () => ({
+      instanceId,
+      serviceId: SERVICE_ID,
+      phase,
+      runtimeEpoch: activeRuntime?.runtimeEpoch ?? runtimeEpoch,
+      disposed: permanentlyDisposed,
+      transitionAt,
+      ...(hostGeneration ? { hostGeneration } : {}),
+      inFlightOperations: inFlightOperations.size,
+    }),
+    dispose: () => dispose("service:dispose"),
   };
 }

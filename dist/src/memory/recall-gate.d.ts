@@ -51,5 +51,5 @@ export declare function evaluateRecallGateTurn(params: EvaluateRecallGateParams)
  * Register Hook #2 (`before_prompt_build`) for optional per-turn Recall Gate (`off` by default,
  * `includeLibrary: false` by default, single-turn `fast` BM25 + `Scorer`, never multi-hop).
  */
-export declare function registerRecallGateHook(api: OpenClawPluginApi, stores: Stores, federated: FederatedSearchEngine, scorerOrGetter: Scorer | (() => Scorer), life?: HookLifecycle): void;
+export declare function registerRecallGateHook(api: OpenClawPluginApi, storesOrGetter: Stores | (() => Stores), federatedOrGetter: FederatedSearchEngine | (() => FederatedSearchEngine), scorerOrGetter: Scorer | (() => Scorer), life?: HookLifecycle): void;
 //# sourceMappingURL=recall-gate.d.ts.map

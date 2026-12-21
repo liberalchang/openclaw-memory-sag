@@ -9,6 +9,7 @@ import type { ExploreLayoutPayload } from "./explore/layout.js";
 import type { EvidenceAnchorRow } from "./evidence/anchor.js";
 import { LibraryClient } from "./library/client.js";
 import type { LibraryExploreOverview } from "./library/storage.js";
+import { type LifecycleSnapshot } from "./lifecycle.js";
 import { FederatedSearchEngine } from "./retrieval/federated.js";
 import { type Scorer } from "./retrieval/scorer.js";
 import { Stores } from "./stores/stores.js";
@@ -36,6 +37,7 @@ export type MemorySagService = {
     getScorer: () => Scorer;
     getConfig: () => MemorySagConfig;
     getChangeEventStats: () => ChangeEventDeliveryStats;
+    getLifecycleState: () => LifecycleSnapshot;
     dispose: () => Promise<void>;
 };
 /**

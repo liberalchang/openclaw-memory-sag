@@ -18,5 +18,6 @@ declare const memorySagPlugin: {
 export { contract } from "./contract.js";
 export { browserContract, type FullOutputContract } from "./browser-contract.js";
 export { createMemorySagService, type CreateMemorySagServiceOptions, type MemorySagService, } from "./service.js";
+export { isMemorySagLifecycleError, MemorySagLifecycleError, type LifecycleSnapshot, type MemorySagLifecycleErrorCode, } from "./lifecycle.js";
 export default memorySagPlugin;
 //# sourceMappingURL=index.d.ts.map

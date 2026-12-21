@@ -1,2 +1,2 @@
-export { default, contract, browserContract, createMemorySagService, } from "./src/index.js";
+export { default, contract, browserContract, createMemorySagService, isMemorySagLifecycleError, MemorySagLifecycleError, } from "./src/index.js";
 //# sourceMappingURL=index.js.map

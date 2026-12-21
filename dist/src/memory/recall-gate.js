@@ -1,6 +1,7 @@
 import { resolveFeaturePrincipal } from "../access.js";
 import { truncateUtf16Safe } from "../host-compat/text.js";
-import { isDisposedError } from "./hook-lifecycle.js";
+import { checkHookLifecycle, isDisposedError, } from "./hook-lifecycle.js";
+import { isMemorySagLifecycleError } from "../lifecycle.js";
 const DEFAULT_MEDIUM_THRESHOLD = 0.45;
 const DEFAULT_EXCERPTS = 4;
 const DEFAULT_EXCERPT_CHARS = 1000;
@@ -212,12 +213,16 @@ function extractUserMessage(event) {
  * Register Hook #2 (`before_prompt_build`) for optional per-turn Recall Gate (`off` by default,
  * `includeLibrary: false` by default, single-turn `fast` BM25 + `Scorer`, never multi-hop).
  */
-export function registerRecallGateHook(api, stores, federated, scorerOrGetter, life) {
+export function registerRecallGateHook(api, storesOrGetter, federatedOrGetter, scorerOrGetter, life) {
     if (typeof api.on !== "function") {
         return;
     }
+    const resolveStores = typeof storesOrGetter === "function" ? storesOrGetter : () => storesOrGetter;
+    const resolveFederated = typeof federatedOrGetter === "function" ? federatedOrGetter : () => federatedOrGetter;
     const getScorer = typeof scorerOrGetter === "function" ? scorerOrGetter : () => scorerOrGetter;
     const handleBeforePromptBuild = async (rawEvent, rawCtx) => {
+        const stores = resolveStores();
+        const federated = resolveFederated();
         const policy = stores.currentConfig.recallGate;
         if (policy.mode === "off") {
             return undefined;
@@ -321,14 +326,19 @@ export function registerRecallGateHook(api, stores, federated, scorerOrGetter, l
         return res.injectedText ? { prependContext: res.injectedText } : undefined;
     };
     api.on("before_prompt_build", async (rawEvent, rawCtx) => {
-        if (life?.disposed === true) {
+        const lifecycleCheck = checkHookLifecycle(life);
+        if (!lifecycleCheck.active) {
+            life?.onStandDown?.("hook:recall_gate", lifecycleCheck.reason);
             return undefined;
         }
         try {
-            return await handleBeforePromptBuild(rawEvent, rawCtx);
+            const execute = () => handleBeforePromptBuild(rawEvent, rawCtx);
+            return life?.runOperation
+                ? await life.runOperation("hook:recall_gate", execute)
+                : await execute();
         }
         catch (err) {
-            if (isDisposedError(err)) {
+            if (isMemorySagLifecycleError(err) || isDisposedError(err)) {
                 return undefined;
             }
             throw err;

@@ -5,7 +5,12 @@ import { truncateUtf16Safe } from "../host-compat/text.js";
 import type { LibraryClient } from "../library/client.js";
 import type { StorageClient } from "../storage/client.js";
 import type { Stores } from "../stores/stores.js";
-import { isDisposedError, type HookLifecycle } from "./hook-lifecycle.js";
+import {
+  checkHookLifecycle,
+  isDisposedError,
+  type HookLifecycle,
+} from "./hook-lifecycle.js";
+import { isMemorySagLifecycleError } from "../lifecycle.js";
 
 const INDEX_CACHE_CAPACITY = 512;
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
@@ -342,17 +347,22 @@ async function buildLiveIndexData(
  */
 export function registerMemoryIndexHook(
   api: OpenClawPluginApi,
-  stores: Stores,
+  storesOrGetter: Stores | (() => Stores),
   life?: HookLifecycle,
 ): void {
   if (typeof api.on !== "function") {
     return;
   }
 
+  const resolveStores =
+    typeof storesOrGetter === "function" ? storesOrGetter : () => storesOrGetter;
+
   const sessionAsOfCache = new LruCache<string, string>(INDEX_CACHE_CAPACITY);
-  const indexContentCache = new LruCache<string, string>(INDEX_CACHE_CAPACITY);
+  let indexContentCache = new LruCache<string, string>(INDEX_CACHE_CAPACITY);
+  let lastRuntimeEpoch: number | undefined;
 
   const handleBeforePromptBuild = async (rawEvent: unknown, rawCtx?: unknown) => {
+    const stores = resolveStores();
     const event = (rawEvent && typeof rawEvent === "object" ? rawEvent : {}) as Record<
       string,
       unknown
@@ -453,13 +463,23 @@ export function registerMemoryIndexHook(
   };
 
   api.on("before_prompt_build", async (rawEvent: unknown, rawCtx?: unknown) => {
-    if (life?.disposed === true) {
+    const lifecycleCheck = checkHookLifecycle(life);
+    if (!lifecycleCheck.active) {
+      life?.onStandDown?.("hook:memory_index", lifecycleCheck.reason);
       return undefined;
     }
+    const epoch = life?.getRuntimeEpoch?.();
+    if (epoch !== undefined && epoch !== lastRuntimeEpoch) {
+      indexContentCache = new LruCache<string, string>(INDEX_CACHE_CAPACITY);
+      lastRuntimeEpoch = epoch;
+    }
     try {
-      return await handleBeforePromptBuild(rawEvent, rawCtx);
+      const execute = () => handleBeforePromptBuild(rawEvent, rawCtx);
+      return life?.runOperation
+        ? await life.runOperation("hook:memory_index", execute)
+        : await execute();
     } catch (err) {
-      if (isDisposedError(err)) {
+      if (isMemorySagLifecycleError(err) || isDisposedError(err)) {
         return undefined;
       }
       throw err;
