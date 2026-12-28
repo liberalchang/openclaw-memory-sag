@@ -2,7 +2,7 @@
 
 **Evidence-backed structured memory for OpenClaw** — 中文优先、可溯源、可回滚。
 
-[![version](https://img.shields.io/badge/version-0.3.13-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-0.3.14-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/LICENSE)
 [![tests](https://img.shields.io/badge/tests-744%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
 [![openclaw](https://img.shields.io/badge/OpenClaw-%3E%3D%202026.12.1-6f42c1)](https://github.com/openclaw/openclaw)
@@ -168,9 +168,9 @@ openclaw plugins list | grep memory-sag
 
 ## 版本演进与验证状态
 
-当前版本 `0.3.13`，核心链路已在真实 OpenClaw 环境中完成验证并稳定运行：
+当前版本 `0.3.14`，核心链路已在真实 OpenClaw 环境中完成验证并稳定运行：
 
-- **OpenClaw 2026.12.x SDK 适配**：`MemoryPluginCapability` 类型迁至 `openclaw/plugin-sdk/core`（移除待退役的 `memory-host-core` 引用）；状态目录优先读取 `api.runtime.state.resolveStateDir()`；`before_prompt_build` 适配只读冻结事件与 `currentUserMessage`；`toolPluginMetadataSymbol` 回退符号与宿主对齐。
+- **0.3.14（OpenClaw 2026.12.x SDK 适配）**：`MemoryPluginCapability` 类型迁至 `openclaw/plugin-sdk/core`（移除待退役的 `memory-host-core` 引用）；状态目录优先读取 `api.runtime.state.resolveStateDir()`；`before_prompt_build` 适配只读冻结事件与 `currentUserMessage`；`toolPluginMetadataSymbol` 回退符号与宿主对齐；移除文档早期 beta 说明。
 - **0.3.11–0.3.13**：分离服务停止与永久销毁（停止后重启自动重建运行时、消除并发销毁死锁、换调度器自动取消旧维护任务）；失败后的抄写员支持直接重试而不重建调度（修复调度转为二次确认的次级操作）。
 - **0.3.6–0.3.8**：召回内容增加不可信边界；钩子在插件代际释放后静默退场，不再产生 disposed 异常。
 - **0.3.3–0.3.5**：修复工具回执 `undefined` 字段、XLSX 列引用与稀疏行上限、Library 词表 ACL 越权。
