@@ -193,6 +193,9 @@ export async function evaluateRecallGateTurn(params) {
     };
 }
 function extractUserMessage(event) {
+    if (typeof event.currentUserMessage === "string" && event.currentUserMessage.trim()) {
+        return event.currentUserMessage.trim();
+    }
     if (typeof event.prompt === "string" && event.prompt.trim()) {
         return event.prompt.trim();
     }

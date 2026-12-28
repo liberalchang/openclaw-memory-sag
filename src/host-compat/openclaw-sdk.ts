@@ -47,7 +47,8 @@ const hostRouting = tryRequireSdk<typeof import("openclaw/plugin-sdk/routing")>(
 );
 
 export const toolPluginMetadataSymbol: symbol =
-  hostToolPlugin?.toolPluginMetadataSymbol ?? Symbol.for("openclaw.toolPluginMetadata");
+  hostToolPlugin?.toolPluginMetadataSymbol ??
+  Symbol.for("openclaw.plugin-sdk.tool-plugin.metadata");
 
 /** Wrap plugin entry metadata, delegating to OpenClaw SDK when present. */
 export function definePluginEntry<T extends PluginEntryDefinition>(entry: T): T {

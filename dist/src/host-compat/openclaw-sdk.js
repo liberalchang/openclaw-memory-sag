@@ -19,7 +19,8 @@ const hostFeatureContract = tryRequireSdk("openclaw/plugin-sdk/feature-contract"
 const hostToolPlugin = tryRequireSdk("openclaw/plugin-sdk/tool-plugin");
 const hostResourceProfile = tryRequireSdk("openclaw/plugin-sdk/resource-profile");
 const hostRouting = tryRequireSdk("openclaw/plugin-sdk/routing");
-export const toolPluginMetadataSymbol = hostToolPlugin?.toolPluginMetadataSymbol ?? Symbol.for("openclaw.toolPluginMetadata");
+export const toolPluginMetadataSymbol = hostToolPlugin?.toolPluginMetadataSymbol ??
+    Symbol.for("openclaw.plugin-sdk.tool-plugin.metadata");
 /** Wrap plugin entry metadata, delegating to OpenClaw SDK when present. */
 export function definePluginEntry(entry) {
     if (typeof hostPluginEntry?.definePluginEntry === "function") {

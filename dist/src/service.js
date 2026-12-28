@@ -52,6 +52,10 @@ const IN_FLIGHT_DRAIN_TIMEOUT_MS = 3_000;
  */
 const STARTUP_CHANGE_QUEUE_LIMIT = 64;
 function resolveStateDir(api) {
+    const fromStateResolver = api.runtime?.state?.resolveStateDir?.()?.trim();
+    if (fromStateResolver) {
+        return fromStateResolver;
+    }
     const fromApi = api.runtime?.stateDir?.trim();
     if (fromApi) {
         return fromApi;

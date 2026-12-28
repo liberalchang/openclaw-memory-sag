@@ -1,4 +1,4 @@
-import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import type { MemoryPluginCapability } from "openclaw/plugin-sdk/core";
 import type { FederatedSearchEngine } from "../retrieval/federated.js";
 import type { Stores } from "../stores/stores.js";
 export type ProviderRuntimeBundle = {

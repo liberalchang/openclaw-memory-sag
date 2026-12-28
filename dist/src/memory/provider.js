@@ -26,7 +26,7 @@ function buildAnchorCitations(anchors) {
     }));
 }
 /**
- * Create the OpenClaw `memory-host-core` `providerRuntime` backed by `Stores` and
+ * Create the OpenClaw memory `providerRuntime` backed by `Stores` and
  * `FederatedSearchEngine`. Uses `fast` BM25 search (`automaticRecall: { eligible: false }`),
  * enforces `pinPrincipal` revocation, supports 1-based line `get()` (<= 200 lines) with
  * 5-state anchor citations, and leaks zero content for `purpose: "status"`.

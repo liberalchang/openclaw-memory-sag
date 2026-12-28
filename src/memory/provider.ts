@@ -1,4 +1,4 @@
-import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import type { MemoryPluginCapability } from "openclaw/plugin-sdk/core";
 import { AccessDeniedError, resolveMemoryPrincipal, resolveStatusPrincipal, type VaultAccess } from "../access.js";
 import { PLUGIN_ID } from "../config/defaults.js";
 import type { EvidenceAnchorRow } from "../evidence/anchor.js";
@@ -40,7 +40,7 @@ function buildAnchorCitations(anchors: readonly EvidenceAnchorRow[]) {
 }
 
 /**
- * Create the OpenClaw `memory-host-core` `providerRuntime` backed by `Stores` and
+ * Create the OpenClaw memory `providerRuntime` backed by `Stores` and
  * `FederatedSearchEngine`. Uses `fast` BM25 search (`automaticRecall: { eligible: false }`),
  * enforces `pinPrincipal` revocation, supports 1-based line `get()` (<= 200 lines) with
  * 5-state anchor citations, and leaks zero content for `purpose: "status"`.

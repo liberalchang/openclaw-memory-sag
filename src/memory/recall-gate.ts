@@ -278,6 +278,9 @@ export async function evaluateRecallGateTurn(
 }
 
 function extractUserMessage(event: Record<string, unknown>): string {
+  if (typeof event.currentUserMessage === "string" && event.currentUserMessage.trim()) {
+    return event.currentUserMessage.trim();
+  }
   if (typeof event.prompt === "string" && event.prompt.trim()) {
     return event.prompt.trim();
   }

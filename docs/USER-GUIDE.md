@@ -3,7 +3,7 @@
 > 面向使用者：怎么装、它内部怎么运作、每个功能怎么用。
 > 面向开发者的实现细节见 [README.md](../README.md) 与 [docs/ROADMAP.md](ROADMAP.md)。
 
-- 插件 ID：memory-sag　版本：0.2.9
+- 插件 ID：memory-sag　版本：0.3.13
 - 依赖：OpenClaw ≥ 2026.12.1，Node ≥ 22
 - 平台：macOS / Linux / Windows，无原生编译依赖（node:sqlite + WASM jieba）
 
@@ -147,7 +147,7 @@ openclaw plugins disable memory-sag
 - 两条来源：**上传**（≤ 48 KiB 分片）与**挂载目录**（mountedRoots，只读）。
 - 挂载目录受严格保护：realpath 校验、禁止指向文件系统根 / 家目录 / 系统目录 / 状态目录，越界直接拒绝。
 - 上传文件解析为纯文本再切块（默认 512 字 / 重叠 80 字）进索引；原件留在 uploads/。
-- **OCR 目前是预留位**：0.2.1 只做配置与连通性校验，扫描版 PDF 不会被识别，请先自行转文本。
+- **OCR 目前是预留位**：当前版本只做配置与连通性校验，扫描版 PDF 不会被识别，请先自行转文本。
 
 ### 3.5 检索：SAG2 三种模式
 
@@ -387,7 +387,7 @@ Agent 会落成 Claim 并挂证据；之后搜型号能带出处返回。
 
 明确不做或还没做的，避免误期待：
 
-- **OCR / VLM 扫描件识别**：配置项存在，但 0.2.1 无实现。
+- **OCR / VLM 扫描件识别**：配置项存在，当前版本暂未实现。
 - **在线源抄写员**（Notion / GitHub / RSS）：界面占位，依赖缺失时显示不可用。
 - **Document Fold 分层阅读**、完整 22 语言 i18n：Phase 3。
 - **多用户权限体系**：目前是「本机使用者 + Agent」两级，没有跨人 ACL。

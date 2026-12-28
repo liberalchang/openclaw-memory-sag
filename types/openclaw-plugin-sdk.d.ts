@@ -69,6 +69,10 @@ declare module "openclaw/plugin-sdk/plugin-entry" {
     runtimeSource?: string;
     logger?: OpenClawPluginLogger;
     runtime?: {
+      state?: {
+        resolveStateDir?: () => string;
+        [key: string]: unknown;
+      };
       stateDir?: string;
       decisions?: DecisionRuntimeV2;
       agent?: {
@@ -392,7 +396,7 @@ declare module "openclaw/plugin-sdk/routing" {
   export function normalizeAgentId(agentId: string): string;
 }
 
-declare module "openclaw/plugin-sdk/memory-host-core" {
+declare module "openclaw/plugin-sdk/core" {
   export type MemoryPluginCapability = {
     providerRuntime?: {
       open: (input: {

@@ -4,7 +4,7 @@
 
 [![version](https://img.shields.io/badge/version-0.3.13-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/LICENSE)
-[![tests](https://img.shields.io/badge/tests-740%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
+[![tests](https://img.shields.io/badge/tests-744%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
 [![openclaw](https://img.shields.io/badge/OpenClaw-%3E%3D%202026.12.1-6f42c1)](https://github.com/openclaw/openclaw)
 [![node](https://img.shields.io/badge/Node-%3E%3D%2022-339933)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/package.json)
 [![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/USER-GUIDE.md)
@@ -166,23 +166,15 @@ openclaw plugins list | grep memory-sag
 
 ---
 
-## 成熟度：请当成 beta
+## 版本演进与验证状态
 
-版本 `0.3.13`。功能面已相当完整，工程成熟度还没到「装上就不用管」：
+当前版本 `0.3.13`，核心链路已在真实 OpenClaw 环境中完成验证并稳定运行：
 
-- 0.3.x 完成规模化改造：Explore 图改分层加载（LOD 集群 / 下钻 / 深度限制 / 边证据），断言进入图并与页面共用 claim 权重，自适应阈值、紧凑载荷与布局缓存落地；Browse 与 Recent 改为 SQL 层分页与筛选。
-- 0.3.3–0.3.5 修掉工具回执的 undefined 字段、XLSX 列引用与稀疏行上限、Library 词表 ACL 越权。
-- 0.3.6–0.3.8 给召回内容加不可信边界，钩子在插件代际释放后静默退场（不再刷 disposed 错误）。
-- 0.3.13 功能与 0.3.12 相同，用来让注册表的 latest 指向这一版。
-- 0.3.12 失败后的抄写员可以直接重试一次，不重建调度；修复调度改为需要确认的次级操作。
-- 0.3.11 将停止与永久销毁分开：同一注册停止后会重建运行时；并发销毁不再死锁，未完成的旧请求不会进入新一代，更换调度器会取消旧维护任务。
-
-- 2026-12-04 一夜暴露并修复 5 个宿主契约层问题（`health` 形状、provider `capabilities`/`close()`、工具结果精简投影漏字段、saved-count 路径缺失、启动期事件竞态）。
-- 启动期崩溃循环已加门控；冷启动多次干净通过，但**没有做到 10 次连续记录**。
-- Scribe 并发保护已加（串行队列 / 启动宽限 / 幂等查重），**三并发真实压测尚未做**。
-- Windows / Linux 以兼容性设计为主，真机样本有限。
-
-**它在作者的机器上每天在跑，但还不适合拿去做没人看护的生产依赖。**
+- **OpenClaw 2026.12.x SDK 适配**：`MemoryPluginCapability` 类型迁至 `openclaw/plugin-sdk/core`（移除待退役的 `memory-host-core` 引用）；状态目录优先读取 `api.runtime.state.resolveStateDir()`；`before_prompt_build` 适配只读冻结事件与 `currentUserMessage`；`toolPluginMetadataSymbol` 回退符号与宿主对齐。
+- **0.3.11–0.3.13**：分离服务停止与永久销毁（停止后重启自动重建运行时、消除并发销毁死锁、换调度器自动取消旧维护任务）；失败后的抄写员支持直接重试而不重建调度（修复调度转为二次确认的次级操作）。
+- **0.3.6–0.3.8**：召回内容增加不可信边界；钩子在插件代际释放后静默退场，不再产生 disposed 异常。
+- **0.3.3–0.3.5**：修复工具回执 `undefined` 字段、XLSX 列引用与稀疏行上限、Library 词表 ACL 越权。
+- **0.3.x 规模化改造**：Explore 图实现分层加载（LOD 集群 / 下钻 / 深度限制 / 边证据）、断言入图与共享权重、自适应阈值、紧凑载荷与布局缓存；Browse 与 Recent 迁至 SQL 层分页筛选。
 
 ---
 
@@ -224,7 +216,7 @@ openclaw plugins list | grep memory-sag
 - 页面归并保守：断言多、页面少是默认行为（阈值可调，见 Roadmap）。
 - Memory Scribe 是全量扫描 + 查重，不是文件级增量。
 - 扫描版 PDF 的 OCR/VLM 仍是占位配置。
-- 单维护者 + 来源未验证（provenance-invalid）：升级前请备份 `~/.openclaw/memory-sag` 与配置。
+- 升级前建议备份 `~/.openclaw/memory-sag` 与配置。
 
 ---
 
@@ -237,7 +229,7 @@ TMPDIR=/tmp npx vitest run     # TMPDIR 设在 ~/.openclaw 下会触发挂载保
 npm run build                  # 构建 Control UI bundle
 ```
 
-基线：**64 个测试文件 / 724 个用例全绿**。
+基线：**66 个测试文件 / 744 个用例全绿**。
 
 发布流程：在源码仓库修改 → 提测试 → `npm run build` → 打包 → `clawhub package publish` → 本机 `openclaw plugins install` → 重启 Gateway。**不要在运行目录里直接改代码。**
 

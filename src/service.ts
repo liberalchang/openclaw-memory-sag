@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import type { MemoryPluginCapability } from "openclaw/plugin-sdk/core";
 import type { FeatureEventEmitter, FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -160,6 +160,10 @@ export type MemorySagService = {
 };
 
 function resolveStateDir(api: OpenClawPluginApi): string {
+  const fromStateResolver = api.runtime?.state?.resolveStateDir?.()?.trim();
+  if (fromStateResolver) {
+    return fromStateResolver;
+  }
   const fromApi = api.runtime?.stateDir?.trim();
   if (fromApi) {
     return fromApi;
