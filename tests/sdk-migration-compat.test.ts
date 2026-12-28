@@ -174,8 +174,9 @@ describe("OpenClaw Plugin SDK migration compatibility", () => {
     });
 
     const results = await Promise.all(hooks.map((fn) => fn(frozenEvent, frozenCtx)));
+    expect(results[0]).not.toHaveProperty("prependSystemContext");
     expect(results[0]).toMatchObject({
-      prependSystemContext: expect.stringContaining("Frozen Prompt Hook Note"),
+      prependContext: expect.stringContaining("Frozen Prompt Hook Note"),
     });
     expect(results[1]).toMatchObject({
       prependContext: expect.stringContaining("AlphaProtocol"),

@@ -406,9 +406,10 @@ describe("service stop/start reload on same registration (P0–P2)", () => {
         ],
       };
       const indexHookRes = (await promptHooks[0]!.handler(hookEvent, OWNER_TOOL_CTX)) as
-        | { prependSystemContext?: string }
+        | { prependContext?: string; prependSystemContext?: string }
         | undefined;
-      expect(indexHookRes?.prependSystemContext).toContain("AGV Safety Stop Calibration");
+      expect(indexHookRes?.prependSystemContext).toBeUndefined();
+      expect(indexHookRes?.prependContext).toContain("AGV Safety Stop Calibration");
 
       // Ungranted conversation session gets no private index from index hook.
       const ungrantedIndexRes = await promptHooks[0]!.handler(hookEvent, EXTERNAL_UNGRANTED_CTX);

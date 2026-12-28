@@ -182,9 +182,12 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
       const turn1 = (await indexHook!.handler(
         { messages: [{ role: "user", content: "hi", createdAt: sessionAsOf }] },
         { agentId: "main", sessionKey: "priv:1", memoryAudience: { kind: "owner-private" } },
-      )) as { prependSystemContext?: string } | undefined;
-      expect(turn1?.prependSystemContext).toContain("## Knowledge & Library Index");
-      expect(turn1?.prependSystemContext).toContain("激光雷达校准");
+      )) as { prependContext?: string; prependSystemContext?: string } | undefined;
+      expect(turn1?.prependSystemContext).toBeUndefined();
+      expect(turn1?.prependContext).toContain("## Knowledge & Library Index");
+      expect(turn1?.prependContext).toContain('<memory_index trust="untrusted">');
+      expect(turn1?.prependContext).toContain("激光雷达校准");
+      expect(turn1?.prependContext?.endsWith("</memory_index>")).toBe(true);
 
       // Add another page in the same store; same session must keep byte-identical cached index prefix
       await host.savePage(priv.access, {
@@ -201,8 +204,9 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
           ],
         },
         { agentId: "main", sessionKey: "priv:1", memoryAudience: { kind: "owner-private" } },
-      )) as { prependSystemContext?: string } | undefined;
-      expect(turn2?.prependSystemContext).toBe(turn1?.prependSystemContext);
+      )) as { prependContext?: string; prependSystemContext?: string } | undefined;
+      expect(turn2?.prependSystemContext).toBeUndefined();
+      expect(turn2?.prependContext).toBe(turn1?.prependContext);
 
       // Ungranted conversation must NOT receive owner-private index
       const convOut = (await indexHook!.handler(
@@ -212,8 +216,9 @@ describe("Memory provider, KV-cache index hook, and Recall Gate", () => {
           sessionKey: "tg:group:1",
           memoryAudience: { kind: "conversation", sessionId: "conv-1", sessionKey: "tg:group:1" },
         },
-      )) as { prependSystemContext?: string } | undefined;
+      )) as { prependContext?: string; prependSystemContext?: string } | undefined;
       expect(convOut?.prependSystemContext).toBeUndefined();
+      expect(convOut?.prependContext).toBeUndefined();
     } finally {
       await stores.dispose();
       rmSync(dir, { recursive: true, force: true });

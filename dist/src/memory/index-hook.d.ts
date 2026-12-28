@@ -30,8 +30,9 @@ export type BuildIndexInput = {
     maxChars?: number;
 };
 /**
- * Sanitize untrusted page titles, aliases, claims, and mount labels against prompt injection,
- * returning `null` if the string contains adversarial instruction override patterns.
+ * Defense-in-depth sanitization for untrusted page titles, aliases, claims, and mount labels.
+ * The primary trust boundary is returning the index through `prependContext` wrapped in an
+ * explicit `<memory_index trust="untrusted">` data block rather than system context.
  */
 export declare function sanitizeIndexLabel(raw: string): string | null;
 /**
