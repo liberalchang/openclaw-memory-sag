@@ -2,9 +2,9 @@
 
 **Evidence-backed structured memory for OpenClaw** — 中文优先、可溯源、可回滚。
 
-[![version](https://img.shields.io/badge/version-0.3.14-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-0.3.15-blue)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/ROADMAP.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/LICENSE)
-[![tests](https://img.shields.io/badge/tests-744%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
+[![tests](https://img.shields.io/badge/tests-748%20passing-brightgreen)](https://github.com/liberalchang/openclaw-memory-sag/tree/main/tests)
 [![openclaw](https://img.shields.io/badge/OpenClaw-%3E%3D%202026.12.1-6f42c1)](https://github.com/openclaw/openclaw)
 [![node](https://img.shields.io/badge/Node-%3E%3D%2022-339933)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/package.json)
 [![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](https://github.com/liberalchang/openclaw-memory-sag/blob/main/docs/USER-GUIDE.md)
@@ -168,8 +168,9 @@ openclaw plugins list | grep memory-sag
 
 ## 版本演进与验证状态
 
-当前版本 `0.3.14`，核心链路已在真实 OpenClaw 环境中完成验证并稳定运行：
+当前版本 `0.3.15`，核心链路已在真实 OpenClaw 环境中完成验证并稳定运行：
 
+- **0.3.15（安全边界加固 MCP06）**：`before_prompt_build` 记忆索引钩子不再写入高信任 `prependSystemContext`，统一降级为 `prependContext` 并以 `<memory_index trust="untrusted">` 显式不可信数据边界包裹，全角中和尖括号并剥离零宽/bidi 控制字符，补齐缓存版本前缀与回归测试。
 - **0.3.14（OpenClaw 2026.12.x SDK 适配）**：`MemoryPluginCapability` 类型迁至 `openclaw/plugin-sdk/core`（移除待退役的 `memory-host-core` 引用）；状态目录优先读取 `api.runtime.state.resolveStateDir()`；`before_prompt_build` 适配只读冻结事件与 `currentUserMessage`；`toolPluginMetadataSymbol` 回退符号与宿主对齐；移除文档早期 beta 说明。
 - **0.3.11–0.3.13**：分离服务停止与永久销毁（停止后重启自动重建运行时、消除并发销毁死锁、换调度器自动取消旧维护任务）；失败后的抄写员支持直接重试而不重建调度（修复调度转为二次确认的次级操作）。
 - **0.3.6–0.3.8**：召回内容增加不可信边界；钩子在插件代际释放后静默退场，不再产生 disposed 异常。
@@ -229,7 +230,7 @@ TMPDIR=/tmp npx vitest run     # TMPDIR 设在 ~/.openclaw 下会触发挂载保
 npm run build                  # 构建 Control UI bundle
 ```
 
-基线：**66 个测试文件 / 744 个用例全绿**。
+基线：**67 个测试文件 / 748 个用例全绿**。
 
 发布流程：在源码仓库修改 → 提测试 → `npm run build` → 打包 → `clawhub package publish` → 本机 `openclaw plugins install` → 重启 Gateway。**不要在运行目录里直接改代码。**
 
